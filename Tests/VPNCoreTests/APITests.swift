@@ -81,8 +81,10 @@ import Testing
 // spectra-scenario: session-termination / A failed session is reported with its error type
 // spec-example: session-termination / status field for the gateway error type
 @Test func statusToolReturnsTheGatewayErrorType() async throws {
+    // The four rows of the Example, then one more for the replaced-session code and its next action.
     for (failure, errorType, action): (Failure, UInt32?, String) in [
-        (.sessionReplaced, 6, "review_failure"), (.sessionEnded, nil, "retry"),
+        (.sessionEnded, 7, "retry"), (.sessionTimedOut, 8, "retry"), (.sessionEnded, nil, "retry"),
+        (.gatewayDenied, nil, "check_policy"), (.sessionReplaced, 6, "review_failure"),
     ] {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

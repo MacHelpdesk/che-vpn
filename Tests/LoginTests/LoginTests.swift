@@ -135,4 +135,8 @@ private func session(
     #expect(Tunnel.gatewayErrorType(PulseError.sessionEnded(errorType: 7)) == 7)
     #expect(Tunnel.gatewayErrorType(PulseError.sessionEnded(errorType: nil)) == nil)
     #expect(Tunnel.gatewayErrorType(PulseError.denied) == nil)
+    // The event that reaches the dialog and the stored state carries both the code and the number.
+    #expect(Tunnel.failed(PulseError.sessionEnded(errorType: 6)) == .failed(.sessionReplaced, gatewayErrorType: 6))
+    #expect(Tunnel.failed(PulseError.sessionEnded(errorType: nil)) == .failed(.sessionEnded, gatewayErrorType: nil))
+    #expect(Tunnel.failed(PulseError.denied) == .failed(.gatewayDenied, gatewayErrorType: nil))
 }
