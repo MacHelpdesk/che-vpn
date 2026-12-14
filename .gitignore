@@ -12,3 +12,6 @@
 *.ovpn
 .local/
 profiles.json
+
+# Spectra app data
+.spectra/
