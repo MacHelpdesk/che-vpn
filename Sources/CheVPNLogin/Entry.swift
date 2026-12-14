@@ -375,7 +375,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         if case .failed(let problem) = result {
             _ = try? worker.change(.failed, failure: problem)
             let alert = NSAlert()
-            alert.messageText = "Che VPN 無法完成連線"
+            alert.messageText = FailureAlert.title(for: problem)
             alert.informativeText =
                 problem.message + "\n\n診斷代碼  " + problem.rawValue + " · " + worker.entry.transport.rawValue
             alert.addButton(withTitle: "好")

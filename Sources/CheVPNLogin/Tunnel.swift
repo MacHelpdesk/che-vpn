@@ -9,6 +9,16 @@ enum TunnelEvent: Equatable, Sendable {
     case failed(Failure)
 }
 
+enum FailureAlert {
+    /// A session the gateway ended had been connected: saying it "could not be completed" would be wrong.
+    static func title(for failure: Failure) -> String {
+        switch failure {
+        case .sessionTimedOut, .sessionReplaced, .sessionEnded: "Che VPN 連線已結束"
+        default: "Che VPN 無法完成連線"
+        }
+    }
+}
+
 enum Tunnel {
     static func failure(_ error: Error) -> Failure {
         if let reason = error as? Failure { return reason }
@@ -27,7 +37,14 @@ enum Tunnel {
         case .loginRequired: return .loginExpired
         case .cancelled: return .loginCancelled
         case .disconnected, .transport: return .transportError
-        case .sessionEnded: return .gatewayDenied
+        case .sessionEnded(let errorType):
+            // 8: the session timed out. 6: another session of the same account replaced this one.
+            // Every other value, and a frame whose text could not be read, is a plain end of session.
+            switch errorType {
+            case 8: return .sessionTimedOut
+            case 6: return .sessionReplaced
+            default: return .sessionEnded
+            }
         }
     }
 

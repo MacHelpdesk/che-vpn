@@ -6,6 +6,8 @@ package enum Failure: String, Error, Codable, Sendable {
     case gatewayDenied, loginExpired, pulseNegotiation, hostCheckRequired, unsupportedGateway, gatewayRedirect,
         protocolMismatch
     case tunnelRejected, configurationFailed, certificateInvalid, helperUnavailable, loginCancelled
+    /// The gateway ended a session that was already established.
+    case sessionTimedOut, sessionReplaced, sessionEnded
 }
 
 package enum Phase: String, Codable, Sendable {
@@ -41,7 +43,7 @@ enum NextAction: String, Codable, Sendable {
                 return .checkPolicy
             case .helperUnavailable, .launchFailed: return .checkInstallation
             case .transportError, .workerStopped: return .checkNetwork
-            case .timeout, .loginExpired, .loginCancelled: return .retry
+            case .timeout, .loginExpired, .loginCancelled, .sessionTimedOut, .sessionEnded: return .retry
             default: return .review
             }
         }

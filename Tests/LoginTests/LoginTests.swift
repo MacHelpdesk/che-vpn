@@ -1,7 +1,8 @@
 import Foundation
 import NativePulse
 import Testing
-import VPNCore
+
+@testable import VPNCore
 
 @testable import CheVPNLogin
 
@@ -78,4 +79,43 @@ private func session(
     #expect(Tunnel.failure(PulseError.timeout) == .timeout)
     #expect(Tunnel.failure(PulseError.malformedFrame) == .protocolMismatch)
     #expect(Tunnel.failure(NSError(domain: "do-not-echo", code: 1)) == .transportError)
+}
+
+// spectra-scenario: session-termination / An ended session is reported / failure codes and next actions for ended sessions
+// spec-example: session-termination / failure codes and next actions for ended sessions
+@Test func endedSessionsMapToTheirOwnFailureCodesAndNextActions() {
+    let rows: [(UInt32?, Failure, NextAction)] = [
+        (8, .sessionTimedOut, .retry),
+        (6, .sessionReplaced, .review),
+        (7, .sessionEnded, .retry),
+        (42, .sessionEnded, .retry),
+        (nil, .sessionEnded, .retry),
+    ]
+    for (errorType, code, action) in rows {
+        let failure = Tunnel.failure(PulseError.sessionEnded(errorType: errorType))
+        #expect(failure == code, "error type: \(String(describing: errorType))")
+        #expect(NextAction.forStatus(.failed, phase: .online, failure: failure) == action)
+    }
+    let messages = [Failure.sessionTimedOut, .sessionReplaced, .sessionEnded].map(\.message)
+    #expect(Set(messages).count == 3)
+    #expect(!messages.contains(Failure.gatewayDenied.message))
+}
+
+// spectra-scenario: session-termination / The gateway refuses during sign-in / sign-in refusal is unchanged
+// spec-example: session-termination / sign-in refusal is unchanged
+@Test func signInRefusalKeepsGatewayDenied() {
+    let failure = Tunnel.failure(PulseError.denied)
+    #expect(failure == .gatewayDenied)
+    #expect(NextAction.forStatus(.failed, phase: .eapConfirm, failure: failure) == .checkPolicy)
+}
+
+// spectra-scenario: session-termination / The failure dialog is shown / dialog title by failure code
+// spec-example: session-termination / dialog title by failure code
+@Test func failureDialogTitleSaysAnEndedSessionHasEnded() {
+    for code in [Failure.sessionTimedOut, .sessionReplaced, .sessionEnded] {
+        #expect(FailureAlert.title(for: code) == "Che VPN 連線已結束")
+    }
+    for code in [Failure.gatewayDenied, .timeout] {
+        #expect(FailureAlert.title(for: code) == "Che VPN 無法完成連線")
+    }
 }
