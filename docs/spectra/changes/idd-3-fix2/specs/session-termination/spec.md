@@ -27,6 +27,22 @@ When Che VPN resumes a session that was already established and the gateway answ
 | Stage | Gateway answer | Error raised |
 | ----- | -------------- | ------------ |
 | resuming an established session | HTTP 403 on the upgrade request | session ended, no error type |
+| resuming an established session | HTTP 401 on the upgrade request | session ended, no error type |
 | resuming an established session | EAP failure for the stored grant | session ended, no error type |
 | first connection | HTTP 403 on the upgrade request | sign-in refusal |
 | first connection | EAP failure for the grant | sign-in refusal |
+
+### Requirement: Sign-in refusals keep the gatewayDenied code
+
+A refusal raised during a first sign-in or its EAP exchange SHALL still map to the failure code `gatewayDenied` with the next action `check_policy`. A refusal raised while resuming an established session is not a sign-in refusal: it is covered by the requirement on resumed sessions.
+
+#### Scenario: The gateway refuses during sign-in
+
+- **WHEN** the sign-in refusal error is mapped to a failure
+- **THEN** the failure code is `gatewayDenied` and the next action is `check_policy`
+
+##### Example: sign-in refusal is unchanged
+
+- **GIVEN** the sign-in refusal error
+- **WHEN** it is mapped to a failure for a session in state failed
+- **THEN** the failure code is `gatewayDenied` and the next action is `check_policy`

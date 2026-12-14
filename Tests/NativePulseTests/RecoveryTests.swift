@@ -78,9 +78,13 @@ private func endedChunks(_ payload: String) -> [Data] {
 // spec-example: session-termination / refusal while resuming and while first connecting
 @Test func refusedResumptionIsReportedAsAnEndedSession() async throws {
     let forbidden = Data("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".utf8)
-    let eapFailure = Frame(vendor: 0x5597, type: 5, sequence: 4, payload: Data([0, 10, 76, 1, 4, 9, 0, 4])).encoded
+    let unauthorized = Data("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".utf8)
+    let eapFailure = Frame(
+        vendor: 0x5597, type: 5, sequence: 4, payload: Data([0, 10, 76, 1, 4, 9, 0, 4])
+    ).encoded
     let refusals: [[Data]] = [
         [forbidden],
+        [unauthorized],
         [upgradeReply, versionReply, authIntro, initialInfo, eapFailure],
     ]
     for answers in refusals {
@@ -93,5 +97,7 @@ private func endedChunks(_ payload: String) -> [Data] {
     let first = PulseSession(gateway: try fixtureGateway(), stream: FixtureStream([forbidden]))
     await #expect(throws: PulseError.denied) { try await first.negotiate() }
     let (fresh, _) = try await beforeLogin([eapFailure])
-    await #expect(throws: PulseError.denied) { try await fresh.finishAuthentication(browserGrant: loginFixture) }
+    await #expect(throws: PulseError.denied) {
+        try await fresh.finishAuthentication(browserGrant: loginFixture)
+    }
 }
