@@ -3,7 +3,8 @@ import Foundation
 package enum PulseError: Error, Equatable, Sendable {
     case malformedFrame, disconnected, invalidVersion, invalidEndpoint, httpUpgrade, denied, certificate,
         timeout, cancelled
-    case loginRequired, additionalAuthentication, deviceCheck, configuration, unsupported, transport    /// The gateway ended an established session (Juniper frame 0x93). Only the numeric error type is kept:
+    case loginRequired, additionalAuthentication, deviceCheck, configuration, unsupported, transport
+    /// The gateway ended an established session (Juniper frame 0x93). Only the numeric error type is kept:
     /// the text the gateway sends with it is never stored.
     case sessionEnded(errorType: UInt32?)
 }

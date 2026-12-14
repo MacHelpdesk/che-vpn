@@ -30,6 +30,6 @@ Read the 0x93 payload in the data plane and throw a distinct error that carries 
 
 - Affected specs: session-termination
 - Affected code:
-  - Modified: Sources/NativePulse/Wire.swift, Sources/NativePulse/DataPlane.swift, Sources/CheVPNLogin/Tunnel.swift, Sources/CheVPNLogin/Entry.swift, Sources/VPNCore/Session.swift, Sources/VPNCore/API.swift, Tests/NativePulseTests/DataPlaneTests.swift, Tests/LoginTests/LoginTests.swift, Tests/VPNCoreTests/SessionTests.swift, README.md
+  - Modified: Sources/NativePulse/Wire.swift, Sources/NativePulse/DataPlane.swift, Sources/CheVPNLogin/Tunnel.swift, Sources/CheVPNLogin/Entry.swift, Sources/VPNCore/Session.swift, Sources/VPNCore/API.swift, Tests/NativePulseTests/DataPlaneTests.swift, Tests/LoginTests/LoginTests.swift, README.md
   - New: none
   - Removed: none
