@@ -262,7 +262,9 @@ package struct Worker: Sendable {
             }
             value.session?.state = state
             value.session?.failure = failure
-            value.session?.gatewayErrorType = state == .failed ? gatewayErrorType : nil
+            // The number belongs to an ended session only: no other failure may carry one.
+            let ended = failure == .sessionTimedOut || failure == .sessionReplaced || failure == .sessionEnded
+            value.session?.gatewayErrorType = state == .failed && ended ? gatewayErrorType : nil
             switch state {
             case .connected: value.session?.phase = .online
             case .reconnecting: value.session?.phase = .recovering

@@ -127,8 +127,8 @@ private func session(
 // spec-example: session-termination / diagnostic line of the failure dialog
 @Test func failureDialogDiagnosticLineShowsTheGatewayErrorType() {
     #expect(FailureAlert.diagnostic(for: .sessionEnded, errorType: 7, transport: .pulse) == "sessionEnded (7) · pulse")
-    #expect(
-        FailureAlert.diagnostic(for: .sessionTimedOut, errorType: 8, transport: .pulse) == "sessionTimedOut (8) · pulse")
+    let timedOut = FailureAlert.diagnostic(for: .sessionTimedOut, errorType: 8, transport: .pulse)
+    #expect(timedOut == "sessionTimedOut (8) · pulse")
     #expect(FailureAlert.diagnostic(for: .sessionEnded, errorType: nil, transport: .pulse) == "sessionEnded · pulse")
     #expect(FailureAlert.diagnostic(for: .gatewayDenied, errorType: nil, transport: .auto) == "gatewayDenied · auto")
     // The number travels from the tunnel error to the dialog and the stored state.

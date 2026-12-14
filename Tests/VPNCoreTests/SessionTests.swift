@@ -142,4 +142,11 @@ import Testing
             }
         }
     }
+    // A failure that is not an ended session never carries a number, even when the caller passes one.
+    try temporaryStore { store in
+        let item = try store.add("https://one.example.org")
+        let run = try #require(try store.request(.connect, id: item.id).launch)
+        try store.attach(run).change(.failed, failure: .gatewayDenied, gatewayErrorType: 9)
+        #expect(try store.status(item.id).gatewayErrorType == nil)
+    }
 }

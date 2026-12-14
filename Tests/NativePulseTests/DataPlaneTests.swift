@@ -152,6 +152,7 @@ private func relayFailure(endOfSession payload: Data) async throws -> PulseError
         (" 8", nil),
     ]
     for (text, expected) in rows {
-        #expect(SessionEnd.errorType(Data(("errorType=" + text).utf8)) == expected, "after errorType=: \(text.debugDescription)")
+        let parsed = SessionEnd.errorType(Data(("errorType=" + text).utf8))
+        #expect(parsed == expected, "after errorType=: \(text.debugDescription)")
     }
 }
