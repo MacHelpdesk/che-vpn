@@ -77,3 +77,33 @@ import Testing
     #expect(!String(decoding: try JSONEncoder().encode(response), as: UTF8.self).contains("PRIVATE"))
     #expect(try store.status(entry.id).failure == .launchFailed)
 }
+
+// spectra-scenario: session-termination / A failed session is reported with its error type
+// spec-example: session-termination / status field for the gateway error type
+@Test func statusToolReturnsTheGatewayErrorType() async throws {
+    // The four rows of the Example, then one more for the replaced-session code and its next action.
+    for (failure, errorType, action): (Failure, UInt32?, String) in [
+        (.sessionEnded, 7, "retry"), (.sessionTimedOut, 8, "retry"), (.sessionEnded, nil, "retry"),
+        (.gatewayDenied, nil, "check_policy"), (.sessionReplaced, 6, "review_failure"),
+    ] {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = Store(directory: dir)
+        let item = try store.add("https://vpn.example.org/portal")
+        let api = API(store: store, launch: { _ in })
+        let args: [String: Value] = ["profile_id": .string(item.id)]
+        _ = await api.call("vpn_connect", args)
+        let run = try #require(try store.read().session?.run)
+        try store.attach(run).change(.failed, failure: failure, gatewayErrorType: errorType)
+        let response = await api.call("vpn_status", args)
+        let profile = try #require(
+            response.structuredContent?.objectValue?["profiles"]?.arrayValue?.first?.objectValue)
+        #expect(profile["failure"] == .string(failure.rawValue))
+        #expect(profile["next_action"] == .string(action))
+        if let errorType {
+            #expect(profile["gateway_error_type"] == .int(Int(errorType)))
+        } else {
+            #expect(profile["gateway_error_type"] == nil)
+        }
+    }
+}

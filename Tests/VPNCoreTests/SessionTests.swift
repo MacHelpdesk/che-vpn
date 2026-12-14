@@ -116,3 +116,37 @@ import Testing
         #expect(try store.status(item.id).state == .connecting)
     }
 }
+
+// spectra-scenario: session-termination / A failed session is reported with its error type
+// spectra-scenario: session-termination / A failed session is reported with its error type / status field for the gateway error type
+// spec-example: session-termination / status field for the gateway error type
+@Test func gatewayErrorTypeIsKeptWithTheFailure() throws {
+    let rows: [(Failure, UInt32?)] = [
+        (.sessionEnded, 7), (.sessionTimedOut, 8), (.sessionEnded, nil), (.gatewayDenied, nil),
+    ]
+    for (failure, errorType) in rows {
+        try temporaryStore { store in
+            let item = try store.add("https://one.example.org")
+            let run = try #require(try store.request(.connect, id: item.id).launch)
+            let worker = try store.attach(run)
+            try worker.change(.failed, failure: failure, gatewayErrorType: errorType)
+            let status = try store.status(item.id)
+            #expect(status.failure == failure)
+            #expect(status.gatewayErrorType == errorType)
+            let encoded = try #require(
+                try JSONSerialization.jsonObject(with: JSONEncoder().encode(status)) as? [String: Any])
+            if let errorType {
+                #expect(encoded["gateway_error_type"] as? Int == Int(errorType))
+            } else {
+                #expect(encoded["gateway_error_type"] == nil)
+            }
+        }
+    }
+    // A failure that is not an ended session never carries a number, even when the caller passes one.
+    try temporaryStore { store in
+        let item = try store.add("https://one.example.org")
+        let run = try #require(try store.request(.connect, id: item.id).launch)
+        try store.attach(run).change(.failed, failure: .gatewayDenied, gatewayErrorType: 9)
+        #expect(try store.status(item.id).gatewayErrorType == nil)
+    }
+}

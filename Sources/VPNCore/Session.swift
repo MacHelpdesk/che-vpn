@@ -6,6 +6,8 @@ package enum Failure: String, Error, Codable, Sendable {
     case gatewayDenied, loginExpired, pulseNegotiation, hostCheckRequired, unsupportedGateway, gatewayRedirect,
         protocolMismatch
     case tunnelRejected, configurationFailed, certificateInvalid, helperUnavailable, loginCancelled
+    /// The gateway ended a session that was already established.
+    case sessionTimedOut, sessionReplaced, sessionEnded
 }
 
 package enum Phase: String, Codable, Sendable {
@@ -41,7 +43,7 @@ enum NextAction: String, Codable, Sendable {
                 return .checkPolicy
             case .helperUnavailable, .launchFailed: return .checkInstallation
             case .transportError, .workerStopped: return .checkNetwork
-            case .timeout, .loginExpired, .loginCancelled: return .retry
+            case .timeout, .loginExpired, .loginCancelled, .sessionTimedOut, .sessionEnded: return .retry
             default: return .review
             }
         }
@@ -61,10 +63,13 @@ struct Status: Codable, Sendable {
     let phase: Phase
     let transport: VPNProtocol
     let nextAction: NextAction
+    /// The number the gateway gave when it ended an established session. Absent when none was read.
+    var gatewayErrorType: UInt32? = nil
 
     private enum CodingKeys: String, CodingKey {
         case id, slot, state, failure, phase, transport
         case nextAction = "next_action"
+        case gatewayErrorType = "gateway_error_type"
     }
 }
 
@@ -84,6 +89,8 @@ struct Session: Codable, Sendable {
     // Legacy sessions lacked phase information. Never guess the stage of a previous failure.
     var phase: Phase?
     var transport: VPNProtocol?
+    /// The number the gateway gave when it ended this session. Never the text it sent with it.
+    var gatewayErrorType: UInt32?
 }
 
 extension Store {
@@ -113,7 +120,8 @@ extension Store {
             return Status(
                 id: entry.id, slot: offset + 1, state: state,
                 failure: current?.failure, phase: phase, transport: current?.transport ?? entry.transport,
-                nextAction: .forStatus(state, phase: phase, failure: current?.failure))
+                nextAction: .forStatus(state, phase: phase, failure: current?.failure),
+                gatewayErrorType: state == .failed ? current?.gatewayErrorType : nil)
         }
     }
 
@@ -242,7 +250,9 @@ package struct Worker: Sendable {
     let lease: Lease
 
     @discardableResult
-    package func change(_ state: VPNState, failure: Failure? = nil, phase: Phase? = nil) throws -> Bool {
+    package func change(
+        _ state: VPNState, failure: Failure? = nil, phase: Phase? = nil, gatewayErrorType: UInt32? = nil
+    ) throws -> Bool {
         let changed = try store.update { value in
             guard let current = value.session, current.run == run,
                 current.state != .disconnected, current.state != .failed
@@ -252,6 +262,9 @@ package struct Worker: Sendable {
             }
             value.session?.state = state
             value.session?.failure = failure
+            // The number belongs to an ended session only: no other failure may carry one.
+            let ended = failure == .sessionTimedOut || failure == .sessionReplaced || failure == .sessionEnded
+            value.session?.gatewayErrorType = state == .failed && ended ? gatewayErrorType : nil
             switch state {
             case .connected: value.session?.phase = .online
             case .reconnecting: value.session?.phase = .recovering

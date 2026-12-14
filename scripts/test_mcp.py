@@ -42,7 +42,7 @@ with subprocess.Popen([binary, "serve"], stdin=subprocess.PIPE, stdout=subproces
         assert json.loads(response["content"][0]["text"]) == payload
         assert payload["code"] == "profiles" and not payload["error"]
         for profile in payload["profiles"]:
-            assert set(profile) <= {"id", "slot", "state", "failure", "phase", "transport", "next_action"}
+            assert set(profile) <= {"id", "slot", "state", "failure", "phase", "transport", "next_action", "gateway_error_type"}
             assert profile["transport"] in {"pulse", "auto"} and profile["phase"] and profile["next_action"]
             assert len(profile["id"]) == 20 and profile["id"].startswith("vpn_")
         failure = send("tools/call", {"name": "vpn_connect", "arguments": {

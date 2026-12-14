@@ -42,11 +42,84 @@ private func onlineSession() async throws -> (PulseSession, TunnelPlan) {
     }
 }
 
+// spectra-scenario: session-termination / The gateway asks for a new sign-in during resumption
+// spectra-scenario: session-termination / The gateway asks for a new sign-in during resumption / fresh challenge while resuming and while first signing in
+// spec-example: session-termination / fresh challenge while resuming and while first signing in
 @Test func reauthenticationDoesNotReplayOnChallenge() async throws {
     let (session, plan) = try await onlineSession()
     let stream = FixtureStream([upgradeReply, versionReply, authIntro, initialInfo, initialInfo])
-    await #expect(throws: PulseError.additionalAuthentication) {
+    await #expect(throws: PulseError.sessionEnded(errorType: nil)) {
         try await session.resume(matching: plan, transport: stream)
     }
+    // The stored grant went out once and was not replayed in answer to the challenge.
     #expect(await stream.sent.count == 5)
+    // First sign-in: the same answer stays a request for additional authentication.
+    let (fresh, _) = try await beforeLogin([initialInfo])
+    await #expect(throws: PulseError.additionalAuthentication) {
+        try await fresh.finishAuthentication(browserGrant: loginFixture)
+    }
+    // A device check requested while resuming is not the gateway turning the grant down: it keeps its error.
+    let deviceCheck = Frame(
+        vendor: 0x5597, type: 5, sequence: 3,
+        payload: Data([
+            0, 10, 76, 1, 1, 9, 0, 32, 254, 0, 10, 76, 0, 0, 0, 1, 0, 0, 0, 79, 64, 0, 0, 20,
+            1, 1, 0, 12, 254, 0, 10, 76, 0, 0, 0, 3,
+        ])
+    ).encoded
+    let (checked, checkedPlan) = try await onlineSession()
+    let answers = [upgradeReply, versionReply, authIntro, initialInfo, deviceCheck]
+    await #expect(throws: PulseError.deviceCheck) {
+        try await checked.resume(matching: checkedPlan, transport: FixtureStream(answers))
+    }
+}
+
+private func endedChunks(_ payload: String) -> [Data] {
+    let ended = Frame(vendor: 0xa4c, type: 0x93, sequence: 5, payload: Data(payload.utf8)).encoded
+    return [issued, authSuccess, ended]
+}
+
+// spectra-scenario: session-termination / The gateway ends a session during resumption
+// spectra-scenario: session-termination / The gateway ends a session during resumption / 0x93 while resuming and while first connecting
+// spec-example: session-termination / 0x93 while resuming and while first connecting
+@Test func endOfSessionWhileResumingIsClassifiedAsEnded() async throws {
+    for (payload, expected) in [("errorType=8 errorString=x\n", UInt32(8) as UInt32?), ("garbage", nil)] {
+        let (session, plan) = try await onlineSession()
+        let stream = FixtureStream([upgradeReply, versionReply, authIntro, initialInfo] + endedChunks(payload))
+        await #expect(throws: PulseError.sessionEnded(errorType: expected)) {
+            try await session.resume(matching: plan, transport: stream)
+        }
+    }
+    // First tunnel setup: the session was never established, so the frame keeps its earlier meaning.
+    let (fresh, _) = try await beforeLogin(endedChunks("errorType=8 errorString=x\n"))
+    try await fresh.finishAuthentication(browserGrant: loginFixture)
+    await #expect(throws: PulseError.denied) { try await fresh.receivePlan() }
+}
+
+// spectra-scenario: session-termination / The gateway refuses a resumption
+// spectra-scenario: session-termination / The gateway refuses a resumption / refusal while resuming and while first connecting
+// spec-example: session-termination / refusal while resuming and while first connecting
+@Test func refusedResumptionIsReportedAsAnEndedSession() async throws {
+    let forbidden = Data("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".utf8)
+    let unauthorized = Data("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".utf8)
+    let eapFailure = Frame(
+        vendor: 0x5597, type: 5, sequence: 4, payload: Data([0, 10, 76, 1, 4, 9, 0, 4])
+    ).encoded
+    let refusals: [[Data]] = [
+        [forbidden],
+        [unauthorized],
+        [upgradeReply, versionReply, authIntro, initialInfo, eapFailure],
+    ]
+    for answers in refusals {
+        let (session, plan) = try await onlineSession()
+        await #expect(throws: PulseError.sessionEnded(errorType: nil)) {
+            try await session.resume(matching: plan, transport: FixtureStream(answers))
+        }
+    }
+    // First connection: the same answers stay a sign-in refusal.
+    let first = PulseSession(gateway: try fixtureGateway(), stream: FixtureStream([forbidden]))
+    await #expect(throws: PulseError.denied) { try await first.negotiate() }
+    let (fresh, _) = try await beforeLogin([eapFailure])
+    await #expect(throws: PulseError.denied) {
+        try await fresh.finishAuthentication(browserGrant: loginFixture)
+    }
 }

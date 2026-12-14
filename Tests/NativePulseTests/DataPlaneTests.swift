@@ -75,3 +75,84 @@ private actor DuplexStream: PulseStream {
     task.cancel()
     _ = try? await task.value
 }
+
+/// Runs an authenticated session whose gateway sends one 0x93 frame while relaying, and returns what relay threw.
+private func relayFailure(endOfSession payload: Data) async throws -> PulseError? {
+    let cfg = Frame(vendor: 0xa4c, type: 1, sequence: 5, payload: configuration()).encoded
+    let done = Frame(vendor: 0xa4c, type: 0x8f, sequence: 6, payload: Data([0, 0, 0, 0])).encoded
+    let ended = Frame(vendor: 0xa4c, type: 0x93, sequence: 7, payload: payload).encoded
+    let stream = DuplexStream([
+        upgradeReply, versionReply, authIntro, initialInfo, issued, authSuccess, cfg, done + ended,
+    ])
+    let session = PulseSession(gateway: try fixtureGateway(), stream: stream)
+    _ = try await session.negotiate()
+    try await session.startAuthentication()
+    try await session.finishAuthentication(browserGrant: loginFixture)
+    let plan = try await session.receivePlan()
+    var pair: [Int32] = [-1, -1]
+    var ctl: [Int32] = [-1, -1]
+    try #require(socketpair(AF_UNIX, SOCK_DGRAM, 0, &pair) == 0)
+    defer { for fd in pair { close(fd) } }
+    try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ctl) == 0)
+    defer { for fd in ctl { close(fd) } }
+    let interface = pair[0]
+    let channel = ctl[0]
+    let task = Task.detached { try await session.relay(device: interface, channel: channel, plan: plan) }
+    let limit = Task.detached {
+        try await Task.sleep(for: .seconds(5))
+        task.cancel()
+    }
+    defer { limit.cancel() }
+    do {
+        try await task.value
+        return nil
+    } catch let error as PulseError {
+        return error
+    }
+}
+
+// spectra-scenario: session-termination / A 0x93 frame arrives on an established session
+// spectra-scenario: session-termination / A 0x93 frame arrives on an established session / end-of-session payload classification
+// spec-example: session-termination / end-of-session payload classification
+@Test func endOfSessionFrameIsClassifiedByItsErrorType() async throws {
+    let cases: [(String, UInt32?)] = [
+        ("errorType=8 errorString=session timed out\n", 8),
+        ("errorType=6 errorString=agentd error\n", 6),
+        ("errorType=7 errorString=terminated\n", 7),
+        ("garbage", nil),
+        ("", nil),
+    ]
+    for (text, expected) in cases {
+        let failure = try await relayFailure(endOfSession: Data(text.utf8))
+        #expect(failure == .sessionEnded(errorType: expected), "payload: \(text.debugDescription)")
+    }
+}
+
+// spectra-scenario: session-termination / A 0x93 frame carries error text
+// spectra-scenario: session-termination / A 0x93 frame carries error text / error text of an end-of-session frame is dropped
+// spec-example: session-termination / error text of an end-of-session frame is dropped
+@Test func endOfSessionErrorTextIsDropped() async throws {
+    let failure = try #require(
+        try await relayFailure(endOfSession: Data("errorType=8 errorString=MUST_NOT_ECHO\n".utf8)))
+    #expect(failure == .sessionEnded(errorType: 8))
+    #expect(!String(describing: failure).contains("MUST_NOT_ECHO"))
+    #expect(!String(reflecting: failure).contains("MUST_NOT_ECHO"))
+}
+
+// spectra-scenario: session-termination / The error type has many digits
+// spectra-scenario: session-termination / The error type has many digits / digit count and overflow of the error type
+// spec-example: session-termination / digit count and overflow of the error type
+@Test func errorTypeReadsEveryDigitAndRejectsOverflow() {
+    let rows: [(String, UInt32?)] = [
+        ("0000000006 errorString=x", 6),
+        ("000000000000000000008", 8),
+        ("4294967295", 4_294_967_295),
+        ("4294967296", nil),
+        ("99999999999999999999", nil),
+        (" 8", nil),
+    ]
+    for (text, expected) in rows {
+        let parsed = SessionEnd.errorType(Data(("errorType=" + text).utf8))
+        #expect(parsed == expected, "after errorType=: \(text.debugDescription)")
+    }
+}

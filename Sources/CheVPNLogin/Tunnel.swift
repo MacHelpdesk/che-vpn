@@ -6,10 +6,34 @@ import VPNCore
 
 enum TunnelEvent: Equatable, Sendable {
     case disconnected
-    case failed(Failure)
+    case failed(Failure, gatewayErrorType: UInt32? = nil)
+}
+
+enum FailureAlert {
+    static func diagnostic(for failure: Failure, errorType: UInt32?, transport: VPNProtocol) -> String {
+        failure.rawValue + (errorType.map { " (\($0))" } ?? "") + " · " + transport.rawValue
+    }
+
+    /// A session the gateway ended had been connected: saying it "could not be completed" would be wrong.
+    static func title(for failure: Failure) -> String {
+        switch failure {
+        case .sessionTimedOut, .sessionReplaced, .sessionEnded: "Che VPN 連線已結束"
+        default: "Che VPN 無法完成連線"
+        }
+    }
 }
 
 enum Tunnel {
+    /// The number a gateway gave when it ended an established session, for the dialog and the stored state.
+    static func gatewayErrorType(_ error: Error) -> UInt32? {
+        if case .sessionEnded(let errorType)? = error as? PulseError { return errorType }
+        return nil
+    }
+
+    static func failed(_ error: Error) -> TunnelEvent {
+        .failed(failure(error), gatewayErrorType: gatewayErrorType(error))
+    }
+
     static func failure(_ error: Error) -> Failure {
         if let reason = error as? Failure { return reason }
         guard let problem = error as? PulseError else { return .transportError }
@@ -27,6 +51,14 @@ enum Tunnel {
         case .loginRequired: return .loginExpired
         case .cancelled: return .loginCancelled
         case .disconnected, .transport: return .transportError
+        case .sessionEnded(let errorType):
+            // 8: the session timed out. 6: another session of the same account replaced this one.
+            // Every other value, and a frame whose text could not be read, is a plain end of session.
+            switch errorType {
+            case 8: return .sessionTimedOut
+            case 6: return .sessionReplaced
+            default: return .sessionEnded
+            }
         }
     }
 
@@ -207,9 +239,9 @@ enum Tunnel {
             do {
                 try await transfer(worker, initial: session, plan: plan, device: device, channel: channel)
                 outcome = .disconnected
-            } catch is CancellationError { outcome = .disconnected } catch { outcome = .failed(failure(error)) }
+            } catch is CancellationError { outcome = .disconnected } catch { outcome = failed(error) }
             guard shutdownLink(channel, device: device) else { return .failed(.networkCleanup) }
             return outcome
-        } catch is CancellationError { return .disconnected } catch { return .failed(failure(error)) }
+        } catch is CancellationError { return .disconnected } catch { return failed(error) }
     }
 }
