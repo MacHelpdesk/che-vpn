@@ -175,6 +175,11 @@ extension PulseSession {
             guard try await replacement.receivePlan(resuming: true) == plan else { throw PulseError.configuration }
             resumedGrant = nil
             return replacement
+        } catch PulseError.denied {
+            // This session was established. A gateway that refuses its stored grant, at the HTTP upgrade or
+            // in EAP, no longer honours the session: that is an ended session, not a refused sign-in.
+            replacement.close()
+            throw PulseError.sessionEnded(errorType: nil)
         } catch {
             replacement.close()
             throw error
