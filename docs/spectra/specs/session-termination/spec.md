@@ -193,7 +193,7 @@ code:
 ---
 ### Requirement: A session ended while it is being resumed is classified as ended
 
-When Che VPN resumes a session that was already established and the gateway answers the request for the network plan with a Juniper frame of type 0x93, the session-ended error SHALL be raised with the error type parsed as for the data plane, and the sign-in refusal error SHALL NOT be raised. When any step of the resumption is refused by the gateway (an HTTP 401 or 403 on the upgrade request, or a refusal during the EAP exchange that presents the stored session grant), the session-ended error SHALL be raised with no error type, and the sign-in refusal error SHALL NOT be raised. When the network plan is requested for a session that has not been established yet, a 0x93 frame SHALL keep raising the sign-in refusal error, and a refusal during a first connection SHALL keep raising the sign-in refusal error.
+When Che VPN resumes a session that was already established and the gateway answers the request for the network plan with a Juniper frame of type 0x93, the session-ended error SHALL be raised with the error type parsed as for the data plane, and the sign-in refusal error SHALL NOT be raised. When any step of the resumption is refused by the gateway (an HTTP 401 or 403 on the upgrade request, or a refusal during the EAP exchange that presents the stored session grant), the session-ended error SHALL be raised with no error type, and the sign-in refusal error SHALL NOT be raised. When a step of the resumption is answered with a fresh sign-in challenge, so that the additional-authentication error would be raised, the session-ended error SHALL be raised with no error type as well, and the stored session grant SHALL NOT be sent again. A device check requested while resuming SHALL keep its own error. When the network plan is requested for a session that has not been established yet, a 0x93 frame SHALL keep raising the sign-in refusal error, and a refusal during a first connection SHALL keep raising the sign-in refusal error. A fresh challenge during a first sign-in SHALL keep raising the additional-authentication error.
 
 #### Scenario: The gateway ends a session during resumption
 
@@ -223,14 +223,28 @@ When Che VPN resumes a session that was already established and the gateway answ
 | first connection | HTTP 403 on the upgrade request | sign-in refusal |
 | first connection | EAP failure for the grant | sign-in refusal |
 
+#### Scenario: The gateway asks for a new sign-in during resumption
+
+- **WHEN** the stored session grant of a resumption is answered with a fresh sign-in challenge
+- **THEN** the resumption fails with the session-ended error and no error type, while the same answer during a first sign-in stays an additional-authentication error
+
+##### Example: fresh challenge while resuming and while first signing in
+
+| Stage | Gateway answer | Error raised |
+| ----- | -------------- | ------------ |
+| resuming an established session | a second initial-information challenge | session ended, no error type |
+| first sign-in | a second initial-information challenge | additional authentication |
+| resuming an established session | a device check request | device check |
+
 
 <!-- @trace
-source: idd-3-fix2
+source: idd-3-fix3
 updated: 2026-12-15
 code:
   - README.md
   - Sources/NativePulse/Authentication.swift
   - Tests/NativePulseTests/RecoveryTests.swift
+  - Tests/VPNCoreTests/APITests.swift
 -->
 
 ---
