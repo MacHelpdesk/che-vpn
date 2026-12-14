@@ -68,7 +68,7 @@ extension PulseSession {
                 let written = data.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, MSG_DONTWAIT) }
                 if written < 0 && (errno == EAGAIN || errno == ENOBUFS || errno == EINTR) { continue }
                 guard written == data.count else { throw PulseError.configuration }
-            case 0x93: throw PulseError.denied
+            case 0x93: throw PulseError.sessionEnded(errorType: SessionEnd.errorType(frame.payload))
             case 0x96: continue
             case 1:
                 // An optional ESP rekey does not change the TLS-only link.
@@ -100,5 +100,20 @@ extension PulseSession {
             }
             _ = try await group.next()
         }
+    }
+}
+
+/// The gateway ends an established session with a Juniper frame of type 0x93 whose payload is the text
+/// `errorType=<decimal> errorString=<text>`. Only the number is read. The text is server-supplied and is dropped here.
+enum SessionEnd {
+    private static let prefix = Array("errorType=".utf8)
+
+    /// The decimal number after `errorType=`, or nil when the payload does not have that form.
+    static func errorType(_ payload: Data) -> UInt32? {
+        let bytes = Array(payload.prefix(prefix.count + 10))
+        guard bytes.starts(with: prefix) else { return nil }
+        let digits = bytes.dropFirst(prefix.count).prefix { $0 >= 0x30 && $0 <= 0x39 }
+        guard !digits.isEmpty, digits.count <= 9 else { return nil }
+        return digits.reduce(UInt32(0)) { $0 * 10 + UInt32($1 - 0x30) }
     }
 }

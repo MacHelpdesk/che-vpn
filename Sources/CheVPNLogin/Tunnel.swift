@@ -27,6 +27,7 @@ enum Tunnel {
         case .loginRequired: return .loginExpired
         case .cancelled: return .loginCancelled
         case .disconnected, .transport: return .transportError
+        case .sessionEnded: return .gatewayDenied
         }
     }
 
