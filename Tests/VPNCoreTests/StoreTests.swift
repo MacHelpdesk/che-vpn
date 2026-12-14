@@ -120,6 +120,7 @@ func temporaryStore(_ body: (Store) throws -> Void) throws {
         #expect(entries.map(\.transport) == [.pulse, .auto])
         #expect(entries.map(\.id) == [first.id, second.id])
         let run = try #require(try store.request(.connect, id: first.id).launch)
+        #expect(try store.completeCheck(run, failure: nil))
         let worker = try store.attach(run)
         #expect(worker.entry.transport == .pulse && worker.entry.rememberLogin)
         #expect(throws: VPNError.busy) { try store.setProtocol(first.id, to: .auto) }

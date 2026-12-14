@@ -59,6 +59,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var lastState: VPNState?
     private var watcher: Task<Void, Never>?
     private var loginStart = ContinuousClock.now
+    private var reminder = LoginReminder()
 
     init(_ worker: Worker) {
         self.worker = worker
@@ -139,6 +140,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
 
     private func presentLogin(remember: Bool) {
+        loginStart = .now
         let config = WKWebViewConfiguration()
         config.websiteDataStore =
             remember ? WKWebsiteDataStore(forIdentifier: worker.entry.key) : .nonPersistent()
@@ -233,6 +235,14 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         if !connecting && loginStart.duration(to: .now) >= .seconds(600) {
             finish(.failed(.timeout))
             return
+        }
+        if state == .authenticationRequired, webView != nil,
+            reminder.shouldNotify(
+                elapsed: loginStart.duration(to: .now),
+                isActive: NSApp.isActive && window?.isKeyWindow == true)
+        {
+            hint.stringValue = "登入仍在等待確認。請在網站完成驗證，或取消這次連線。"
+            NSApp.requestUserAttention(.informationalRequest)
         }
         guard state != lastState else { return }
         lastState = state
@@ -382,7 +392,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             guard !connecting, !ending, let current = web.url, gate.matches(current),
                 let grant = gate.grant(for: current, cookies: cookies)
             else { return }
-            guard (try? worker.change(.connecting)) == true else {
+            guard (try? worker.change(.connecting, phase: .systemApproval)) == true else {
                 finish(.disconnected)
                 return
             }

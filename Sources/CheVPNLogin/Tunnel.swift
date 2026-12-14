@@ -99,6 +99,7 @@ enum Tunnel {
             let fd = try connectHelper()
             defer { close(fd) }
             guard try !worker.shouldStop() else { return .disconnected }
+            guard try worker.change(.connecting, phase: .tunnel) else { return .disconnected }
             let header = Data(("che-vpn/2/" + worker.entry.transport.rawValue).utf8)
             let origin = Data(worker.entry.origin.absoluteString.utf8)
             let path = Data(worker.entry.url.path(percentEncoded: true).utf8)

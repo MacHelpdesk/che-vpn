@@ -29,18 +29,21 @@ with subprocess.Popen([binary, "serve"], stdin=subprocess.PIPE, stdout=subproces
         send("notifications/initialized", {})
         tools = send("tools/list", {}, 2)["tools"]
         names = {x["name"] for x in tools}
-        assert names == {"vpn_list", "vpn_connect", "vpn_reconnect", "vpn_status", "vpn_wait", "vpn_disconnect"}
+        assert names == {"vpn_list", "vpn_check", "vpn_connect", "vpn_reconnect", "vpn_status", "vpn_wait", "vpn_disconnect"}
         for tool in tools:
             schema = tool["inputSchema"]
             assert not schema["additionalProperties"]
             assert set(schema["properties"]) <= {"profile_id", "target", "timeout_seconds"}
+            if tool["name"] == "vpn_check":
+                assert tool["annotations"]["openWorldHint"] and not tool["annotations"]["destructiveHint"]
             assert tool["annotations"]["readOnlyHint"] == (tool["name"] in {"vpn_status", "vpn_list", "vpn_wait"})
         response = send("tools/call", {"name": "vpn_list", "arguments": {}}, 3)
         payload = response["structuredContent"]
         assert json.loads(response["content"][0]["text"]) == payload
         assert payload["code"] == "profiles" and not payload["error"]
         for profile in payload["profiles"]:
-            assert set(profile) <= {"id", "slot", "state", "failure"}
+            assert set(profile) <= {"id", "slot", "state", "failure", "phase", "transport", "next_action"}
+            assert profile["transport"] in {"pulse", "auto"} and profile["phase"] and profile["next_action"]
             assert len(profile["id"]) == 20 and profile["id"].startswith("vpn_")
         failure = send("tools/call", {"name": "vpn_connect", "arguments": {
             "password": "MUST_NOT_ECHO", "profile_id": "invalid"}}, 4)

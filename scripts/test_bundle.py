@@ -20,6 +20,8 @@ assert info["CFBundleIdentifier"] == "org.psychquant.che-vpn.login"
 subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--deep", app], check=True)
 subprocess.run(["/usr/bin/codesign", "--verify", "--strict", cli], check=True)
 assert subprocess.check_output([tunnel, "--check"], timeout=8).strip() == b"che-vpn/2"
+reject = subprocess.run([tunnel, "--prepare-pulse"], input=b"", capture_output=True, timeout=5)
+assert reject.returncode == 64 and not reject.stdout and not reject.stderr
 assert subprocess.check_output([login, "--check"], text=True, timeout=10).strip() == "Che VPN login ready"
 assert subprocess.check_output([cli, "--version"], text=True).strip() == "che-vpn " + info["CFBundleShortVersionString"]
 assert subprocess.run([login, "--session", "invalid"], timeout=8).returncode != 0

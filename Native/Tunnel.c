@@ -65,6 +65,7 @@ struct session {
     struct openconnect_info *vpn;
     int channel, command;
     bool tls_error, online, recovering;
+    bool preparing, version_accepted;
     char hint;
     atomic_bool stopped;
 };
@@ -86,10 +87,19 @@ static int no_extra_forms(void *opaque, struct oc_auth_form *form) {
     return OC_FORM_RESULT_CANCELLED;
 }
 
+static void cancel(struct session *s);
+
 static void progress(void *opaque, int level, const char *format, ...) {
     (void)level;
     struct session *s = opaque;
     if (!format) return;
+    // This literal is emitted *after* libopenconnect validates the version response.
+    // Never render trace arguments. Cancel this credential-free session before any form can be answered.
+    if (s->preparing && !strcmp(format, "IF-T/TLS version from server: %d\n")) {
+        s->version_accepted = true;
+        cancel(s);
+        return;
+    }
     // Interpret only libopenconnect's fixed diagnostics. Never format or save arbitrary server data.
     if (!strcmp(format, "Unexpected %d result from server\n")) {
         va_list args;
@@ -172,6 +182,51 @@ static int new_vpn(struct session *s) {
     return s->command < 0 ? -1 : 0;
 }
 
+// The preliminary process receives two non-secret fields over a pipe. It cannot
+// configure routes, accept a grant, or ask for input. Only a positive version
+// event from the installed library is sufficient to proceed.
+static bool read_endpoint(FILE *input, char **origin, char **path, char *buf, size_t cap) {
+    size_t n = fread(buf, 1, cap, input);
+    if (!n || n >= cap || ferror(input) || buf[n - 1] != '\n' || memchr(buf, 0, n)) return false;
+    buf[n - 1] = 0;
+    char *newline = strchr(buf, '\n');
+    if (!newline) return false;
+    *newline = 0;
+    *origin = buf;
+    *path = newline + 1;
+    return cv_valid_origin(*origin) && cv_valid_path(*path);
+}
+
+static char preparation_result(const struct session *s, int result) {
+    if (s->tls_error) return 'E';
+    if (s->hint == 'P' || s->hint == 'H' || s->hint == 'B' || s->hint == 'L') return s->hint;
+    if (s->version_accepted) return 'K';
+    if (!result) return 'U';
+    return cv_failure(s->hint, result);
+}
+
+static int prepare_pulse(struct session *s) {
+    if (!getuid() || getuid() != geteuid() || isatty(STDIN_FILENO)) return 64;
+    char buf[2400], *origin, *path;
+    alarm(15);
+    if (!read_endpoint(stdin, &origin, &path, buf, sizeof buf)) return 64;
+    if (new_vpn(s) || openconnect_set_protocol(s->vpn, "pulse") ||
+        openconnect_parse_url(s->vpn, origin) || openconnect_set_urlpath(s->vpn, path+1)) {
+        if (s->vpn) openconnect_vpninfo_free(s->vpn);
+        return 70;
+    }
+    s->preparing = true;
+    // No HTTP dumps, cookie, user name, certificate, custom agent or form submission.
+    // All diagnostics go to progress(), which only inspects constant format strings.
+    openconnect_set_loglevel(s->vpn, PRG_TRACE);
+    int result = openconnect_obtain_cookie(s->vpn);
+    char code = preparation_result(s, result);
+    openconnect_vpninfo_free(s->vpn);
+    alarm(0);
+    printf("che-vpn/check/1 %c\n", code);
+    return 0;
+}
+
 static char run(struct session *s, struct route_script *script) {
     char header[32] = {0}, origin[300] = {0}, path[2049] = {0}, grant[2054] = {0};
     struct timeval timeout = {.tv_sec = 15};
@@ -244,6 +299,7 @@ static long positive_number(const char *text) {
 int main(int argc, char **argv) {
     struct session s = {.channel = -1, .command = -1};
     struct route_script route = {0};
+    if (argc == 2 && !strcmp(argv[1], "--prepare-pulse")) return prepare_pulse(&s);
     if (argc == 2 && !strcmp(argv[1], "--check")) {
         int ok = !prepare_script(NULL) && !new_vpn(&s);
         if (s.vpn) openconnect_vpninfo_free(s.vpn);

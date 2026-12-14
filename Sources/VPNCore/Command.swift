@@ -3,7 +3,7 @@ import Foundation
 import MCP
 
 public enum Command {
-    static let version = "0.1.0"
+    static let version = "0.2.0"
     static let usage = """
         che-vpn \(version) · macOS 獨立 VPN
           che-vpn serve                        啟動本機 MCP（預設）
@@ -14,6 +14,7 @@ public enum Command {
           che-vpn preference <id>              查看該組記住登入的選擇
           che-vpn remove <id>                  移除未使用的連線設定
           che-vpn list                         列出已設定的連線
+          che-vpn check <id>                   只檢查 Pulse 版本交握，不開啟登入
           che-vpn status <id>                  查詢狀態
           che-vpn connect <id>                 開啟本機登入視窗
           che-vpn reconnect <id>               重試已中斷或失敗的連線
@@ -101,7 +102,7 @@ public enum Command {
         let server = Server(
             name: "che-vpn", version: version,
             instructions:
-                "僅依使用者要求操作指定的本機連線。先用 vpn_list 取得 id。請勿索取登入資料或驗證碼。遇到 authentication_required 應提醒使用者在本機驗證，之後查詢狀態。只有 connected 表示通道已建立。",
+                "僅依使用者要求操作指定的本機連線。先用 vpn_list 取得 id。只想檢查交握時用 vpn_check，通過不代表已連線。請勿索取登入資料或驗證碼。依 next_action 提醒使用者。checking_pulse 期間不用登入，check_compatibility 請停止重試並確認用戶端支援。只有 connected 表示通道已建立。",
             capabilities: .init(tools: .init()), configuration: .strict)
         await server.withMethodHandler(ListTools.self) { _ in
             ListTools.Result(tools: Operation.allCases.map(\.tool))

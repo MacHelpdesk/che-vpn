@@ -8,11 +8,60 @@ package enum Failure: String, Error, Codable, Sendable {
     case tunnelRejected, configurationFailed, certificateInvalid, helperUnavailable, loginCancelled
 }
 
+package enum Phase: String, Codable, Sendable {
+    case idle, consent, tunnel, online, recovering, stopping, unknown
+    case checkingPulse = "checking_pulse"
+    case openingLogin = "opening_login"
+    case webLogin = "web_login"
+    case systemApproval = "system_approval"
+}
+
+enum NextAction: String, Codable, Sendable {
+    case wait, none, retry
+    case choosePreference = "choose_preference"
+    case finishLogin = "finish_login"
+    case approveNetwork = "approve_network"
+    case checkCompatibility = "check_compatibility"
+    case checkCertificate = "check_certificate"
+    case checkInstallation = "check_installation"
+    case checkNetwork = "check_network"
+    case checkPolicy = "check_policy"
+    case review = "review_failure"
+
+    static func forStatus(_ state: VPNState, phase: Phase, failure: Failure?) -> Self {
+        if state == .failed {
+            switch failure {
+            case .pulseNegotiation, .unsupportedGateway, .protocolMismatch, .deviceNegotiation:
+                return .checkCompatibility
+            case .certificateInvalid: return .checkCertificate
+            case .hostCheckRequired, .httpForbidden: return .checkPolicy
+            case .helperUnavailable, .launchFailed: return .checkInstallation
+            case .transportError, .workerStopped: return .checkNetwork
+            case .timeout, .loginExpired, .loginCancelled: return .retry
+            default: return .review
+            }
+        }
+        if state == .connected || state == .disconnected { return .none }
+        if phase == .consent { return .choosePreference }
+        if phase == .webLogin { return .finishLogin }
+        if phase == .systemApproval { return .approveNetwork }
+        return state == .unknown ? .review : .wait
+    }
+}
+
 struct Status: Codable, Sendable {
     let id: String
     let slot: Int
     let state: VPNState
     let failure: Failure?
+    let phase: Phase
+    let transport: VPNProtocol
+    let nextAction: NextAction
+
+    private enum CodingKeys: String, CodingKey {
+        case id, slot, state, failure, phase, transport
+        case nextAction = "next_action"
+    }
 }
 
 struct Receipt {
@@ -28,6 +77,9 @@ struct Session: Codable, Sendable {
     var attached = false
     var state: VPNState = .connecting
     var failure: Failure?
+    // Legacy sessions lacked phase information. Never guess the stage of a previous failure.
+    var phase: Phase?
+    var transport: VPNProtocol?
 }
 
 extension Store {
@@ -52,9 +104,48 @@ extension Store {
         }
         return value.endpoints.enumerated().map { offset, entry in
             let current = session?.id == entry.id ? session : nil
+            let state = current?.state ?? .disconnected
+            let phase = current?.phase ?? (state == .disconnected ? .idle : .unknown)
             return Status(
-                id: entry.id, slot: offset + 1, state: current?.state ?? .disconnected,
-                failure: current?.failure)
+                id: entry.id, slot: offset + 1, state: state,
+                failure: current?.failure, phase: phase, transport: current?.transport ?? entry.transport,
+                nextAction: .forStatus(state, phase: phase, failure: current?.failure))
+        }
+    }
+
+    func pendingEndpoint(_ run: UUID, phase: Phase) throws -> Endpoint? {
+        let registry = try read()
+        guard let active = registry.session, active.run == run, !active.attached, active.state == .connecting,
+            active.phase == phase
+        else { return nil }
+        return registry.endpoints.first { $0.id == active.id && active.transport == $0.transport }
+    }
+
+    /// Only the owner of an outstanding Pulse request may enable the login window.
+    func completeCheck(_ run: UUID, failure: Failure?, now: Date = Date()) throws -> Bool {
+        try update { value in
+            guard let current = value.session, current.run == run, !current.attached,
+                current.state == .connecting, current.phase == .checkingPulse,
+                current.transport == .pulse
+            else { return false }
+            let expired = !(0..<30).contains(now.timeIntervalSince(current.created))
+            if let failure = expired ? Failure.timeout : failure {
+                value.session?.state = .failed
+                value.session?.failure = failure
+            } else {
+                value.session?.phase = .openingLogin
+            }
+            return true
+        }
+    }
+
+    func cancelPending(_ run: UUID) throws {
+        try update { value in
+            guard let current = value.session, current.run == run, !current.attached,
+                current.state == .connecting
+            else { return }
+            value.session?.state = .disconnected
+            value.session?.phase = .idle
         }
     }
 
@@ -63,6 +154,20 @@ extension Store {
             throw VPNError.notFound
         }
         return status
+    }
+
+    private var checkFile: URL { directory.appendingPathComponent("check.lock") }
+
+    /// A check never replaces the last active session, even if it fails.
+    func reserveCheck(_ id: String) throws -> (Endpoint, Lease) {
+        _ = try read()
+        let lease = try Lease(checkFile, wait: false)
+        let registry = try read()
+        guard let entry = registry.endpoints.first(where: { $0.id == id }) else { throw VPNError.notFound }
+        guard try snapshot(registry).allSatisfy({ $0.state == .disconnected || $0.state == .failed }),
+            try !workerRunning()
+        else { throw VPNError.busy }
+        return (entry, lease)
     }
 
     func request(_ intent: Intent, id: String, now: Date = Date()) throws -> Receipt {
@@ -76,13 +181,19 @@ extension Store {
             var launch: UUID?
             switch decision {
             case .start:
+                // The control lock covers the session reservation. A concurrent check will then
+                // see the pending state when it re-reads the registry.
+                _ = try Lease(checkFile, wait: false)
                 guard try !workerRunning() else { throw VPNError.busy }
                 let run = UUID()
-                value.session = Session(id: id, run: run, created: now)
+                let transport = value.endpoints[index].transport
+                let phase: Phase = transport == .pulse ? .checkingPulse : .openingLogin
+                value.session = Session(id: id, run: run, created: now, phase: phase, transport: transport)
                 launch = run
             case .stop:
                 let attached = value.session?.attached == true
                 value.session?.state = attached ? .disconnecting : .disconnected
+                value.session?.phase = attached ? .stopping : .idle
             case .busy: throw VPNError.busy
             case .unsafe: throw VPNError.unavailable
             case .unchanged, .inProgress, .retryRequired, .checkLogin: break
@@ -97,18 +208,22 @@ extension Store {
                 let entry = value.endpoints.first(where: { $0.id == active.id })
             else { throw VPNError.notFound }
             let lease = try Lease(workerFile, wait: false)
-            guard !active.attached, active.state == .connecting,
+            guard !active.attached, active.state == .connecting, active.phase == .openingLogin,
+                active.transport == entry.transport,
                 (0..<30).contains(Date().timeIntervalSince(active.created))
             else { throw VPNError.busy }
             value.session?.attached = true
             value.session?.state = .authenticationRequired
+            value.session?.phase = entry.askOnFirstLogin ? .consent : .webLogin
             return Worker(store: self, run: run, entry: entry, lease: lease)
         }
     }
 
     func launchFailed(_ run: UUID) throws {
         try update { value in
-            if value.session?.run == run && value.session?.attached == false {
+            if value.session?.run == run && value.session?.attached == false
+                && value.session?.state == .connecting && value.session?.phase == .openingLogin
+            {
                 value.session?.state = .failed
                 value.session?.failure = .launchFailed
             }
@@ -123,7 +238,7 @@ package struct Worker: Sendable {
     let lease: Lease
 
     @discardableResult
-    package func change(_ state: VPNState, failure: Failure? = nil) throws -> Bool {
+    package func change(_ state: VPNState, failure: Failure? = nil, phase: Phase? = nil) throws -> Bool {
         let changed = try store.update { value in
             guard let current = value.session, current.run == run,
                 current.state != .disconnected, current.state != .failed
@@ -133,6 +248,15 @@ package struct Worker: Sendable {
             }
             value.session?.state = state
             value.session?.failure = failure
+            switch state {
+            case .connected: value.session?.phase = .online
+            case .reconnecting: value.session?.phase = .recovering
+            case .disconnecting: value.session?.phase = .stopping
+            case .disconnected: value.session?.phase = .idle
+            case .authenticationRequired: value.session?.phase = .webLogin
+            case .connecting: value.session?.phase = phase == .systemApproval ? .systemApproval : .tunnel
+            case .unknown, .failed: break
+            }
             return true
         }
         // The local failure dialog may outlive the tunnel. It must not own the next session.
@@ -147,6 +271,7 @@ package struct Worker: Sendable {
                 value.endpoints[index].askOnFirstLogin
             else { throw VPNError.busy }
             value.endpoints[index].loginPreference = enabled
+            value.session?.phase = .webLogin
         }
     }
 

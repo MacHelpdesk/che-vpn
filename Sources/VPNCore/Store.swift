@@ -171,6 +171,9 @@ package struct Store: Sendable {
             }
             let state = try snapshot(value)[index].state
             guard state == .disconnected || state == .failed else { throw VPNError.busy }
+            if value.endpoints[index].transport != mode && value.session?.id == id {
+                value.session = nil
+            }
             value.endpoints[index].selectedProtocol = mode
         }
     }

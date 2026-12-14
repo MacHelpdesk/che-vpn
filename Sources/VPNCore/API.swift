@@ -42,17 +42,34 @@ extension Failure {
     }
 }
 
+struct CheckReport: Codable, Sendable {
+    let id: String
+    let passed: Bool
+    let failure: Failure?
+    let nextAction: NextAction
+
+    private enum CodingKeys: String, CodingKey {
+        case id, passed, failure
+        case nextAction = "next_action"
+    }
+}
+
 struct Reply: Codable, Sendable {
     let code: String
     let message: String
     let profiles: [Status]
     let error: Bool
+    let check: CheckReport?
 
-    init(_ code: String, _ message: String, _ profiles: [Status] = [], error: Bool = false) {
+    init(
+        _ code: String, _ message: String, _ profiles: [Status] = [], error: Bool = false,
+        check: CheckReport? = nil
+    ) {
         self.code = code
         self.message = message
         self.profiles = profiles
         self.error = error
+        self.check = check
     }
 
     func result() -> CallTool.Result {
@@ -70,6 +87,7 @@ struct Reply: Codable, Sendable {
 enum Operation: String, CaseIterable {
     case list = "vpn_list"
     case status = "vpn_status"
+    case check = "vpn_check"
     case connect = "vpn_connect"
     case reconnect = "vpn_reconnect"
     case disconnect = "vpn_disconnect"
@@ -78,6 +96,7 @@ enum Operation: String, CaseIterable {
     var summary: String {
         switch self {
         case .list: "列出本機已設定的 VPN 識別碼、順序和狀態。只管理 che-vpn 的連線。"
+        case .check: "僅依本人要求，對已設定為 Pulse 的連線檢查一次協定版本交握。不開啟登入、不建立通道。通過只代表能進入下一階段。"
         case .status: "查詢指定 VPN 的最新狀態。登入中請提醒本人在 che-vpn 視窗完成驗證。"
         case .connect: "依使用者要求啟動指定的 VPN。已連線時不會重複登入。可能開啟本機登入或 macOS 授權視窗。"
         case .reconnect: "依使用者要求重試失敗或中斷的連線。保留仍有效的連線，不自動重試登入。"
@@ -108,7 +127,8 @@ enum Operation: String, CaseIterable {
         return Tool(
             name: rawValue, description: summary, inputSchema: schema,
             annotations: .init(
-                readOnlyHint: readOnly, destructiveHint: !readOnly, idempotentHint: self != .reconnect,
+                readOnlyHint: readOnly, destructiveHint: !readOnly && self != .check,
+                idempotentHint: self != .reconnect,
                 openWorldHint: !readOnly))
     }
 }
@@ -116,6 +136,17 @@ enum Operation: String, CaseIterable {
 struct API: Sendable {
     let store: Store
     let launch: @Sendable (UUID) throws -> Void
+
+    typealias Preflight = @Sendable (Endpoint, @escaping @Sendable () -> Bool) async throws -> Void
+    let preflight: Preflight
+    init(
+        store: Store, launch: @escaping @Sendable (UUID) throws -> Void,
+        preflight: @escaping Preflight = PulseCheck.installed
+    ) {
+        self.store = store
+        self.launch = launch
+        self.preflight = preflight
+    }
 
     func call(_ name: String, _ args: [String: Value]) async -> CallTool.Result {
         do { return try await checked(name, args).result() } catch let error as VPNError {
@@ -155,29 +186,97 @@ struct API: Sendable {
         }
         guard args.count == 1 else { throw VPNError.invalidArguments }
         if op == .status { return report(try store.status(id)) }
+        if op == .check { return try await checkOnly(id) }
         guard let intent = Intent(rawValue: String(name.dropFirst(4))) else { throw VPNError.invalidArguments }
         let receipt = try store.request(intent, id: id)
         if let run = receipt.launch {
+            if receipt.status.phase == .checkingPulse {
+                guard let entry = try store.pendingEndpoint(run, phase: .checkingPulse) else {
+                    return Reply("cancelled", "已取消這次連線。")
+                }
+                var failure: Failure?
+                do {
+                    try Task.checkCancellation()
+                    try await preflight(entry) {
+                        (try? store.pendingEndpoint(run, phase: .checkingPulse)) == nil
+                    }
+                    try Task.checkCancellation()
+                } catch is CancellationError {
+                    try store.cancelPending(run)
+                    return Reply("cancelled", "已取消交握檢查，未啟動登入。")
+                } catch let error as Failure { failure = error } catch { failure = .helperUnavailable }
+                guard try store.completeCheck(run, failure: failure) else {
+                    return Reply("cancelled", "已取消這次連線，未啟動登入。")
+                }
+                let checked = try store.status(id)
+                if checked.state == .failed { return report(checked, asError: true) }
+            }
+            if Task.isCancelled { try store.cancelPending(run) }
+            guard try store.pendingEndpoint(run, phase: .openingLogin) != nil else {
+                return Reply("cancelled", "連線要求已取消。")
+            }
             do { try launch(run) } catch {
                 try store.launchFailed(run)
                 return report(try store.status(id), asError: true)
             }
-            return Reply("requested", "已發起連線。請本人在本機視窗登入並完成驗證，再以 vpn_status 確認。", [receipt.status])
+            let latest = try store.status(id)
+            if latest.state == .failed { return report(latest, asError: true) }
+            return Reply("requested", "已要求開啟登入視窗。請在本機完成網站要求的驗證，再用 vpn_status 確認。", [latest])
         }
         let status = receipt.status
         switch receipt.decision {
         case .stop: return Reply("disconnect_requested", "已要求中斷連線，請等待確認。", [status])
         case .inProgress: return Reply("in_progress", "正在處理先前的要求，請勿重送。", [status])
         case .retryRequired:
-            return Reply("retry_required", "上次連線失敗。請先確認原因，再依本人要求用 vpn_reconnect 重試。", [status], error: true)
+            let reason = status.failure?.message ?? "上次連線失敗。"
+            return Reply("retry_required", reason + "請勿自動重試，僅在本人要求時呼叫 vpn_reconnect。", [status], error: true)
         case .unchanged: return Reply("unchanged", "已在指定狀態，未更動連線。", [status])
         default: return report(status)
         }
     }
 
+    private func checkOnly(_ id: String) async throws -> Reply {
+        let (entry, lease) = try store.reserveCheck(id)
+        defer { lease.release() }
+        guard entry.transport == .pulse else {
+            return Reply("not_applicable", "這組設定使用自動模式，未發出 Pulse 檢查。")
+        }
+        var failure: Failure?
+        do {
+            try Task.checkCancellation()
+            try await preflight(entry) {
+                guard let current = try? store.read().endpoints.first(where: { $0.id == id }) else {
+                    return true
+                }
+                return current.transport != .pulse || current.url != entry.url
+            }
+            try Task.checkCancellation()
+        } catch is CancellationError {
+            return Reply("cancelled", "已取消交握檢查，原連線不變。")
+        } catch let problem as Failure { failure = problem } catch { failure = .helperUnavailable }
+        let summary = CheckReport(
+            id: id, passed: failure == nil, failure: failure,
+            nextAction: failure == nil ? .none : .forStatus(.failed, phase: .checkingPulse, failure: failure))
+        if let failure {
+            return Reply("pulse_check_failed", checkFailureMessage(failure), error: true, check: summary)
+        }
+        return Reply("pulse_check_passed", "Pulse 版本交握通過。未登入或建立 VPN，尚未驗證內網存取。", check: summary)
+    }
+
+    private func checkFailureMessage(_ failure: Failure?) -> String {
+        let explanation = failure == .timeout ? "Pulse 交握檢查逾時。" : failure?.message ?? "Pulse 交握檢查失敗。"
+        return explanation + "未啟動網站登入或系統授權，無須重輸帳密或驗證碼。"
+    }
+
     private func report(_ item: Status, asError: Bool = false) -> Reply {
         let message: String =
             switch item.state {
+            case .failed where item.phase == .checkingPulse:
+                checkFailureMessage(item.failure)
+            case .connecting where item.phase == .checkingPulse: "正在確認 Pulse 版本交握，尚未開啟登入頁。"
+            case .connecting where item.phase == .systemApproval: "請本人在 macOS 視窗確認是否授權建立 VPN。"
+            case .connecting where item.phase == .tunnel: "正在建立 VPN 通道，尚未確認連線。"
+            case .authenticationRequired where item.phase == .consent: "請本人在 Che VPN 選擇是否記住這組連線的登入狀態。"
             case .connected: "VPN 通道已建立。"
             case .disconnected: "VPN 已中斷。"
             case .authenticationRequired: "請本人在 che-vpn 視窗完成登入及第二步驗證。請勿在對話中提供帳密或驗證碼。"

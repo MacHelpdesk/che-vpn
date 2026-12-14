@@ -53,7 +53,7 @@ def assemble(root):
         "CFBundleDevelopmentRegion": "zh_TW", "CFBundleName": "Che VPN",
         "CFBundleDisplayName": "Che VPN", "CFBundlePackageType": "APPL", "CFBundleIconFile": "CheVPN.icns",
         "CFBundleExecutable": "che-vpn-login", "CFBundleIdentifier": "org.psychquant.che-vpn.login",
-        "CFBundleShortVersionString": version, "CFBundleVersion": "1",
+        "CFBundleShortVersionString": version, "CFBundleVersion": "2",
         "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "14.0",
         "NSPrincipalClass": "NSApplication", "NSSupportsAutomaticTermination": False,
         "NSSupportsSuddenTermination": False,
