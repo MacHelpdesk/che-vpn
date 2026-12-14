@@ -1,0 +1,82 @@
+import Foundation
+import Network
+import Security
+
+/// Network.framework handles certificate chains, host-name verification, SNI and TLS.
+final class TLSChannel: PulseStream, @unchecked Sendable {
+    private let connection: NWConnection
+
+    init(_ gateway: Gateway) throws {
+        let tls = NWProtocolTLS.Options()
+        sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
+        sec_protocol_options_add_tls_application_protocol(tls.securityProtocolOptions, "http/1.1")
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        tcp.enableKeepalive = true
+        tcp.keepaliveIdle = 30
+        tcp.keepaliveInterval = 10
+        tcp.keepaliveCount = 3
+        tcp.connectionTimeout = 12
+        let params = NWParameters(tls: tls, tcp: tcp)
+        guard let port = NWEndpoint.Port(rawValue: gateway.port) else { throw PulseError.invalidEndpoint }
+        connection = NWConnection(host: NWEndpoint.Host(gateway.host), port: port, using: params)
+        connection.start(queue: DispatchQueue(label: "org.psychquant.che-vpn.tls"))
+    }
+
+    private func address(_ endpoint: NWEndpoint?) -> String? {
+        guard case .hostPort(let host, _) = endpoint else { return nil }
+        switch host {
+        case .ipv4(let address): return address.debugDescription
+        case .ipv6(let address): return address.debugDescription.components(separatedBy: "%")[0]
+        default: return nil
+        }
+    }
+    var localAddress: String? { address(connection.currentPath?.localEndpoint) }
+    var remoteAddress: String? { address(connection.currentPath?.remoteEndpoint) }
+    func cancel() { connection.cancel() }
+    deinit { connection.cancel() }
+
+    private static func classify(_ error: NWError) -> PulseError {
+        if case .tls = error { return .certificate }
+        if case .posix(.ETIMEDOUT) = error { return .timeout }
+        return .transport
+    }
+
+    func send(_ data: Data) async throws {
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                connection.send(
+                    content: data,
+                    completion: .contentProcessed { error in
+                        if let error {
+                            continuation.resume(throwing: Self.classify(error))
+                        } else {
+                            continuation.resume()
+                        }
+                    })
+            }
+        } onCancel: {
+            self.cancel()
+        }
+    }
+
+    func read() async throws -> Data {
+        try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { content, _, _, error in
+                    if let bytes = content, !bytes.isEmpty {
+                        continuation.resume(returning: bytes)
+                    } else if let error {
+                        continuation.resume(throwing: Self.classify(error))
+                    } else {
+                        continuation.resume(throwing: PulseError.disconnected)
+                    }
+                }
+            }
+        } onCancel: {
+            self.cancel()
+        }
+    }
+}

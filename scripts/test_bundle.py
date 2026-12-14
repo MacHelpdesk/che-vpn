@@ -19,7 +19,7 @@ assert icon.is_file() and icon.read_bytes().startswith(b"icns"), "missing native
 assert info["CFBundleIdentifier"] == "org.psychquant.che-vpn.login"
 subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--deep", app], check=True)
 subprocess.run(["/usr/bin/codesign", "--verify", "--strict", cli], check=True)
-assert subprocess.check_output([tunnel, "--check"], timeout=8).strip() == b"che-vpn/2"
+assert subprocess.check_output([tunnel, "--check"], timeout=8).strip() == b"che-vpn/3"
 reject = subprocess.run([tunnel, "--prepare-pulse"], input=b"", capture_output=True, timeout=5)
 assert reject.returncode == 64 and not reject.stdout and not reject.stderr
 assert subprocess.check_output([login, "--check"], text=True, timeout=10).strip() == "Che VPN login ready"
@@ -27,7 +27,11 @@ assert subprocess.check_output([cli, "--version"], text=True).strip() == "che-vp
 assert subprocess.run([login, "--session", "invalid"], timeout=8).returncode != 0
 for executable in [cli, login, tunnel]:
     linked = subprocess.check_output(["otool", "-L", executable], text=True).lower()
-    assert "ivanti" not in linked and "pulse secure" not in linked
+    assert not any(name in linked for name in ("ivanti","pulse secure","openconnect","gnutls","/opt/homebrew/","/usr/local/"))
+    if executable in (login,tunnel):
+        assert "network.framework" in linked and "security.framework" in linked
+    imports = subprocess.check_output(["nm", "-u", executable], text=True)
+    assert ("_SecItemCopyMatching" in imports) == (executable == login)
     if executable == cli:
         assert "webkit.framework" not in linked and "openconnect." not in linked
     assert not (executable.stat().st_mode & 0o6022)

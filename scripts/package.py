@@ -30,8 +30,14 @@ def sign(path, name):
 
 def assemble(root):
     # Never combine a stale agent with a new tunnel helper while a release build is running.
-    for binary, target in [("che-vpn", "CheVPN"), ("che-vpn-login", "CheVPNLogin")]:
-        sources = [src for component in ("VPNCore", target) for src in (project / "Sources" / component).glob("*.swift")]
+    components = {
+        "che-vpn": ["VPNCore", "CheVPN"],
+        "che-vpn-login": ["VPNCore", "CheVPNLogin", "NativePulse", "LocalChannel"],
+        "che-vpn-tunnel": ["CheVPNTunnel", "NativePulse", "LocalChannel"],
+    }
+    for binary, modules in components.items():
+        sources = [src for component in modules for src in (project / "Sources" / component).rglob("*")
+                   if src.suffix in {".swift", ".c", ".h"}]
         executable = build / "release" / binary
         if not executable.is_file() or max(x.stat().st_mtime for x in sources) > executable.stat().st_mtime:
             raise SystemExit("請先完成 swift build -c release。")
@@ -46,14 +52,14 @@ def assemble(root):
         shutil.copyfile(build / "release" / name, target)
         target.chmod(0o755)
     helper = mac / "che-vpn-tunnel"
-    run("/bin/sh", "scripts/build_tunnel.sh", helper)
+    shutil.copyfile(build / "release" / "che-vpn-tunnel", helper)
     helper.chmod(0o755)
     version = subprocess.check_output([root / "che-vpn", "--version"], text=True).split()[1]
     info = {
         "CFBundleDevelopmentRegion": "zh_TW", "CFBundleName": "Che VPN",
         "CFBundleDisplayName": "Che VPN", "CFBundlePackageType": "APPL", "CFBundleIconFile": "CheVPN.icns",
         "CFBundleExecutable": "che-vpn-login", "CFBundleIdentifier": "org.psychquant.che-vpn.login",
-        "CFBundleShortVersionString": version, "CFBundleVersion": "2",
+        "CFBundleShortVersionString": version, "CFBundleVersion": "5",
         "NSHighResolutionCapable": True, "LSMinimumSystemVersion": "14.0",
         "NSPrincipalClass": "NSApplication", "NSSupportsAutomaticTermination": False,
         "NSSupportsSuddenTermination": False,

@@ -29,14 +29,14 @@ with subprocess.Popen([binary, "serve"], stdin=subprocess.PIPE, stdout=subproces
         send("notifications/initialized", {})
         tools = send("tools/list", {}, 2)["tools"]
         names = {x["name"] for x in tools}
-        assert names == {"vpn_list", "vpn_check", "vpn_connect", "vpn_reconnect", "vpn_status", "vpn_wait", "vpn_disconnect"}
+        assert names == {"vpn_list", "vpn_keychain_status", "vpn_keychain_setup", "vpn_check", "vpn_connect", "vpn_reconnect", "vpn_status", "vpn_wait", "vpn_disconnect"}
         for tool in tools:
             schema = tool["inputSchema"]
             assert not schema["additionalProperties"]
             assert set(schema["properties"]) <= {"profile_id", "target", "timeout_seconds"}
             if tool["name"] == "vpn_check":
                 assert tool["annotations"]["openWorldHint"] and not tool["annotations"]["destructiveHint"]
-            assert tool["annotations"]["readOnlyHint"] == (tool["name"] in {"vpn_status", "vpn_list", "vpn_wait"})
+            assert tool["annotations"]["readOnlyHint"] == (tool["name"] in {"vpn_status", "vpn_list", "vpn_wait", "vpn_keychain_status"})
         response = send("tools/call", {"name": "vpn_list", "arguments": {}}, 3)
         payload = response["structuredContent"]
         assert json.loads(response["content"][0]["text"]) == payload

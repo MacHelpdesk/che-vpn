@@ -9,6 +9,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <net/if_utun.h>
+#include <sys/kern_control.h>
+#include <sys/sys_domain.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -123,7 +129,7 @@ static int exact_io(int fd, void *buf, size_t size, int sending) {
 }
 
 int cv_send_frame(int fd, const void *data, size_t length) {
-    if (!data || !length || length > 4096) return -1;
+    if (!data || !length || length > 32768) return -1;
     uint32_t size = htonl((uint32_t)length);
     if (exact_io(fd, &size, sizeof size, 1)) return -1;
     return exact_io(fd, (void *)data, length, 1);
@@ -133,7 +139,7 @@ int cv_receive_frame(int fd, char *buffer, size_t capacity) {
     uint32_t size = 0;
     if (!buffer || exact_io(fd, &size, sizeof size, 0)) return -1;
     size = ntohl(size);
-    if (!size || size >= capacity || size > 4096 || exact_io(fd, buffer, size, 0)
+    if (!size || size >= capacity || size > 32768 || exact_io(fd, buffer, size, 0)
         || memchr(buffer, 0, size)) return -1;
     buffer[size] = '\0';
     return (int)size;
@@ -166,13 +172,6 @@ int cv_valid_origin(const char *origin) {
     return !strcmp(tail, "/");
 }
 
-int cv_valid_grant(const char *grant) {
-    if (!grant || strncmp(grant, "DSID=", 5) || !grant[5] || strlen(grant) > 2053) return 0;
-    for (const unsigned char *p = (const unsigned char *)grant + 5; *p; p++)
-        if (*p < 0x21 || *p > 0x7e || strchr("\";,\\", *p)) return 0;
-    return 1;
-}
-
 int cv_valid_path(const char *path) {
     if (!path || *path != '/' || strlen(path) > 2048 || strstr(path, "//")) return 0;
     for (const char *p = path; *p; ++p) {
@@ -183,30 +182,91 @@ int cv_valid_path(const char *path) {
     return 1;
 }
 
-char cv_http_failure(int status) {
-    if (status == 401) return 'L';
-    if (status == 403) return 'B';
-    if (status >= 300 && status < 400) return 'G';
-    if (status == 404 || status == 405 || status == 410) return 'U';
-    return 'T';
-}
 
-int cv_next_protocol(char result, int pulse) {
-    // Only the explicit oNCP-disabled signal calls for the newer protocol.
-    return result == 'V' && !pulse;
-}
-
-int cv_mode(const char *header) {
-    if (!header) return -1;
-    if (!strcmp(header, "che-vpn/2/auto")) return 0;
-    if (!strcmp(header, "che-vpn/2/pulse")) return 1;
+int cv_open_utun(char *name, size_t capacity) {
+    if (geteuid() != 0 || getuid() != 0 || !name || capacity < IFNAMSIZ) return -1;
+    int fd = setup_fd(socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL));
+    if (fd < 0) return -1;
+    struct ctl_info control = {0};
+    strlcpy(control.ctl_name, UTUN_CONTROL_NAME, sizeof control.ctl_name);
+    if (ioctl(fd, CTLIOCGINFO, &control) < 0) goto error;
+    struct sockaddr_ctl addr = {0};
+    addr.sc_family = AF_SYSTEM;
+    addr.sc_len = sizeof addr;
+    addr.ss_sysaddr = AF_SYS_CONTROL;
+    addr.sc_id = control.ctl_id;
+    addr.sc_unit = 0;
+    if (connect(fd,(const struct sockaddr *)&addr,sizeof addr)) goto error;
+    socklen_t size = IFNAMSIZ;
+    memset(name, 0, capacity);
+    if (getsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_IFNAME,name,&size)) goto error;
+    name[IFNAMSIZ-1] = '\0';
+    if (strncmp(name,"utun",4) || !name[4] || strspn(name+4,"0123456789") != strlen(name+4)) goto error;
+    int flags = fcntl(fd, F_GETFL);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) goto error;
+    return fd;
+error:
+    close(fd);
     return -1;
 }
 
-char cv_failure(char hint, int result) {
-    if (hint && hint != 'V') return hint;
-    if (result == -EPERM) return 'I';
-    if (result == -EINVAL) return 'M';
-    if (result == -EIO || result == -ETIMEDOUT || result == -ECONNRESET) return 'F';
-    return 'T';
+int cv_owns_ipv4(const char *name, uint32_t address) {
+    struct ifaddrs *list = NULL;
+    if (!name || getifaddrs(&list)) return 0;
+    int found = 0;
+    for (struct ifaddrs *a = list; a; a = a->ifa_next) {
+        if (a->ifa_addr && a->ifa_addr->sa_family == AF_INET && (a->ifa_flags & IFF_UP)
+            && !strcmp(name,a->ifa_name)
+            && ntohl(((const struct sockaddr_in *)a->ifa_addr)->sin_addr.s_addr) == address) {
+            found = 1;
+            break;
+        }
+    }
+    freeifaddrs(list);
+    return found;
+}
+
+// Only a file descriptor passes from the network helper to the login process.
+// The helper never receives web credentials or handles VPN traffic.
+union transfer {
+    struct cmsghdr alignment;
+    unsigned char bytes[CMSG_SPACE(sizeof(int))];
+};
+
+int cv_pass_interface(int channel,int device) {
+    if (device < 0) return -1;
+    unsigned char ready = 'C';
+    struct iovec iov = {.iov_base=&ready,.iov_len=1};
+    union transfer ancillary = {0};
+    struct msghdr msg = {.msg_iov=&iov,.msg_iovlen=1,.msg_control=ancillary.bytes,
+                          .msg_controllen=sizeof ancillary.bytes};
+    struct cmsghdr *c = CMSG_FIRSTHDR(&msg);
+    if (!c) return -1;
+    c->cmsg_level = SOL_SOCKET;
+    c->cmsg_type = SCM_RIGHTS;
+    c->cmsg_len = CMSG_LEN(sizeof device);
+    memcpy(CMSG_DATA(c), &device, sizeof device);
+    return sendmsg(channel, &msg, 0) == 1 ? 0 : -1;
+}
+
+int cv_take_interface(int channel) {
+    unsigned char state = 0;
+    struct iovec iov = {.iov_base=&state,.iov_len=1};
+    union transfer ancillary = {0};
+    struct msghdr msg = {.msg_iov=&iov,.msg_iovlen=1,.msg_control=ancillary.bytes,
+                          .msg_controllen=sizeof ancillary.bytes};
+    if (recvmsg(channel, &msg, 0) != 1) return -1;
+    struct cmsghdr *c = CMSG_FIRSTHDR(&msg);
+    if (!c || c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS || c->cmsg_len != CMSG_LEN(sizeof(int)))
+        return -1;
+    int fd = -1;
+    memcpy(&fd,CMSG_DATA(c),sizeof fd);
+    int type;
+    socklen_t len = sizeof type;
+    if (state != 'C' || (msg.msg_flags & MSG_CTRUNC) || getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &len)
+        || type != SOCK_DGRAM || fcntl(fd,F_SETFD,FD_CLOEXEC) < 0) {
+        if (fd >= 0) close(fd);
+        return -1;
+    }
+    return fd;
 }

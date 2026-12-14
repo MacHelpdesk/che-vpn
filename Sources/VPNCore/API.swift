@@ -18,22 +18,24 @@ extension VPNError {
 extension Failure {
     package var message: String {
         switch self {
+        case .additionalAuthentication: "閘道要求額外的身分驗證，這個版本無法完成。"
+        case .networkCleanup: "連線已結束，但沒有收到網路設定還原的確認。"
         case .workerStopped: "連線程式意外結束，請確認本機網路。"
-        case .launchFailed, .helperUnavailable: "無法啟動連線程式，請確認已完整安裝 che-vpn 與 OpenConnect。"
+        case .launchFailed, .helperUnavailable: "無法啟動連線程式，請確認已完整安裝 Che VPN。"
         case .notAuthorized: "未取得 macOS 網路設定授權。"
         case .signInFailed: "登入頁無法完成驗證，請檢查本機的登入網址與網路。"
         case .timeout: "登入或連線逾時，已停止。"
         case .transportError: "連線中斷，請檢查網路後再要求重新連線。"
-        case .gatewayDenied: "舊版紀錄未區分閘道回應及協定錯誤，無法判斷原因。"
+        case .gatewayDenied: "閘道未接受本次通道驗證。請確認這組入口支援的連線方式。"
         case .httpForbidden: "閘道回覆 HTTP 403，未授權建立 VPN 通道。請確認支援的用戶端和連線方式。"
-        case .sessionRejected: "OpenConnect 未能使用這次登入建立通道，沒有收到可判讀的 HTTP 狀態。"
+        case .sessionRejected: "Che VPN 未能使用這次登入建立通道，沒有收到可判讀的 HTTP 狀態。"
         case .deviceNegotiation: "閘道在 Network Connect 裝置交握階段回報錯誤。請確認用戶端相容性。"
         case .loginExpired: "閘道未接受這次登入或登入已到期，請重新驗證。"
-        case .pulseNegotiation: "OpenConnect 未能完成 Pulse 協定版本交握，尚未建立 VPN。"
+        case .pulseNegotiation: "Che VPN 未能完成 Pulse 協定版本交握，尚未建立 VPN。"
         case .hostCheckRequired: "閘道要求裝置檢查，本版無法完成，已停止。"
         case .unsupportedGateway: "閘道未提供可用的 VPN 通道，請確認服務支援第三方用戶端。"
         case .gatewayRedirect: "閘道將 VPN 要求重新導向登入頁面或另一個入口，尚未連線。"
-        case .protocolMismatch: "OpenConnect 無法解讀閘道的網路設定，尚未連線。"
+        case .protocolMismatch: "Che VPN 無法解讀閘道的網路設定，尚未連線。"
         case .tunnelRejected: "閘道未建立 VPN 通道，請確認服務支援 Network Connect 及目前的驗證方式。"
         case .configurationFailed: "無法確認虛擬網路介面已完成設定。"
         case .certificateInvalid: "伺服器憑證驗證失敗，連線已停止。"
@@ -86,6 +88,8 @@ struct Reply: Codable, Sendable {
 
 enum Operation: String, CaseIterable {
     case list = "vpn_list"
+    case keychainStatus = "vpn_keychain_status"
+    case keychainSetup = "vpn_keychain_setup"
     case status = "vpn_status"
     case check = "vpn_check"
     case connect = "vpn_connect"
@@ -95,6 +99,8 @@ enum Operation: String, CaseIterable {
 
     var summary: String {
         switch self {
+        case .keychainStatus: "只確認指定連線在 che-keychain 的帳密是否已儲存。工具不會取得內容。"
+        case .keychainSetup: "僅在本人要求儲存帳密時呼叫。由已簽章的 che-keychain 開啟本機視窗。請勿把帳密或驗證碼傳給 AI。已儲存時不覆寫。"
         case .list: "列出本機已設定的 VPN 識別碼、順序和狀態。只管理 che-vpn 的連線。"
         case .check: "僅依本人要求，對已設定為 Pulse 的連線檢查一次協定版本交握。不開啟登入、不建立通道。通過只代表能進入下一階段。"
         case .status: "查詢指定 VPN 的最新狀態。登入中請提醒本人在 che-vpn 視窗完成驗證。"
@@ -106,7 +112,7 @@ enum Operation: String, CaseIterable {
     }
 
     var tool: Tool {
-        let readOnly = self == .list || self == .status || self == .wait
+        let readOnly = self == .list || self == .status || self == .wait || self == .keychainStatus
         var props: [String: Value] = [:]
         if self != .list {
             props["profile_id"] = [
@@ -129,7 +135,7 @@ enum Operation: String, CaseIterable {
             annotations: .init(
                 readOnlyHint: readOnly, destructiveHint: !readOnly && self != .check,
                 idempotentHint: self != .reconnect,
-                openWorldHint: !readOnly))
+                openWorldHint: !readOnly && self != .keychainSetup))
     }
 }
 
@@ -139,13 +145,16 @@ struct API: Sendable {
 
     typealias Preflight = @Sendable (Endpoint, @escaping @Sendable () -> Bool) async throws -> Void
     let preflight: Preflight
+    let keychain: KeychainBroker
     init(
         store: Store, launch: @escaping @Sendable (UUID) throws -> Void,
+        keychain: KeychainBroker = KeychainBroker(),
         preflight: @escaping Preflight = PulseCheck.installed
     ) {
         self.store = store
         self.launch = launch
         self.preflight = preflight
+        self.keychain = keychain
     }
 
     func call(_ name: String, _ args: [String: Value]) async -> CallTool.Result {
@@ -186,6 +195,9 @@ struct API: Sendable {
         }
         guard args.count == 1 else { throw VPNError.invalidArguments }
         if op == .status { return report(try store.status(id)) }
+        if op == .keychainStatus || op == .keychainSetup {
+            return try await credentialOperation(id, write: op == .keychainSetup)
+        }
         if op == .check { return try await checkOnly(id) }
         guard let intent = Intent(rawValue: String(name.dropFirst(4))) else { throw VPNError.invalidArguments }
         let receipt = try store.request(intent, id: id)
@@ -235,6 +247,28 @@ struct API: Sendable {
         }
     }
 
+    private func credentialOperation(_ id: String, write: Bool) async throws -> Reply {
+        let records = try store.read()
+        guard let slot = records.endpoints.firstIndex(where: { $0.id == id }) else { throw VPNError.notFound }
+        let entry = records.endpoints[slot]
+        let lock = try Lease(store.directory.appendingPathComponent("keychain.lock"), wait: false)
+        defer { lock.release() }
+        let state = await Task.detached {
+            write ? keychain.save(entry, slot: slot + 1) : keychain.status(entry)
+        }.value
+        let message: String =
+            switch state {
+            case .available: "已確認帳號與固定密碼均在本機鑰匙圈。網站仍可能要求登入和兩步驟驗證。"
+            case .missing: "這組連線尚未儲存帳密。"
+            case .incomplete: "鑰匙圈項目不完整，未覆寫現有項目。請在本機檢查。"
+            case .cancelled: "已取消儲存，沒有變更 VPN 連線。"
+            case .inaccessible: "鑰匙圈項目無法驗證，已保留原有項目。"
+            case .unavailable: "無法使用 che-keychain。請確認已安裝官方簽章版本，並檢查本機權限。"
+            }
+        let error = state != .available && (write || state != .missing)
+        return Reply("keychain_" + state.rawValue, message, error: error)
+    }
+
     private func checkOnly(_ id: String) async throws -> Reply {
         let (entry, lease) = try store.reserveCheck(id)
         defer { lease.release() }
@@ -274,6 +308,9 @@ struct API: Sendable {
             case .failed where item.phase == .checkingPulse:
                 checkFailureMessage(item.failure)
             case .connecting where item.phase == .checkingPulse: "正在確認 Pulse 版本交握，尚未開啟登入頁。"
+            case .connecting where item.phase == .eapStart: "正在準備安全連線，等待閘道要求登入。"
+            case .connecting where item.phase == .eapConfirm: "網站登入已完成，正在等待閘道確認 EAP 驗證。"
+            case .connecting where item.phase == .tunnelSetup: "已通過 EAP，正在接收 VPN 網路設定。"
             case .connecting where item.phase == .systemApproval: "請本人在 macOS 視窗確認是否授權建立 VPN。"
             case .connecting where item.phase == .tunnel: "正在建立 VPN 通道，尚未確認連線。"
             case .authenticationRequired where item.phase == .consent: "請本人在 Che VPN 選擇是否記住這組連線的登入狀態。"
@@ -282,7 +319,7 @@ struct API: Sendable {
             case .authenticationRequired: "請本人在 che-vpn 視窗完成登入及第二步驗證。請勿在對話中提供帳密或驗證碼。"
             case .failed: item.failure?.message ?? "連線失敗。"
             case .connecting: "正在啟動登入或建立通道，請留意 macOS 授權視窗。"
-            case .reconnecting: "OpenConnect 正在恢復連線。"
+            case .reconnecting: "Che VPN 正在恢復連線。"
             case .disconnecting: "正在中斷連線。"
             default: "請在本機檢查連線狀態。"
             }

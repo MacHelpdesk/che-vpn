@@ -1,0 +1,77 @@
+import Darwin
+import Foundation
+import Testing
+
+@testable import NativePulse
+
+let sampleDatagram = Data([0x45, 0, 0, 20, 0, 0, 0, 0, 64, 17, 0, 0, 10, 24, 0, 31, 10, 24, 0, 2])
+let family = Data([0, 0, 0, 2])
+
+@Test func utunPacketsAreBoundToTheAssignedAddressAndIPv4() {
+    #expect(TunnelPacket.outgoing(family + sampleDatagram, address: 0x0a18_001f) == sampleDatagram)
+    #expect(TunnelPacket.incoming(sampleDatagram, address: 0x0a18_0002) == family + sampleDatagram)
+    #expect(TunnelPacket.incoming(sampleDatagram, address: 0x0a18_0001) == nil)
+    #expect(TunnelPacket.outgoing(family + sampleDatagram, address: 0x0a18_0002) == nil)
+    #expect(TunnelPacket.outgoing(Data([0, 0, 0, 30]) + sampleDatagram, address: 0x0a18_001f) == nil)
+    #expect(TunnelPacket.incoming(sampleDatagram.dropLast(), address: 0x0a18_0002) == nil)
+    #expect(TunnelPacket.incoming(Data(), address: 0x0a18_0002) == nil)
+}
+
+private actor DuplexStream: PulseStream {
+    private var chunks: [Data]
+    private(set) var sent: [Data] = []
+    init(_ inputs: [Data]) { chunks = inputs }
+    func read() async throws -> Data {
+        while chunks.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        return chunks.removeFirst()
+    }
+    func send(_ data: Data) async throws { sent.append(data) }
+    nonisolated func cancel() {}
+}
+
+@Test func roundTripOverSimulatedInterfaceDoesNotNeedRootOrANetwork() async throws {
+    let cfg = Frame(vendor: 0xa4c, type: 1, sequence: 5, payload: configuration()).encoded
+    let done = Frame(vendor: 0xa4c, type: 0x8f, sequence: 6, payload: Data([0, 0, 0, 0])).encoded
+    var reply = sampleDatagram
+    reply[15] = 2
+    reply[19] = 31
+    let inbound = Frame(vendor: 0xa4c, type: 4, sequence: 7, payload: reply).encoded
+    let stream = DuplexStream([
+        upgradeReply, versionReply, authIntro, initialInfo, issued, authSuccess, cfg, done + inbound,
+    ])
+    let session = PulseSession(gateway: try fixtureGateway(), stream: stream)
+    _ = try await session.negotiate()
+    try await session.startAuthentication()
+    try await session.finishAuthentication(browserGrant: loginFixture)
+    let plan = try await session.receivePlan()
+    var pair: [Int32] = [-1, -1]
+    var ctl: [Int32] = [-1, -1]
+    try #require(socketpair(AF_UNIX, SOCK_DGRAM, 0, &pair) == 0)
+    try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ctl) == 0)
+    let interface = pair[0]
+    let other = pair[1]
+    let channel = ctl[0]
+    defer { for fd in pair + ctl { close(fd) } }
+    let outbound = family + sampleDatagram
+    _ = outbound.withUnsafeBytes { send(other, $0.baseAddress, $0.count, 0) }
+    let task = Task.detached { try await session.relay(device: interface, channel: channel, plan: plan) }
+    defer { task.cancel() }
+    var buffer = [UInt8](repeating: 0, count: 200)
+    var count = -1
+    for _ in 0..<150 {
+        count = recv(other, &buffer, buffer.count, MSG_DONTWAIT)
+        if count > 0 { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(count > 0)
+    #expect(Data(buffer.prefix(count)) == family + reply)
+    for _ in 0..<150 {
+        if await stream.sent.count >= 7 { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    let last = try #require(await stream.sent.last)
+    #expect(try last.number(4, as: UInt32.self) == 4)
+    #expect(last.dropFirst(16) == sampleDatagram)
+    task.cancel()
+    _ = try? await task.value
+}

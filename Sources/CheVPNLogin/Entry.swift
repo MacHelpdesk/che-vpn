@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import NativePulse
 import VPNCore
 import WebKit
 
@@ -54,7 +55,10 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private let hint = NSTextField(wrappingLabelWithString: "請在網站上登入並完成驗證。帳密不會傳給 AI。")
     private let button = NSButton(title: "取消登入", target: nil, action: nil)
     private let spinner = NSProgressIndicator()
+    private let keyButton = NSButton(title: "從鑰匙圈填入", target: nil, action: nil)
     private var connecting = false
+    private var session: PulseSession?
+    private var setup: Task<Void, Never>?
     private var ending = false
     private var lastState: VPNState?
     private var watcher: Task<Void, Never>?
@@ -103,9 +107,27 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 finish(.disconnected)
                 return
             }
-            presentLogin(remember: remember)
+            begin(remember: remember)
         } else {
-            presentLogin(remember: worker.entry.rememberLogin)
+            begin(remember: worker.entry.rememberLogin)
+        }
+    }
+
+    private func begin(remember: Bool) {
+        setup = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let fresh = try await Tunnel.begin(worker)
+                guard !ending, try worker.change(.authenticationRequired) else {
+                    fresh.close()
+                    finish(.disconnected)
+                    return
+                }
+                session = fresh
+                presentLogin(remember: remember)
+            } catch is CancellationError { finish(.disconnected) } catch {
+                finish(.failed(Tunnel.failure(error)))
+            }
         }
     }
 
@@ -180,7 +202,14 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
         hint.textColor = .secondaryLabelColor
         hint.font = .systemFont(ofSize: 12)
-        let head = NSStackView(views: [icon, location, spinner])
+        keyButton.bezelStyle = .rounded
+        keyButton.target = self
+        keyButton.action = #selector(fillFromKeychain)
+        keyButton.image = NSImage(systemSymbolName: "key.fill", accessibilityDescription: nil)
+        keyButton.imagePosition = .imageLeading
+        keyButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        keyButton.toolTip = "先確認網站，再由你決定是否填入。程式不會送出表單。"
+        let head = NSStackView(views: [icon, location, spinner, keyButton])
         head.spacing = 9
         let foot = NSStackView(views: [hint, button])
         foot.spacing = 15
@@ -214,6 +243,43 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 URLRequest(
                     url: worker.entry.url, cachePolicy: .reloadIgnoringLocalCacheData,
                     timeoutInterval: 45))
+        }
+    }
+
+    @objc private func fillFromKeychain() {
+        guard let web = webView, let window, !ending, !connecting, keyButton.isEnabled else { return }
+        keyButton.isEnabled = false
+        Task { @MainActor in
+            defer { keyButton.isEnabled = !connecting && !ending }
+            do {
+                try await SecureFill.perform(
+                    web,
+                    confirm: { site, fields in
+                        let prompt = NSAlert()
+                        prompt.messageText = "要在這個網站填入" + fields.title + "嗎？"
+                        let gateway = self.worker.entry.origin.absoluteString
+                        let warning =
+                            self.gate.matches(web.url ?? self.worker.entry.url)
+                            ? ""
+                            : "這是不同的網站。請先確認它是你所屬單位的單一登入服務。\n\n"
+                        prompt.informativeText =
+                            "VPN 入口　" + gateway + "\n登入網站　" + site.origin
+                            + "\n\n" + warning + "網站可以讀取填入的欄位。Che VPN 不會送出表單，也不會填入驗證碼。若 macOS 詢問鑰匙圈權限，可選擇單次允許。"
+                        prompt.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+                        prompt.addButton(withTitle: "確認填入")
+                        let result = await prompt.beginSheetModal(for: window)
+                        return !self.connecting && !self.ending && result == .alertSecondButtonReturn
+                    },
+                    read: { fields in
+                        guard !self.connecting, !self.ending, self.webView === web else {
+                            throw FillError.pageChanged
+                        }
+                        return try SecureFill.readFromLoginKeychain(self.worker.entry, fields: fields)
+                    })
+                if !connecting && !ending { hint.stringValue = "已填入，請核對後自行按登入。第二步驗證請在網站完成。" }
+            } catch {
+                if !connecting && !ending { hint.stringValue = (error as? FillError ?? .pageChanged).message }
+            }
         }
     }
 
@@ -300,6 +366,9 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         guard !ending else { return }
         ending = true
         watcher?.cancel()
+        setup?.cancel()
+        session?.close()
+        session = nil
         webView?.configuration.websiteDataStore.httpCookieStore.remove(self)
         webView?.stopLoading()
         window?.orderOut(nil)
@@ -392,11 +461,12 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             guard !connecting, !ending, let current = web.url, gate.matches(current),
                 let grant = gate.grant(for: current, cookies: cookies)
             else { return }
-            guard (try? worker.change(.connecting, phase: .systemApproval)) == true else {
+            guard let session, (try? worker.change(.connecting, phase: .eapConfirm)) == true else {
                 finish(.disconnected)
                 return
             }
             connecting = true
+            keyButton.isHidden = true
             store.remove(self)
             web.navigationDelegate = nil
             web.stopLoading()
@@ -405,13 +475,13 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             web.isHidden = true
             web.removeFromSuperview()
             webView = nil
-            hint.stringValue = "已完成網站登入。請在 macOS 視窗授權建立 VPN 通道。"
+            hint.stringValue = "網站登入已完成。閘道核准連線後，macOS 才會詢問網路設定權限。"
             window?.contentMinSize = NSSize(width: 460, height: 110)
             window?.setContentSize(NSSize(width: 540, height: 110))
             refresh()
             let currentWorker = worker
             Task.detached { [self] in
-                let outcome = Tunnel.runSession(currentWorker, grant: grant)
+                let outcome = await Tunnel.runSession(currentWorker, session: session, grant: grant)
                 await finish(outcome)
             }
         }

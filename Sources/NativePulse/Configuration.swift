@@ -1,0 +1,218 @@
+import Darwin
+import Foundation
+
+struct AddressRange: Codable, Equatable, Sendable {
+    let start: UInt32
+    let end: UInt32
+}
+
+extension UInt32 {
+    package var ipv4: String {
+        "\(self >> 24).\((self >> 16) & 255).\((self >> 8) & 255).\(self & 255)"
+    }
+    var unicast: Bool { self >> 24 > 0 && self >> 24 != 127 && self >> 24 < 224 }
+}
+
+package struct TunnelPlan: Codable, Equatable, Sendable {
+    package var address: UInt32 = 0
+    var mask: UInt32 = .max
+    package var mtu: Int = 0
+    package var dns: [UInt32] = []
+    package var domains: [String] = []
+    var include: [AddressRange] = []
+    var exclude: [AddressRange] = []
+    var peer: UInt32?
+    /// Search suffixes do not make a default-route VPN split DNS.
+    var dnsMatches: [String] {
+        if include.isEmpty { return [""] }
+        var cursor: UInt64 = 0
+        for range in include.sorted(by: { $0.start < $1.start }) {
+            if UInt64(range.start) > cursor { return domains }
+            cursor = max(cursor, UInt64(range.end) + 1)
+        }
+        return cursor == 1 << 32 ? [""] : domains
+    }
+
+    static func parse(_ data: Data) throws -> Self {
+        guard data.count >= 44, data.prefix(16).allSatisfy({ $0 == 0 }),
+            try data.number(20, as: UInt32.self) == 0,
+            try data.number(24, as: UInt32.self) == UInt32(data.count)
+        else { throw PulseError.configuration }
+        let format: UInt32 = try data.number(16)
+        var at = 28
+        var plan = Self()
+        if format == 0x2e20_f000 {
+            // Newer gateways include one or more parameter groups ahead of the routes.
+            var groups = 0
+            while true {
+                let kind: UInt16 = try data.number(at)
+                let length = Int(try data.number(at + 2, as: UInt16.self))
+                groups += 1
+                guard kind == 0x2c00 || kind == 0x2e00, groups <= 64, length >= 8 else {
+                    throw PulseError.configuration
+                }
+                try plan.consumeAttributes(data.segment(at, length: length))
+                at += length
+                if kind == 0x2c00 { break }
+            }
+        } else if format != 0x2c20_f000 {
+            throw PulseError.unsupported
+        }
+        let total = Int(try data.number(at + 2, as: UInt16.self))
+        let entries = Int(try data.byte(at + 4))
+        guard try data.number(at, as: UInt16.self) == 0x2e00, total == 8 + entries * 16,
+            at + total + 8 <= data.count
+        else { throw PulseError.configuration }
+        at += 8
+        for _ in 0..<entries {
+            let type: UInt32 = try data.number(at)
+            guard try data.number(at + 4, as: UInt32.self) == 0xffff else { throw PulseError.configuration }
+            let range = try AddressRange(start: data.number(at + 8), end: data.number(at + 12))
+            switch type {
+            case 0x0700_0010: plan.include.append(range)
+            case 0xf100_0010: plan.exclude.append(range)
+            default: throw PulseError.configuration
+            }
+            at += 16
+        }
+        guard Int(try data.number(at, as: UInt32.self)) == data.count - at else {
+            throw PulseError.configuration
+        }
+        try plan.consumeAttributes(data.segment(at, length: data.count - at))
+        try plan.validate()
+        return plan
+    }
+
+    private mutating func consumeAttributes(_ group: Data) throws {
+        guard group.count >= 8, try group.number(4, as: UInt32.self) == 0x0300_0000 else {
+            throw PulseError.configuration
+        }
+        var offset = 8
+        while offset < group.count {
+            let tag: UInt16 = try group.number(offset)
+            let count = Int(try group.number(offset + 2, as: UInt16.self))
+            offset += 4
+            guard offset + count <= group.count else { throw PulseError.configuration }
+            if [1, 2, 3, 0x4005].contains(tag), count != 4 { throw PulseError.configuration }
+            switch tag {
+            case 1: address = try group.number(offset)
+            case 2: mask = try group.number(offset)
+            case 3:
+                let ip: UInt32 = try group.number(offset)
+                if ip != 0, !dns.contains(ip) { dns.append(ip) }
+            case 0x4005: mtu = Int(try group.number(offset, as: UInt32.self))
+            case 0x4006:
+                let field = try group.segment(offset, length: count)
+                guard count <= 2048, let text = String(data: field, encoding: .ascii) else {
+                    throw PulseError.configuration
+                }
+                for zone in text.lowercased().split(whereSeparator: { ",; \u{0}".contains($0) }) {
+                    let name = String(zone).trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                    if !name.isEmpty && !domains.contains(name) { domains.append(name) }
+                }
+            default: break
+            }
+            offset += count
+        }
+    }
+
+    package func validate() throws {
+        guard address.unicast, (576...9000).contains(mtu), mask.nonzeroBitCount == (~mask).leadingZeroBitCount,
+            dns.count <= 8, domains.count <= 16, dns.allSatisfy(\.unicast),
+            include.count + exclude.count <= 255,
+            (include + exclude).allSatisfy({ $0.start <= $0.end }),
+            domains.allSatisfy({ domain in
+                !domain.isEmpty && domain.utf8.count <= 253
+                    && domain.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { part in
+                        (1...63).contains(part.utf8.count) && part.first != "-" && part.last != "-"
+                            && part.utf8.allSatisfy {
+                                (97...122).contains($0) || (48...57).contains($0) || $0 == 45
+                            }
+                    }
+            })
+        else { throw PulseError.configuration }
+    }
+
+    /// Convert server-supplied inclusive ranges to a minimal set of disjoint IPv4 prefixes.
+    /// Ranges use 64-bit exclusive upper bounds so the last IPv4 address cannot wrap to zero.
+    package func routePrefixes() throws -> [String] {
+        try validate()
+        let all = AddressRange(start: 0, end: .max)
+        var ranges = [Range<UInt64>]()
+        let source = (include.isEmpty ? [all] : include).sorted { $0.start < $1.start }
+        for r in source {
+            let lower = UInt64(r.start)
+            let upper = UInt64(r.end) + 1
+            if let last = ranges.last, lower <= last.upperBound {
+                ranges[ranges.count - 1] = last.lowerBound..<max(upper, last.upperBound)
+            } else {
+                ranges.append(lower..<upper)
+            }
+        }
+        var skip = exclude
+        if let peer { skip.append(AddressRange(start: peer, end: peer)) }
+        skip.append(AddressRange(start: 0x7f00_0000, end: 0x7fff_ffff))
+        skip.append(AddressRange(start: 0xe000_0000, end: UInt32.max))
+        for omit in skip {
+            let hole = UInt64(omit.start)..<(UInt64(omit.end) + 1)
+            var next = [Range<UInt64>]()
+            for r in ranges {
+                guard r.overlaps(hole) else {
+                    next.append(r)
+                    continue
+                }
+                if r.lowerBound < hole.lowerBound { next.append(r.lowerBound..<hole.lowerBound) }
+                if hole.upperBound < r.upperBound { next.append(hole.upperBound..<r.upperBound) }
+            }
+            ranges = next
+        }
+        var result = [String]()
+        for range in ranges {
+            var cursor = range.lowerBound
+            while cursor < range.upperBound {
+                let power = min(
+                    31, cursor.trailingZeroBitCount, 63 - (range.upperBound - cursor).leadingZeroBitCount)
+                result.append("\(UInt32(cursor).ipv4)/\(32-power)")
+                guard result.count <= 1024 else { throw PulseError.configuration }
+                cursor += UInt64(1) << power
+            }
+        }
+        guard !result.isEmpty else { throw PulseError.configuration }
+        return result
+    }
+}
+
+extension PulseSession {
+    package func receivePlan() async throws -> TunnelPlan {
+        guard case .complete = authentication else { throw PulseError.loginRequired }
+        var plan: TunnelPlan?
+        for _ in 0..<64 {
+            let packet = try await nextFrame()
+            guard packet.vendor == Frame.juniper else { throw PulseError.configuration }
+            switch packet.type {
+            case 0x8f:
+                guard var result = plan else { throw PulseError.configuration }
+                if let channel = stream as? TLSChannel {
+                    guard let peer = channel.remoteAddress else { throw PulseError.configuration }
+                    var ipv4 = in_addr()
+                    if inet_pton(AF_INET, peer, &ipv4) == 1 {
+                        result.peer = UInt32(bigEndian: ipv4.s_addr)
+                    } else if !peer.contains(":") {
+                        throw PulseError.configuration
+                    }
+                }
+                return result
+            case 1:
+                let kind = try packet.payload.number(16, as: UInt32.self)
+                // TLS is the transport. Do not enable optional UDP/ESP.
+                if kind == 0x2120_2400 { continue }
+                guard plan == nil else { throw PulseError.configuration }
+                plan = try TunnelPlan.parse(packet.payload)
+            case 0x93: throw PulseError.denied
+            case 0x96: continue
+            default: throw PulseError.configuration
+            }
+        }
+        throw PulseError.configuration
+    }
+}

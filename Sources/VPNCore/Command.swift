@@ -3,7 +3,7 @@ import Foundation
 import MCP
 
 public enum Command {
-    static let version = "0.2.0"
+    static let version = "0.3.2"
     static let usage = """
         che-vpn \(version) · macOS 獨立 VPN
           che-vpn serve                        啟動本機 MCP（預設）
@@ -11,6 +11,8 @@ public enum Command {
           che-vpn remember <id>                允許這組連線的網站保留登入狀態
           che-vpn forget <id>                  清除該組網站資料並停用記住登入
           che-vpn protocol <id> [auto|pulse]   查看或選擇通道協定
+          che-vpn keychain <id> status         確認本機帳密是否已儲存
+          che-vpn keychain <id> save           用已簽章的 che-keychain 開啟原生輸入視窗
           che-vpn preference <id>              查看該組記住登入的選擇
           che-vpn remove <id>                  移除未使用的連線設定
           che-vpn list                         列出已設定的連線
@@ -40,6 +42,15 @@ public enum Command {
                 guard let input = readLine() else { throw VPNError.invalidURL }
                 let entry = try store.add(input.trimmingCharacters(in: .whitespacesAndNewlines))
                 print(entry.id)
+            case "keychain":
+                guard args.count == 3, ["status", "save"].contains(args[2]) else {
+                    throw VPNError.invalidArguments
+                }
+                let tool = args[2] == "save" ? "vpn_keychain_setup" : "vpn_keychain_status"
+                let reply = await api.call(tool, ["profile_id": .string(args[1])])
+                guard case .text(let text, _, _)? = reply.content.first else { throw VPNError.unavailable }
+                print(text)
+                return reply.isError == true ? 1 : 0
             case "protocol":
                 guard args.count == 2 || args.count == 3 else { throw VPNError.invalidArguments }
                 if args.count == 3 {
@@ -102,7 +113,7 @@ public enum Command {
         let server = Server(
             name: "che-vpn", version: version,
             instructions:
-                "僅依使用者要求操作指定的本機連線。先用 vpn_list 取得 id。只想檢查交握時用 vpn_check，通過不代表已連線。請勿索取登入資料或驗證碼。依 next_action 提醒使用者。checking_pulse 期間不用登入，check_compatibility 請停止重試並確認用戶端支援。只有 connected 表示通道已建立。",
+                "僅依使用者要求操作指定的本機連線。先用 vpn_list 取得 id。只想檢查交握時用 vpn_check，通過不代表已連線。請勿索取登入資料或驗證碼。只有使用者明確要求儲存時，才用 vpn_keychain_setup 開啟本機視窗。依 next_action 提醒使用者。checking_pulse 期間不用登入，check_compatibility 請停止重試並確認用戶端支援。只有 connected 表示通道已建立。",
             capabilities: .init(tools: .init()), configuration: .strict)
         await server.withMethodHandler(ListTools.self) { _ in
             ListTools.Result(tools: Operation.allCases.map(\.tool))

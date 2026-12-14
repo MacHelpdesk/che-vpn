@@ -27,42 +27,48 @@ import Testing
     #expect(try !worker.change(.connected))
 }
 
-@Test func realLocalChannelReportsConnectionAndPerformsACleanDisconnect() async throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let store = Store(directory: folder)
-    let item = try store.add("https://one.example.org")
-    let run = try #require(try store.request(.connect, id: item.id).launch)
+@Test func sessionSeparatesEAPFromWebsiteAndNetworkApproval() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = Store(directory: root)
+    let id = try store.add("https://vpn.example.org").id
+    let run = try #require(try store.request(.connect, id: id).launch)
     let worker = try store.attach(run)
-    try worker.change(.connecting)
-    var pair: [Int32] = [0, 0]
-    try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
-    let fd = pair[0]
-    let peer = pair[1]
-    defer {
-        close(fd)
-        close(peer)
-    }
-    let task = Task.detached { try Tunnel.monitor(fd, worker) }
-    func sendState(_ byte: UInt8) throws {
-        var value = byte
-        try #require(send(peer, &value, 1, 0) == 1)
-    }
-    for (event, target): (UInt8, VPNState) in [(67, .connected), (82, .reconnecting), (67, .connected)] {
-        try sendState(event)
-        for _ in 0..<120 {
-            if try store.status(item.id).state == target { break }
-            try await Task.sleep(for: .milliseconds(10))
+    try worker.chooseRememberLogin(false)
+    try worker.change(.connecting, phase: .eapStart)
+    #expect(try store.status(id).phase == .eapStart)
+    #expect(try store.status(id).nextAction == .wait)
+    try worker.change(.authenticationRequired)
+    #expect(try store.status(id).nextAction == .finishLogin)
+    try worker.change(.connecting, phase: .eapConfirm)
+    #expect(try store.status(id).phase == .eapConfirm)
+    #expect(try store.status(id).nextAction == .wait)
+    try worker.change(.connecting, phase: .systemApproval)
+    #expect(try store.status(id).nextAction == .approveNetwork)
+    try worker.change(.connecting, phase: .tunnelSetup)
+    #expect(try store.status(id).phase == .tunnelSetup)
+    try worker.change(.connected)
+    #expect(try store.status(id).state == .connected)
+    _ = try store.request(.disconnect, id: id)
+    #expect(try worker.shouldStop())
+    #expect(try !worker.change(.connected))
+    try worker.change(.disconnected)
+}
+
+@Test func stopDuringHandshakeCancelsTheNetworkWork() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = Store(directory: root)
+    let id = try store.add("https://vpn.example.org").id
+    let run = try #require(try store.request(.connect, id: id).launch)
+    let worker = try store.attach(run)
+    let start = ContinuousClock.now
+    let task = Task {
+        try await Tunnel.whileActive(worker, seconds: 5) {
+            try await Task.sleep(for: .seconds(3))
         }
-        try #require(try store.status(item.id).state == target)
     }
-    _ = try store.request(.disconnect, id: item.id)
-    var p = pollfd(fd: peer, events: Int16(POLLIN), revents: 0)
-    try #require(poll(&p, 1, 3000) == 1)
-    var byte: UInt8 = 0
-    #expect(recv(peer, &byte, 1, 0) == 1)
-    #expect(byte == 120)
-    try sendState(68)
-    let event = try await task.value
-    #expect(event == .disconnected)
+    _ = try store.request(.disconnect, id: id)
+    await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(start.duration(to: .now) < .seconds(2))
 }

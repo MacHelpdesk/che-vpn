@@ -1,4 +1,5 @@
 import Foundation
+import NativePulse
 import Testing
 import VPNCore
 
@@ -46,16 +47,6 @@ private func session(
     #expect(gate.grant(for: URL(string: "https://sso.example.org/")!, cookies: [cookie]) == nil)
 }
 
-@Test func unknownEventsNeverDeclareSuccess() {
-    #expect(TunnelEvent(code: 67) == .connected)
-    #expect(TunnelEvent(code: 68) == .disconnected)
-    #expect(TunnelEvent(code: 82) == .recovering)
-    #expect(TunnelEvent(code: 69) == .failed(.certificateInvalid))
-    #expect(TunnelEvent(code: 78) == .failed(.configurationFailed))
-    #expect(TunnelEvent(code: 84) == .failed(.tunnelRejected))
-    for other: UInt8 in [0, 32, 255, 70] { #expect(TunnelEvent(code: other) == .failed(.transportError)) }
-}
-
 @Test func privilegedCommandKeepsPathsOutOfScriptSource() {
     let path = "/private/tmp/che-vpn.abcdefghijkl/session"
     let helper = URL(fileURLWithPath: "/private/tmp/A'B $HOME/Che VPN.app/Contents/MacOS/che-vpn-tunnel")
@@ -77,15 +68,14 @@ private func session(
     }
 }
 
-@Test func actionableFailureCategoriesReachTheAppWithoutServerMessages() {
-    #expect(TunnelEvent(code: 65) == .failed(.gatewayDenied))
-    #expect(TunnelEvent(code: 66) == .failed(.httpForbidden))
-    #expect(TunnelEvent(code: 73) == .failed(.sessionRejected))
-    #expect(TunnelEvent(code: 74) == .failed(.deviceNegotiation))
-    #expect(TunnelEvent(code: 76) == .failed(.loginExpired))
-    #expect(TunnelEvent(code: 80) == .failed(.pulseNegotiation))
-    #expect(TunnelEvent(code: 72) == .failed(.hostCheckRequired))
-    #expect(TunnelEvent(code: 85) == .failed(.unsupportedGateway))
-    #expect(TunnelEvent(code: 71) == .failed(.gatewayRedirect))
-    #expect(TunnelEvent(code: 77) == .failed(.protocolMismatch))
+@Test func nativeErrorsAreMappedWithoutReturningAnyServerContent() {
+    #expect(Tunnel.failure(PulseError.certificate) == .certificateInvalid)
+    #expect(Tunnel.failure(PulseError.denied) == .gatewayDenied)
+    #expect(Tunnel.failure(PulseError.invalidVersion) == .pulseNegotiation)
+    #expect(Tunnel.failure(PulseError.additionalAuthentication) == .additionalAuthentication)
+    #expect(Tunnel.failure(PulseError.deviceCheck) == .hostCheckRequired)
+    #expect(Tunnel.failure(PulseError.configuration) == .configurationFailed)
+    #expect(Tunnel.failure(PulseError.timeout) == .timeout)
+    #expect(Tunnel.failure(PulseError.malformedFrame) == .protocolMismatch)
+    #expect(Tunnel.failure(NSError(domain: "do-not-echo", code: 1)) == .transportError)
 }

@@ -2,7 +2,7 @@ import Foundation
 
 package enum Failure: String, Error, Codable, Sendable {
     case workerStopped, launchFailed, notAuthorized, signInFailed, timeout, transportError
-    case httpForbidden, sessionRejected, deviceNegotiation
+    case httpForbidden, sessionRejected, deviceNegotiation, additionalAuthentication, networkCleanup
     case gatewayDenied, loginExpired, pulseNegotiation, hostCheckRequired, unsupportedGateway, gatewayRedirect,
         protocolMismatch
     case tunnelRejected, configurationFailed, certificateInvalid, helperUnavailable, loginCancelled
@@ -13,6 +13,9 @@ package enum Phase: String, Codable, Sendable {
     case checkingPulse = "checking_pulse"
     case openingLogin = "opening_login"
     case webLogin = "web_login"
+    case eapStart = "eap_start"
+    case eapConfirm = "eap_confirm"
+    case tunnelSetup = "tunnel_setup"
     case systemApproval = "system_approval"
 }
 
@@ -34,7 +37,8 @@ enum NextAction: String, Codable, Sendable {
             case .pulseNegotiation, .unsupportedGateway, .protocolMismatch, .deviceNegotiation:
                 return .checkCompatibility
             case .certificateInvalid: return .checkCertificate
-            case .hostCheckRequired, .httpForbidden: return .checkPolicy
+            case .hostCheckRequired, .httpForbidden, .gatewayDenied, .additionalAuthentication:
+                return .checkPolicy
             case .helperUnavailable, .launchFailed: return .checkInstallation
             case .transportError, .workerStopped: return .checkNetwork
             case .timeout, .loginExpired, .loginCancelled: return .retry
@@ -254,7 +258,11 @@ package struct Worker: Sendable {
             case .disconnecting: value.session?.phase = .stopping
             case .disconnected: value.session?.phase = .idle
             case .authenticationRequired: value.session?.phase = .webLogin
-            case .connecting: value.session?.phase = phase == .systemApproval ? .systemApproval : .tunnel
+            case .connecting:
+                switch phase {
+                case .eapStart, .eapConfirm, .tunnelSetup, .systemApproval: value.session?.phase = phase
+                default: value.session?.phase = .tunnel
+                }
             case .unknown, .failed: break
             }
             return true

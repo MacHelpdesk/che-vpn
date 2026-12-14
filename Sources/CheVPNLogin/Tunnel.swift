@@ -1,36 +1,73 @@
 import Darwin
 import Foundation
 import LocalChannel
+import NativePulse
 import VPNCore
 
 enum TunnelEvent: Equatable, Sendable {
-    case connected, recovering, disconnected
+    case disconnected
     case failed(Failure)
-
-    init(code: UInt8) {
-        switch code {
-        case 66: self = .failed(.httpForbidden)
-        case 73: self = .failed(.sessionRejected)
-        case 74: self = .failed(.deviceNegotiation)
-        case 65: self = .failed(.gatewayDenied)
-        case 76: self = .failed(.loginExpired)
-        case 80: self = .failed(.pulseNegotiation)
-        case 72: self = .failed(.hostCheckRequired)
-        case 85: self = .failed(.unsupportedGateway)
-        case 71: self = .failed(.gatewayRedirect)
-        case 77: self = .failed(.protocolMismatch)
-        case 67: self = .connected
-        case 68: self = .disconnected
-        case 82: self = .recovering
-        case 69: self = .failed(.certificateInvalid)
-        case 78: self = .failed(.configurationFailed)
-        case 84: self = .failed(.tunnelRejected)
-        default: self = .failed(.transportError)
-        }
-    }
 }
 
 enum Tunnel {
+    static func failure(_ error: Error) -> Failure {
+        if let reason = error as? Failure { return reason }
+        guard let problem = error as? PulseError else { return .transportError }
+        switch problem {
+        case .denied: return .gatewayDenied
+        case .additionalAuthentication: return .additionalAuthentication
+        case .deviceCheck: return .hostCheckRequired
+        case .invalidVersion: return .pulseNegotiation
+        case .invalidEndpoint, .httpUpgrade: return .gatewayRedirect
+        case .malformedFrame: return .protocolMismatch
+        case .certificate: return .certificateInvalid
+        case .timeout: return .timeout
+        case .configuration: return .configurationFailed
+        case .unsupported: return .unsupportedGateway
+        case .loginRequired: return .loginExpired
+        case .cancelled: return .loginCancelled
+        case .disconnected, .transport: return .transportError
+        }
+    }
+
+    static func whileActive<T: Sendable>(
+        _ worker: Worker, seconds: Int, _ action: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        guard try !worker.shouldStop() else { throw CancellationError() }
+        return try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await action() }
+            group.addTask {
+                let start = ContinuousClock.now
+                while !Task.isCancelled {
+                    try await Task.sleep(for: .milliseconds(350))
+                    if try worker.shouldStop() { throw CancellationError() }
+                    if seconds > 0 && start.duration(to: .now) >= .seconds(seconds) { throw PulseError.timeout }
+                }
+                throw CancellationError()
+            }
+            defer { group.cancelAll() }
+            guard let result = try await group.next() else { throw CancellationError() }
+            return result
+        }
+    }
+
+    static func begin(_ worker: Worker) async throws -> PulseSession {
+        guard try worker.change(.connecting, phase: .eapStart) else { throw CancellationError() }
+        let gateway = try Gateway(
+            origin: worker.entry.origin.absoluteString, path: worker.entry.url.path(percentEncoded: true))
+        return try await whileActive(worker, seconds: 25) {
+            let session = try PulseSession(gateway: gateway)
+            do {
+                _ = try await session.negotiate()
+                try await session.startAuthentication()
+                return session
+            } catch {
+                session.close()
+                throw error
+            }
+        }
+    }
+
     // Arguments are passed as data. No URL, session material or server text enters AppleScript.
     static let authorizationScript = """
         on run argv
@@ -67,7 +104,7 @@ enum Tunnel {
             guard process.terminationReason == .exit, process.terminationStatus == 0 else { return false }
             if checkVersion {
                 try output.fileHandleForWriting.close()
-                return try output.fileHandleForReading.read(upToCount: 64) == Data("che-vpn/2\n".utf8)
+                return try output.fileHandleForReading.read(upToCount: 64) == Data("che-vpn/3\n".utf8)
             }
             return true
         } catch { return false }
@@ -92,57 +129,87 @@ enum Tunnel {
         return fd
     }
 
-    static func runSession(_ worker: Worker, grant: consuming Data) -> TunnelEvent {
-        defer { grant.resetBytes(in: grant.startIndex..<grant.endIndex) }
-        do {
-            guard try !worker.shouldStop() else { return .disconnected }
-            let fd = try connectHelper()
-            defer { close(fd) }
-            guard try !worker.shouldStop() else { return .disconnected }
-            guard try worker.change(.connecting, phase: .tunnel) else { return .disconnected }
-            let header = Data(("che-vpn/2/" + worker.entry.transport.rawValue).utf8)
-            let origin = Data(worker.entry.origin.absoluteString.utf8)
-            let path = Data(worker.entry.url.path(percentEncoded: true).utf8)
-            guard header.withUnsafeBytes({ cv_send_frame(fd, $0.baseAddress, $0.count) }) == 0,
-                origin.withUnsafeBytes({ cv_send_frame(fd, $0.baseAddress, $0.count) }) == 0,
-                path.withUnsafeBytes({ cv_send_frame(fd, $0.baseAddress, $0.count) }) == 0,
-                grant.withUnsafeBytes({ cv_send_frame(fd, $0.baseAddress, $0.count) }) == 0
-            else { return .failed(.helperUnavailable) }
-            grant.resetBytes(in: grant.startIndex..<grant.endIndex)
-            return try monitor(fd, worker)
-        } catch let problem as Failure { return .failed(problem) } catch { return .failed(.transportError) }
+    private static func configure(_ channel: Int32, plan: TunnelPlan) throws -> Int32 {
+        var timeout = timeval(tv_sec: 60, tv_usec: 0)
+        guard setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0
+        else {
+            throw Failure.helperUnavailable
+        }
+        let data = try JSONEncoder().encode(plan)
+        guard data.withUnsafeBytes({ cv_send_frame(channel, $0.baseAddress, $0.count) }) == 0 else {
+            throw Failure.configurationFailed
+        }
+        let device = cv_take_interface(channel)
+        guard device >= 0 else { throw Failure.configurationFailed }
+        return device
     }
 
-    static func monitor(_ fd: Int32, _ worker: Worker) throws -> TunnelEvent {
-        var deadline: ContinuousClock.Instant? = .now.advanced(by: .seconds(90))
-        var stopping = false
+    private static func shutdownLink(_ channel: Int32, device: Int32) -> Bool {
+        close(device)
+        var stop: UInt8 = 120
+        guard send(channel, &stop, 1, 0) == 1 else { return false }
+        var item = pollfd(fd: channel, events: Int16(POLLIN), revents: 0)
+        var ack: UInt8 = 0
+        return poll(&item, 1, 30000) > 0 && recv(channel, &ack, 1, 0) == 1 && ack == 68
+    }
+
+    private static func transfer(
+        _ worker: Worker, initial: PulseSession, plan: TunnelPlan, device: Int32,
+        channel: Int32
+    ) async throws {
+        var active = initial
+        defer { active.close() }
+        var attempts = 0
         while true {
-            if !stopping, try worker.shouldStop() {
-                stopping = true
-                deadline = .now.advanced(by: .seconds(30))
-                var stop: UInt8 = 120
-                _ = send(fd, &stop, 1, 0)
-            }
-            if let deadline, ContinuousClock.now >= deadline { return .failed(.timeout) }
-            var item = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-            let ready = poll(&item, 1, 500)
-            if ready == 0 || (ready < 0 && errno == EINTR) { continue }
-            var byte: UInt8 = 0
-            guard ready > 0, recv(fd, &byte, 1, 0) == 1 else { return .failed(.transportError) }
-            let event = TunnelEvent(code: byte)
-            switch event {
-            case .connected:
-                if !stopping {
-                    deadline = nil
-                    try worker.change(.connected)
+            guard try worker.change(.connected) else { throw CancellationError() }
+            let link = active
+            do {
+                try await whileActive(worker, seconds: 0) {
+                    try await link.relay(device: device, channel: channel, plan: plan)
                 }
-            case .recovering:
-                if !stopping {
-                    deadline = .now.advanced(by: .seconds(330))
-                    try worker.change(.reconnecting)
+                return
+            } catch let error as PulseError where error == .disconnected || error == .transport {
+                guard try worker.change(.reconnecting) else { throw CancellationError() }
+                while true {
+                    guard attempts < 3 else { throw PulseError.transport }
+                    let delay = [2, 5, 15][attempts]
+                    attempts += 1
+                    do {
+                        active = try await whileActive(worker, seconds: delay + 25) {
+                            try await Task.sleep(for: .seconds(delay))
+                            return try await link.resume(matching: plan)
+                        }
+                        break
+                    } catch let failure as PulseError
+                        where failure == .transport || failure == .disconnected || failure == .timeout
+                    {
+                        continue
+                    }
                 }
-            case .disconnected, .failed: return event
             }
         }
+    }
+
+    static func runSession(_ worker: Worker, session: PulseSession, grant: Data) async -> TunnelEvent {
+        defer { session.close() }
+        do {
+            try await whileActive(worker, seconds: 30) {
+                try await session.finishAuthentication(browserGrant: grant)
+            }
+            guard try worker.change(.connecting, phase: .tunnelSetup) else { throw CancellationError() }
+            let plan = try await whileActive(worker, seconds: 30) { try await session.receivePlan() }
+            guard try worker.change(.connecting, phase: .systemApproval) else { throw CancellationError() }
+            let channel = try connectHelper()
+            defer { close(channel) }
+            guard try worker.change(.connecting, phase: .tunnel) else { throw CancellationError() }
+            let device = try configure(channel, plan: plan)
+            let outcome: TunnelEvent
+            do {
+                try await transfer(worker, initial: session, plan: plan, device: device, channel: channel)
+                outcome = .disconnected
+            } catch is CancellationError { outcome = .disconnected } catch { outcome = .failed(failure(error)) }
+            guard shutdownLink(channel, device: device) else { return .failed(.networkCleanup) }
+            return outcome
+        } catch is CancellationError { return .disconnected } catch { return .failed(failure(error)) }
     }
 }

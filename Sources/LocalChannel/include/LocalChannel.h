@@ -11,9 +11,8 @@ int cv_accept(int listener, uid_t expected, const char *executable, int timeout_
 int cv_send_frame(int fd, const void *data, size_t length);
 int cv_receive_frame(int fd, char *buffer, size_t capacity);
 int cv_valid_origin(const char *origin);
-int cv_valid_grant(const char *grant);
 int cv_valid_path(const char *path);
-char cv_http_failure(int status);
-int cv_next_protocol(char result, int pulse);
-int cv_mode(const char *header);
-char cv_failure(char hint, int result);
+int cv_open_utun(char *name, size_t capacity);
+int cv_pass_interface(int channel, int device);
+int cv_take_interface(int channel);
+int cv_owns_ipv4(const char *name, uint32_t address);
