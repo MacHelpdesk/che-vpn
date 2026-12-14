@@ -1,0 +1,118 @@
+import Foundation
+import Testing
+
+@testable import VPNCore
+
+@Test func oneReservationAcrossClientsAndOnlyWorkerCanDeclareSuccess() throws {
+    try temporaryStore { store in
+        let id = try store.add("https://one.example.org").id
+        let other = try store.add("https://two.example.org").id
+        let first = try store.request(.connect, id: id)
+        let run = try #require(first.launch)
+        #expect(first.status.state == .connecting)
+        #expect(try store.request(.connect, id: id).launch == nil)
+        #expect(throws: VPNError.busy) { try store.request(.connect, id: other) }
+        #expect(throws: VPNError.busy) { try store.remove(id) }
+        let worker = try store.attach(run)
+        try withExtendedLifetime(worker) { () throws -> Void in
+            #expect(throws: VPNError.busy) { try store.attach(run) }
+            #expect(try store.status(id).state == .authenticationRequired)
+            #expect(try store.request(.reconnect, id: id).decision == .checkLogin)
+            #expect(try worker.change(.connecting))
+            #expect(try worker.change(.connected))
+            #expect(try store.status(id).state == .connected)
+            #expect(try store.request(.reconnect, id: id).decision == .unchanged)
+            #expect(try store.request(.disconnect, id: other).decision == .unchanged)
+            #expect(try store.status(id).state == .connected)
+            #expect(try store.request(.disconnect, id: id).status.state == .disconnecting)
+            #expect(try worker.shouldStop())
+            #expect(try !worker.change(.connected))
+            #expect(try worker.change(.disconnected))
+        }
+        #expect(try store.status(id).state == .disconnected)
+    }
+}
+
+@Test func missingWorkerIsNeverReportedOnlineAndRequiresExplicitRetry() throws {
+    try temporaryStore { store in
+        let id = try store.add("https://one.example.org").id
+        let run = try #require(try store.request(.connect, id: id).launch)
+        do {
+            let worker = try store.attach(run)
+            #expect(try worker.change(.connected))
+            withExtendedLifetime(worker) {}
+        }
+        #expect(try store.status(id).state == .failed)
+        #expect(try store.request(.connect, id: id).decision == .retryRequired)
+        let new = try #require(try store.request(.reconnect, id: id).launch)
+        #expect(run != new)
+        #expect(throws: VPNError.notFound) { try store.attach(run) }
+        #expect(try store.status(id).state == .connecting)
+    }
+}
+
+@Test func startDeadlineAndUnknownIDsFailClosed() throws {
+    try temporaryStore { store in
+        let id = try store.add("https://one.example.org").id
+        #expect(throws: VPNError.notFound) { try store.request(.connect, id: "vpn_deadbeefdeadbeef") }
+        _ = try store.request(.connect, id: id, now: Date.distantPast)
+        #expect(try store.status(id).state == .failed)
+        #expect(try store.status(id).failure == .workerStopped)
+    }
+}
+
+@Test func failedLaunchCanOnlyFinishItsOwnReservation() throws {
+    try temporaryStore { store in
+        let id = try store.add("https://one.example.org").id
+        let run = try #require(try store.request(.connect, id: id).launch)
+        try store.launchFailed(run)
+        #expect(try store.status(id).failure == .launchFailed)
+        let next = try #require(try store.request(.reconnect, id: id).launch)
+        try store.launchFailed(run)
+        #expect(try store.status(id).state == .connecting)
+        let worker = try store.attach(next)
+        #expect(try worker.change(.failed, failure: .notAuthorized))
+        #expect(try store.status(id).failure == .notAuthorized)
+    }
+}
+
+@Test func cancelledLaunchCannotOpenALateLoginWindow() throws {
+    try temporaryStore { store in
+        let id = try store.add("https://vpn.example.org/").id
+        let run = try #require(try store.request(.connect, id: id).launch)
+        #expect(try store.request(.disconnect, id: id).status.state == .disconnected)
+        #expect(throws: VPNError.busy) { try store.attach(run) }
+    }
+}
+
+@Test func concurrentRequestsHaveExactlyOneLoginOwner() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = Store(directory: directory)
+    let item = try store.add("https://one.example.org")
+    let launches = try await withThrowingTaskGroup(of: Bool.self) { group in
+        for _ in 0..<12 {
+            group.addTask {
+                try Store(directory: directory).request(.connect, id: item.id).launch != nil
+            }
+        }
+        var count = 0
+        for try await launched in group where launched { count += 1 }
+        return count
+    }
+    #expect(launches == 1)
+}
+
+@Test func showingAnErrorDoesNotPreventAnExplicitRetryAfterTheTunnelHasExited() throws {
+    try temporaryStore { store in
+        let item = try store.add("https://one.example.org")
+        let run = try #require(try store.request(.connect, id: item.id).launch)
+        let worker = try store.attach(run)
+        try worker.change(.failed, failure: .httpForbidden)
+        let retry = try store.request(.reconnect, id: item.id)
+        let new = try #require(retry.launch)
+        #expect(new != run)
+        #expect(try !worker.change(.connected))
+        #expect(try store.status(item.id).state == .connecting)
+    }
+}

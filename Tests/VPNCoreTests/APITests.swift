@@ -1,0 +1,79 @@
+import Foundation
+import MCP
+import Testing
+
+@testable import VPNCore
+
+@Test func onlyKnownProfilesAndAllowlistedArgumentsAreAccepted() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = Store(directory: dir)
+    let item = try store.add("https://vpn.example.org/SENSITIVE")
+    let api = API(store: store, launch: { _ in Issue.record("拒絕的要求不該開啟登入視窗") })
+    let id = Value.string(item.id)
+    for (tool, args): (String, [String: Value]) in [
+        ("vpn_connect", [:]), ("vpn_connect", ["profile_id": .int(1)]),
+        ("vpn_connect", ["profile_id": "vpn_0000000000000000"]),
+        ("vpn_connect", ["profile_id": id, "password": "DO_NOT_ECHO"]),
+        ("vpn_connect", ["profile_id": id, "endpoint": "https://other.invalid"]),
+        ("vpn_list", ["anything": .bool(true)]), ("vpn_status", ["profile_id": "1"]),
+        ("vpn_wait", ["profile_id": id, "timeout_seconds": .int(0)]),
+        ("vpn_wait", ["profile_id": id, "timeout_seconds": .int(60)]),
+        ("vpn_wait", ["profile_id": id, "timeout_seconds": .string("1")]),
+        ("vpn_wait", ["profile_id": id, "target": .string("other")]),
+        ("vpn_execute", ["script": "DO_NOT_ECHO"]),
+    ] {
+        let result = await api.call(tool, args)
+        #expect(result.isError == true)
+        #expect(!String(decoding: try JSONEncoder().encode(result), as: UTF8.self).contains("DO_NOT_ECHO"))
+    }
+    #expect(try store.status(item.id).state == .disconnected)
+}
+
+@Test func mcpResponseNeverContainsTheLoginURLAndDoesNotClaimPrematureSuccess() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = Store(directory: dir)
+    let item = try store.add("https://vpn.example.org/SENSITIVE")
+    let api = API(store: store, launch: { _ in })
+    let args: [String: Value] = ["profile_id": .string(item.id)]
+    let list = await api.call("vpn_list", [:])
+    let started = await api.call("vpn_connect", args)
+    let again = await api.call("vpn_reconnect", args)
+    #expect(started.structuredContent?.objectValue?["code"] == "requested")
+    #expect(again.structuredContent?.objectValue?["code"] == "in_progress")
+    let run = try #require(try store.read().session?.run)
+    let worker = try store.attach(run)
+    let waitLogin = await api.call("vpn_connect", args)
+    #expect(waitLogin.structuredContent?.objectValue?["code"] == "authentication_required")
+    try worker.change(.connected)
+    let online = await api.call("vpn_wait", args)
+    #expect(online.structuredContent?.objectValue?["code"] == "target_reached")
+    let down = await api.call("vpn_disconnect", args)
+    #expect(down.structuredContent?.objectValue?["code"] == "disconnect_requested")
+    #expect(try worker.shouldStop())
+    for result in [list, started, again, waitLogin, online, down] {
+        #expect(result.isError != true)
+        let data = String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
+        #expect(data.contains(item.id))
+        #expect(!data.contains("SENSITIVE"))
+        #expect(!data.contains("example.org"))
+        #expect(!data.contains(item.key.uuidString))
+    }
+}
+
+@Test func launchFailureIsSanitizedAndWaitTimeoutDoesNotStartAConnection() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = Store(directory: dir)
+    let entry = try store.add("https://vpn.example.org")
+    let api = API(store: store, launch: { _ in throw NSError(domain: "PRIVATE", code: 100) })
+    let id = Value.string(entry.id)
+    let wait = await api.call("vpn_wait", ["profile_id": id, "timeout_seconds": 1])
+    #expect(wait.structuredContent?.objectValue?["code"] == "timeout")
+    #expect(try store.read().session == nil)
+    let response = await api.call("vpn_connect", ["profile_id": id])
+    #expect(response.isError == true)
+    #expect(!String(decoding: try JSONEncoder().encode(response), as: UTF8.self).contains("PRIVATE"))
+    #expect(try store.status(entry.id).failure == .launchFailed)
+}

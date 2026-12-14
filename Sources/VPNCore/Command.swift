@@ -1,0 +1,157 @@
+import Darwin
+import Foundation
+import MCP
+
+public enum Command {
+    static let version = "0.1.0"
+    static let usage = """
+        che-vpn \(version) · macOS 獨立 VPN
+          che-vpn serve                        啟動本機 MCP（預設）
+          che-vpn add                          從標準輸入讀入 HTTPS 登入網址
+          che-vpn remember <id>                允許這組連線的網站保留登入狀態
+          che-vpn forget <id>                  清除該組網站資料並停用記住登入
+          che-vpn protocol <id> [auto|pulse]   查看或選擇通道協定
+          che-vpn preference <id>              查看該組記住登入的選擇
+          che-vpn remove <id>                  移除未使用的連線設定
+          che-vpn list                         列出已設定的連線
+          che-vpn status <id>                  查詢狀態
+          che-vpn connect <id>                 開啟本機登入視窗
+          che-vpn reconnect <id>               重試已中斷或失敗的連線
+          che-vpn disconnect <id>              中斷目前的通道
+          che-vpn wait <id> [秒數] [目標]      等待 connected 或 disconnected
+        請在本機登入頁面完成驗證。請勿將密碼或驗證碼傳給 AI。
+        """
+
+    public static func run(_ args: [String]) async -> Int32 {
+        let store = Store.local
+        let api = API(store: store, launch: launchLogin)
+        do {
+            guard getuid() != 0, getuid() == geteuid() else { throw VPNError.unsafeStorage }
+            switch args.first {
+            case nil, "serve":
+                guard args.count <= 1 else { throw VPNError.invalidArguments }
+                try await serve(api)
+            case "help", "--help", "-h": print(usage)
+            case "version", "--version": print("che-vpn \(version)")
+            case "add":
+                guard args.count == 1 else { throw VPNError.invalidArguments }
+                if isatty(STDIN_FILENO) == 1 { print("請貼上 VPN 的 HTTPS 登入網址，請勿輸入帳密。") }
+                guard let input = readLine() else { throw VPNError.invalidURL }
+                let entry = try store.add(input.trimmingCharacters(in: .whitespacesAndNewlines))
+                print(entry.id)
+            case "protocol":
+                guard args.count == 2 || args.count == 3 else { throw VPNError.invalidArguments }
+                if args.count == 3 {
+                    guard let mode = VPNProtocol(rawValue: args[2]) else { throw VPNError.invalidArguments }
+                    try store.setProtocol(args[1], to: mode)
+                }
+                guard let entry = try store.read().endpoints.first(where: { $0.id == args[1] })
+                else { throw VPNError.notFound }
+                print(entry.transport.rawValue)
+            case "preference", "remember", "forget", "remove":
+                guard args.count == 2 else { throw VPNError.invalidArguments }
+                let id = args[1]
+                guard let entry = try store.read().endpoints.first(where: { $0.id == id })
+                else { throw VPNError.notFound }
+                if args[0] == "preference" {
+                    print(entry.askOnFirstLogin ? "ask" : (entry.rememberLogin ? "remember" : "private"))
+                } else if args[0] == "remember" {
+                    try store.remember(id, enabled: true)
+                    print("這組連線已啟用記住登入，實際期限依登入網站規定。")
+                } else {
+                    if entry.rememberLogin {
+                        _ = try store.forgetIdentifier(id)
+                        try clearWebsiteData(id)
+                    }
+                    if args[0] == "forget" || entry.rememberLogin { try store.remember(id, enabled: false) }
+                    if args[0] == "remove" {
+                        try store.remove(id)
+                        print("已移除連線設定。")
+                    } else {
+                        print("這組連線已停用記住登入。")
+                    }
+                }
+            case let name?:
+                guard let op = Operation(rawValue: "vpn_" + name),
+                    op == .list
+                        ? args.count == 1 : (op == .wait ? (2...4).contains(args.count) : args.count == 2)
+                else { throw VPNError.invalidArguments }
+                var fields: [String: Value] = [:]
+                if args.count >= 2 { fields["profile_id"] = .string(args[1]) }
+                if args.count >= 3 {
+                    guard let n = Int(args[2]) else { throw VPNError.invalidArguments }
+                    fields["timeout_seconds"] = .int(n)
+                }
+                if args.count == 4 { fields["target"] = .string(args[3]) }
+                let response = await api.call(op.rawValue, fields)
+                guard case .text(let text, _, _)? = response.content.first else { throw VPNError.unavailable }
+                print(text)
+                if response.isError == true { return 1 }
+                if response.structuredContent?.objectValue?["code"] == "timeout" { return 2 }
+            }
+            return 0
+        } catch {
+            let message = (error as? VPNError ?? .unavailable).message
+            FileHandle.standardError.write(Data("\(message)\n".utf8))
+            return 1
+        }
+    }
+
+    static func serve(_ api: API) async throws {
+        let server = Server(
+            name: "che-vpn", version: version,
+            instructions:
+                "僅依使用者要求操作指定的本機連線。先用 vpn_list 取得 id。請勿索取登入資料或驗證碼。遇到 authentication_required 應提醒使用者在本機驗證，之後查詢狀態。只有 connected 表示通道已建立。",
+            capabilities: .init(tools: .init()), configuration: .strict)
+        await server.withMethodHandler(ListTools.self) { _ in
+            ListTools.Result(tools: Operation.allCases.map(\.tool))
+        }
+        await server.withMethodHandler(CallTool.self) { p in
+            await api.call(p.name, p.arguments ?? [:])
+        }
+        try await server.start(transport: StdioTransport())
+        await server.waitUntilCompleted()
+    }
+
+    private static func clearWebsiteData(_ id: String) throws {
+        guard let url = Bundle.main.executableURL else { throw VPNError.unavailable }
+        let base = url.resolvingSymlinksInPath().deletingLastPathComponent()
+        let app = base.appendingPathComponent("Che VPN.app/Contents/MacOS/che-vpn-login")
+        let task = Process()
+        task.executableURL =
+            FileManager.default.fileExists(atPath: app.path)
+            ? app : base.appendingPathComponent("che-vpn-login")
+        task.arguments = ["--forget", id]
+        task.standardInput = FileHandle.nullDevice
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        try task.run()
+        task.waitUntilExit()
+        if task.terminationStatus != 0 { throw VPNError.unavailable }
+    }
+
+    private static func launchLogin(_ run: UUID) throws {
+        guard let url = Bundle.main.executableURL else { throw VPNError.unavailable }
+        let directory = url.resolvingSymlinksInPath().deletingLastPathComponent()
+        let bundle = directory.appendingPathComponent("Che VPN.app")
+        let process = Process()
+        if FileManager.default.fileExists(atPath: bundle.path) {
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            process.arguments = ["-n", bundle.path, "--args", "--session", run.uuidString]
+        } else {
+            process.executableURL = directory.appendingPathComponent("che-vpn-login")
+            process.arguments = ["--session", run.uuidString]
+        }
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        let names = ["HOME", "TMPDIR", "LANG", "LOGNAME", "USER", "__CF_USER_TEXT_ENCODING"]
+        process.environment = ProcessInfo.processInfo.environment.filter { names.contains($0.key) }
+        process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
+        try process.run()
+        if process.executableURL?.path == "/usr/bin/open" {
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else { throw VPNError.unavailable }
+        }
+    }
+}

@@ -1,0 +1,14 @@
+.build/
+.swiftpm/
+.DS_Store
+.env
+.env.*
+*.log
+*.key
+*.pem
+*.p12
+*.mobileconfig
+*.pulsepreconfig
+*.ovpn
+.local/
+profiles.json

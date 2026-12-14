@@ -1,0 +1,409 @@
+import AppKit
+import Darwin
+import VPNCore
+import WebKit
+
+@main
+@MainActor
+struct LoginApp {
+    static func main() {
+        guard getuid() != 0, geteuid() == getuid() else { exit(1) }
+        let args = Array(CommandLine.arguments.dropFirst())
+        if args == ["--check"] {
+            guard Tunnel.check() else { exit(1) }
+            print("Che VPN login ready")
+            return
+        }
+        if args.count == 2, args[0] == "--forget" {
+            guard let key = try? Store.local.forgetIdentifier(args[1]) else { exit(1) }
+            _ = NSApplication.shared
+            Task { @MainActor in
+                do {
+                    if await WKWebsiteDataStore.allDataStoreIdentifiers.contains(key) {
+                        try await WKWebsiteDataStore.remove(forIdentifier: key)
+                    }
+                    exit(0)
+                } catch { exit(1) }
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 30))
+            exit(1)
+        }
+        guard args.count == 2, args[0] == "--session",
+            let run = UUID(uuidString: args[1]),
+            let worker = try? Store.local.attach(run)
+        else { exit(1) }
+        let app = NSApplication.shared
+        let controller = LoginController(worker)
+        app.delegate = controller
+        app.setActivationPolicy(.regular)
+        withExtendedLifetime(controller) { app.run() }
+    }
+}
+
+@MainActor
+final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
+    WKNavigationDelegate, WKUIDelegate, WKHTTPCookieStoreObserver
+{
+    let worker: Worker
+    let gate: LoginGate
+    private var webView: WKWebView?
+    private var window: NSWindow?
+    private var item: NSStatusItem?
+    private let menuStatus = NSMenuItem(title: "等待登入", action: nil, keyEquivalent: "")
+    private let location = NSTextField(labelWithString: "")
+    private let hint = NSTextField(wrappingLabelWithString: "請在網站上登入並完成驗證。帳密不會傳給 AI。")
+    private let button = NSButton(title: "取消登入", target: nil, action: nil)
+    private let spinner = NSProgressIndicator()
+    private var connecting = false
+    private var ending = false
+    private var lastState: VPNState?
+    private var watcher: Task<Void, Never>?
+    private var loginStart = ContinuousClock.now
+
+    init(_ worker: Worker) {
+        self.worker = worker
+        gate = LoginGate(endpoint: worker.entry)
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard Tunnel.check() else {
+            finish(.failed(.helperUnavailable))
+            return
+        }
+        guard (try? worker.shouldStop()) == false else {
+            finish(.disconnected)
+            return
+        }
+        configureMenu()
+        loginStart = .now
+        watcher = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.refresh()
+                try? await Task.sleep(for: .milliseconds(700))
+            }
+        }
+        if worker.entry.askOnFirstLogin {
+            let prompt = NSAlert()
+            prompt.messageText = "要在這台 Mac 記住這組 VPN 的登入狀態嗎？"
+            let host = worker.entry.url.host ?? "VPN"
+            prompt.informativeText =
+                "選擇「記住登入」，Che VPN 會為 \(host) 保留獨立的網站資料，方便下次登入。網站仍可能要求重新驗證。\n\n選擇「不要記住」，每次都會開啟新的私密登入視窗。這項選擇只適用於這組連線，日後可以更改。"
+            prompt.addButton(withTitle: "不要記住")
+            prompt.addButton(withTitle: "記住登入")
+            prompt.addButton(withTitle: "取消連線").keyEquivalent = "\u{1b}"
+            NSApp.activate()
+            let response = prompt.runModal()
+            guard !ending, response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else {
+                finish(.disconnected)
+                return
+            }
+            let remember = response == .alertSecondButtonReturn
+            do { try worker.chooseRememberLogin(remember) } catch {
+                finish(.disconnected)
+                return
+            }
+            presentLogin(remember: remember)
+        } else {
+            presentLogin(remember: worker.entry.rememberLogin)
+        }
+    }
+
+    private func configureMenu() {
+        let main = NSMenu()
+        let app = main.addItem(withTitle: "Che VPN", action: nil, keyEquivalent: "")
+        let appMenu = NSMenu()
+        appMenu.addItem(
+            withTitle: "結束 Che VPN", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        app.submenu = appMenu
+        let edit = main.addItem(withTitle: "編輯", action: nil, keyEquivalent: "")
+        let commands = NSMenu(title: "編輯")
+        for (name, selector, key) in [
+            ("還原", "undo:", "z"), ("剪下", "cut:", "x"), ("拷貝", "copy:", "c"),
+            ("貼上", "paste:", "v"), ("全選", "selectAll:", "a"),
+        ] {
+            commands.addItem(withTitle: name, action: Selector(selector), keyEquivalent: key)
+        }
+        edit.submenu = commands
+        NSApp.mainMenu = main
+
+        let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let menu = NSMenu()
+        menu.addItem(menuStatus)
+        menu.addItem(.separator())
+        let show = menu.addItem(withTitle: "顯示 Che VPN", action: #selector(reveal), keyEquivalent: "")
+        show.target = self
+        let stop = menu.addItem(withTitle: "取消或中斷連線", action: #selector(stopRequest), keyEquivalent: "")
+        stop.target = self
+        status.menu = menu
+        item = status
+    }
+
+    private func presentLogin(remember: Bool) {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore =
+            remember ? WKWebsiteDataStore(forIdentifier: worker.entry.key) : .nonPersistent()
+        hint.stringValue =
+            remember
+            ? "已啟用記住登入。請在網站完成驗證，不要把密碼或驗證碼傳給 AI。"
+            : "本次使用私密視窗。請在網站完成驗證，不要把密碼或驗證碼傳給 AI。"
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        webView = web
+
+        let panel = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 760, height: 730),
+            styleMask: [.titled, .resizable, .closable, .miniaturizable],
+            backing: .buffered, defer: false)
+        panel.title = "Che VPN"
+        panel.isReleasedWhenClosed = false
+        panel.delegate = self
+        panel.contentMinSize = NSSize(width: 480, height: 440)
+        guard let root = panel.contentView else {
+            finish(.failed(.signInFailed))
+            return
+        }
+        let icon = NSImageView(image: NSImage(systemSymbolName: "network", accessibilityDescription: "登入網站")!)
+        location.font = .systemFont(ofSize: 14, weight: .medium)
+        location.stringValue = worker.entry.url.host ?? ""
+        location.lineBreakMode = .byTruncatingMiddle
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        spinner.startAnimation(nil)
+        button.target = self
+        button.action = #selector(stopRequest)
+        button.bezelStyle = .rounded
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        hint.textColor = .secondaryLabelColor
+        hint.font = .systemFont(ofSize: 12)
+        let head = NSStackView(views: [icon, location, spinner])
+        head.spacing = 9
+        let foot = NSStackView(views: [hint, button])
+        foot.spacing = 15
+        for view in [head, web, foot] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            head.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
+            head.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
+            head.topAnchor.constraint(equalTo: root.topAnchor),
+            head.heightAnchor.constraint(equalToConstant: 44),
+            web.topAnchor.constraint(equalTo: head.bottomAnchor),
+            web.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            web.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            web.bottomAnchor.constraint(equalTo: foot.topAnchor, constant: -12),
+            foot.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
+            foot.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
+            foot.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
+        ])
+        window = panel
+        panel.center()
+        reveal()
+        Task {
+            // Reuse SSO where allowed, but require a newly issued VPN session for every tunnel.
+            let store = web.configuration.websiteDataStore.httpCookieStore
+            if remember { await clearTunnelSession(store) }
+            guard !ending else { return }
+            store.add(self)
+            web.load(
+                URLRequest(
+                    url: worker.entry.url, cachePolicy: .reloadIgnoringLocalCacheData,
+                    timeoutInterval: 45))
+        }
+    }
+
+    @objc private func reveal() {
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
+    private func refresh() {
+        guard !ending else { return }
+        guard let state = try? worker.currentState() else {
+            finish(.failed(.transportError))
+            return
+        }
+        if !connecting && state == .disconnecting {
+            finish(.disconnected)
+            return
+        }
+        if !connecting && loginStart.duration(to: .now) >= .seconds(600) {
+            finish(.failed(.timeout))
+            return
+        }
+        guard state != lastState else { return }
+        lastState = state
+        let title: String
+        switch state {
+        case .authenticationRequired: title = "等待登入"
+        case .connected:
+            title = "已連線"
+            hint.stringValue = "VPN 已連線。你可以從選單列管理連線。"
+            window?.orderOut(nil)
+            NSApp.setActivationPolicy(.accessory)
+        case .reconnecting: title = "正在重新連線"
+        case .disconnecting: title = "正在中斷連線"
+        default: title = "正在建立連線"
+        }
+        if connecting {
+            location.stringValue = "Che VPN · " + title
+            button.title = "中斷連線"
+            if state == .connected { spinner.stopAnimation(nil) } else { spinner.startAnimation(nil) }
+        }
+        menuStatus.title = "Che VPN · " + title
+        item?.button?.toolTip = menuStatus.title
+        item?.button?.image = NSImage(
+            systemSymbolName: state == .connected ? "lock.shield.fill" : "lock.shield",
+            accessibilityDescription: menuStatus.title)
+    }
+
+    @objc private func stopRequest() {
+        guard !ending else { return }
+        if connecting {
+            button.isEnabled = false
+            hint.stringValue = "正在結束連線，若系統仍在詢問授權，請按取消。"
+            _ = try? worker.change(.disconnecting)
+        } else {
+            finish(.disconnected)
+        }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if connecting { sender.orderOut(nil) } else { stopRequest() }
+        return false
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if ending { return .terminateNow }
+        if connecting {
+            stopRequest()
+            return .terminateCancel
+        }
+        _ = try? worker.change(.disconnected)
+        return .terminateNow
+    }
+
+    private func finish(_ result: TunnelEvent) {
+        guard !ending else { return }
+        ending = true
+        watcher?.cancel()
+        webView?.configuration.websiteDataStore.httpCookieStore.remove(self)
+        webView?.stopLoading()
+        window?.orderOut(nil)
+        if case .failed(let problem) = result {
+            _ = try? worker.change(.failed, failure: problem)
+            let alert = NSAlert()
+            alert.messageText = "Che VPN 無法完成連線"
+            alert.informativeText =
+                problem.message + "\n\n診斷代碼  " + problem.rawValue + " · " + worker.entry.transport.rawValue
+            alert.addButton(withTitle: "好")
+            NSApp.activate()
+            alert.runModal()
+        } else {
+            _ = try? worker.change(.disconnected)
+        }
+        NSApp.terminate(nil)
+    }
+
+    func webView(
+        _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+        decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let target = action.request.url, gate.permitsNavigation(target), !connecting else {
+            decisionHandler(.cancel)
+            return
+        }
+        if action.targetFrame == nil {
+            decisionHandler(.cancel)
+            webView.load(action.request)
+        } else {
+            decisionHandler(.allow)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard !connecting else { return }
+        location.stringValue = webView.url?.host ?? ""
+        spinner.startAnimation(nil)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard !connecting else { return }
+        spinner.stopAnimation(nil)
+        inspectLogin()
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        navigationFailed(error)
+    }
+    func webView(
+        _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error
+    ) {
+        navigationFailed(error)
+    }
+
+    private func navigationFailed(_ error: Error) {
+        guard !connecting, !ending else { return }
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
+        if ns.domain == "WebKitErrorDomain" && ns.code == 102 { return }
+        if ns.domain == NSURLErrorDomain && (-1206 ... -1200).contains(ns.code) {
+            finish(.failed(.certificateInvalid))
+        } else {
+            finish(.failed(.signInFailed))
+        }
+    }
+
+    func cookiesDidChange(in cookieStore: WKHTTPCookieStore) { inspectLogin() }
+
+    private func gatewayCookies(_ store: WKHTTPCookieStore) async -> [HTTPCookie] {
+        if #available(macOS 27, *) {
+            return await store.cookies(for: worker.entry.origin)
+        }
+        // Older WebKit versions lack a URL-scoped API. This store is exclusive to this profile.
+        return await store.allCookies().filter { $0.domain.lowercased() == worker.entry.url.host }
+    }
+
+    private func clearTunnelSession(_ store: WKHTTPCookieStore) async {
+        for cookie in await gatewayCookies(store)
+        where cookie.name == "DSID" && cookie.domain.lowercased() == worker.entry.url.host {
+            await store.deleteCookie(cookie)
+        }
+    }
+
+    private func inspectLogin() {
+        guard !connecting, !ending, let web = webView, let page = web.url, gate.matches(page) else { return }
+        let store = web.configuration.websiteDataStore.httpCookieStore
+        Task {
+            let cookies = await gatewayCookies(store)
+            guard !connecting, !ending, let current = web.url, gate.matches(current),
+                let grant = gate.grant(for: current, cookies: cookies)
+            else { return }
+            guard (try? worker.change(.connecting)) == true else {
+                finish(.disconnected)
+                return
+            }
+            connecting = true
+            store.remove(self)
+            web.navigationDelegate = nil
+            web.stopLoading()
+            await clearTunnelSession(store)
+            web.uiDelegate = nil
+            web.isHidden = true
+            web.removeFromSuperview()
+            webView = nil
+            hint.stringValue = "已完成網站登入。請在 macOS 視窗授權建立 VPN 通道。"
+            window?.contentMinSize = NSSize(width: 460, height: 110)
+            window?.setContentSize(NSSize(width: 540, height: 110))
+            refresh()
+            let currentWorker = worker
+            Task.detached { [self] in
+                let outcome = Tunnel.runSession(currentWorker, grant: grant)
+                await finish(outcome)
+            }
+        }
+    }
+}
