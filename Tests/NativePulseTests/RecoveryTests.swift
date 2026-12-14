@@ -58,6 +58,19 @@ private func onlineSession() async throws -> (PulseSession, TunnelPlan) {
     await #expect(throws: PulseError.additionalAuthentication) {
         try await fresh.finishAuthentication(browserGrant: loginFixture)
     }
+    // A device check requested while resuming is not the gateway turning the grant down: it keeps its error.
+    let deviceCheck = Frame(
+        vendor: 0x5597, type: 5, sequence: 3,
+        payload: Data([
+            0, 10, 76, 1, 1, 9, 0, 32, 254, 0, 10, 76, 0, 0, 0, 1, 0, 0, 0, 79, 64, 0, 0, 20,
+            1, 1, 0, 12, 254, 0, 10, 76, 0, 0, 0, 3,
+        ])
+    ).encoded
+    let (checked, checkedPlan) = try await onlineSession()
+    let answers = [upgradeReply, versionReply, authIntro, initialInfo, deviceCheck]
+    await #expect(throws: PulseError.deviceCheck) {
+        try await checked.resume(matching: checkedPlan, transport: FixtureStream(answers))
+    }
 }
 
 private func endedChunks(_ payload: String) -> [Data] {

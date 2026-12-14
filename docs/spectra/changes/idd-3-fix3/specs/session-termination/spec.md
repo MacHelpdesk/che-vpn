@@ -43,4 +43,5 @@ When Che VPN resumes a session that was already established and the gateway answ
 | ----- | -------------- | ------------ |
 | resuming an established session | a second initial-information challenge | session ended, no error type |
 | first sign-in | a second initial-information challenge | additional authentication |
+| resuming an established session | a device check request | device check |
 

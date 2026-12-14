@@ -1,6 +1,6 @@
 ## 1. Fresh challenge while resuming
 
-- [x] 1.1 A session ended while it is being resumed is classified as ended: add a failing test in Tests/NativePulseTests/RecoveryTests.swift, marked `spec-example: session-termination / fresh challenge while resuming and while first signing in`, for the two rows of the Example, which also checks that the stored grant is sent once; then make `PulseSession.resume` raise the session-ended error with no error type when a step raises the additional-authentication error. Verification: `swift test --filter RecoveryTests` fails before the code change and passes after it.
+- [x] 1.1 A session ended while it is being resumed is classified as ended: add a failing test in Tests/NativePulseTests/RecoveryTests.swift, marked `spec-example: session-termination / fresh challenge while resuming and while first signing in`, for the three rows of the Example, which also checks that the stored grant is sent once; then make `PulseSession.resume` raise the session-ended error with no error type when a step raises the additional-authentication error. Verification: `swift test --filter RecoveryTests` fails before the code change and passes after it.
 
 ## 2. Status tool, documentation and full run
 
