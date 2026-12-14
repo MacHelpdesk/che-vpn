@@ -172,12 +172,14 @@ extension PulseSession {
             _ = try await replacement.negotiate()
             try await replacement.startAuthentication()
             try await replacement.finishAuthentication(browserGrant: grant)
-            guard try await replacement.receivePlan(resuming: true) == plan else { throw PulseError.configuration }
+            let renewed = try await replacement.receivePlan(resuming: true)
+            guard renewed == plan else { throw PulseError.configuration }
             resumedGrant = nil
             return replacement
-        } catch PulseError.denied {
+        } catch let error as PulseError where error == .denied || error == .additionalAuthentication {
             // This session was established. A gateway that refuses its stored grant, at the HTTP upgrade or
-            // in EAP, no longer honours the session: that is an ended session, not a refused sign-in.
+            // in EAP, or answers it with a fresh sign-in challenge, no longer honours the session: that is
+            // an ended session, not a refused sign-in. A device check keeps its own error.
             replacement.close()
             throw PulseError.sessionEnded(errorType: nil)
         } catch {

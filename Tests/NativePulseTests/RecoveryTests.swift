@@ -42,13 +42,22 @@ private func onlineSession() async throws -> (PulseSession, TunnelPlan) {
     }
 }
 
+// spectra-scenario: session-termination / The gateway asks for a new sign-in during resumption
+// spectra-scenario: session-termination / The gateway asks for a new sign-in during resumption / fresh challenge while resuming and while first signing in
+// spec-example: session-termination / fresh challenge while resuming and while first signing in
 @Test func reauthenticationDoesNotReplayOnChallenge() async throws {
     let (session, plan) = try await onlineSession()
     let stream = FixtureStream([upgradeReply, versionReply, authIntro, initialInfo, initialInfo])
-    await #expect(throws: PulseError.additionalAuthentication) {
+    await #expect(throws: PulseError.sessionEnded(errorType: nil)) {
         try await session.resume(matching: plan, transport: stream)
     }
+    // The stored grant went out once and was not replayed in answer to the challenge.
     #expect(await stream.sent.count == 5)
+    // First sign-in: the same answer stays a request for additional authentication.
+    let (fresh, _) = try await beforeLogin([initialInfo])
+    await #expect(throws: PulseError.additionalAuthentication) {
+        try await fresh.finishAuthentication(browserGrant: loginFixture)
+    }
 }
 
 private func endedChunks(_ payload: String) -> [Data] {
