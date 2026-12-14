@@ -122,3 +122,17 @@ private func session(
         #expect(FailureAlert.title(for: code) == "Che VPN 無法完成連線")
     }
 }
+
+// spectra-scenario: session-termination / A failed session is reported with its error type / diagnostic line of the failure dialog
+// spec-example: session-termination / diagnostic line of the failure dialog
+@Test func failureDialogDiagnosticLineShowsTheGatewayErrorType() {
+    #expect(FailureAlert.diagnostic(for: .sessionEnded, errorType: 7, transport: .pulse) == "sessionEnded (7) · pulse")
+    #expect(
+        FailureAlert.diagnostic(for: .sessionTimedOut, errorType: 8, transport: .pulse) == "sessionTimedOut (8) · pulse")
+    #expect(FailureAlert.diagnostic(for: .sessionEnded, errorType: nil, transport: .pulse) == "sessionEnded · pulse")
+    #expect(FailureAlert.diagnostic(for: .gatewayDenied, errorType: nil, transport: .auto) == "gatewayDenied · auto")
+    // The number travels from the tunnel error to the dialog and the stored state.
+    #expect(Tunnel.gatewayErrorType(PulseError.sessionEnded(errorType: 7)) == 7)
+    #expect(Tunnel.gatewayErrorType(PulseError.sessionEnded(errorType: nil)) == nil)
+    #expect(Tunnel.gatewayErrorType(PulseError.denied) == nil)
+}

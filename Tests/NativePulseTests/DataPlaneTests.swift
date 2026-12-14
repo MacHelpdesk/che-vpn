@@ -92,8 +92,9 @@ private func relayFailure(endOfSession payload: Data) async throws -> PulseError
     var pair: [Int32] = [-1, -1]
     var ctl: [Int32] = [-1, -1]
     try #require(socketpair(AF_UNIX, SOCK_DGRAM, 0, &pair) == 0)
+    defer { for fd in pair { close(fd) } }
     try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ctl) == 0)
-    defer { for fd in pair + ctl { close(fd) } }
+    defer { for fd in ctl { close(fd) } }
     let interface = pair[0]
     let channel = ctl[0]
     let task = Task.detached { try await session.relay(device: interface, channel: channel, plan: plan) }
@@ -136,4 +137,21 @@ private func relayFailure(endOfSession payload: Data) async throws -> PulseError
     #expect(failure == .sessionEnded(errorType: 8))
     #expect(!String(describing: failure).contains("MUST_NOT_ECHO"))
     #expect(!String(reflecting: failure).contains("MUST_NOT_ECHO"))
+}
+
+// spectra-scenario: session-termination / The error type has many digits
+// spectra-scenario: session-termination / The error type has many digits / digit count and overflow of the error type
+// spec-example: session-termination / digit count and overflow of the error type
+@Test func errorTypeReadsEveryDigitAndRejectsOverflow() {
+    let rows: [(String, UInt32?)] = [
+        ("0000000006 errorString=x", 6),
+        ("000000000000000000008", 8),
+        ("4294967295", 4_294_967_295),
+        ("4294967296", nil),
+        ("99999999999999999999", nil),
+        (" 8", nil),
+    ]
+    for (text, expected) in rows {
+        #expect(SessionEnd.errorType(Data(("errorType=" + text).utf8)) == expected, "after errorType=: \(text.debugDescription)")
+    }
 }

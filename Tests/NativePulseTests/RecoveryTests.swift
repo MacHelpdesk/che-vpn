@@ -50,3 +50,25 @@ private func onlineSession() async throws -> (PulseSession, TunnelPlan) {
     }
     #expect(await stream.sent.count == 5)
 }
+
+private func endedChunks(_ payload: String) -> [Data] {
+    let ended = Frame(vendor: 0xa4c, type: 0x93, sequence: 5, payload: Data(payload.utf8)).encoded
+    return [issued, authSuccess, ended]
+}
+
+// spectra-scenario: session-termination / The gateway ends a session during resumption
+// spectra-scenario: session-termination / The gateway ends a session during resumption / 0x93 while resuming and while first connecting
+// spec-example: session-termination / 0x93 while resuming and while first connecting
+@Test func endOfSessionWhileResumingIsClassifiedAsEnded() async throws {
+    for (payload, expected) in [("errorType=8 errorString=x\n", UInt32(8) as UInt32?), ("garbage", nil)] {
+        let (session, plan) = try await onlineSession()
+        let stream = FixtureStream([upgradeReply, versionReply, authIntro, initialInfo] + endedChunks(payload))
+        await #expect(throws: PulseError.sessionEnded(errorType: expected)) {
+            try await session.resume(matching: plan, transport: stream)
+        }
+    }
+    // First tunnel setup: the session was never established, so the frame keeps its earlier meaning.
+    let (fresh, _) = try await beforeLogin(endedChunks("errorType=8 errorString=x\n"))
+    try await fresh.finishAuthentication(browserGrant: loginFixture)
+    await #expect(throws: PulseError.denied) { try await fresh.receivePlan() }
+}

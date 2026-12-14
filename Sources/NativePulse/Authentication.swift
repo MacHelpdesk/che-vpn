@@ -172,7 +172,7 @@ extension PulseSession {
             _ = try await replacement.negotiate()
             try await replacement.startAuthentication()
             try await replacement.finishAuthentication(browserGrant: grant)
-            guard try await replacement.receivePlan() == plan else { throw PulseError.configuration }
+            guard try await replacement.receivePlan(resuming: true) == plan else { throw PulseError.configuration }
             resumedGrant = nil
             return replacement
         } catch {

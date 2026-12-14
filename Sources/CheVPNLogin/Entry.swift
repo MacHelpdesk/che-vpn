@@ -126,7 +126,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 session = fresh
                 presentLogin(remember: remember)
             } catch is CancellationError { finish(.disconnected) } catch {
-                finish(.failed(Tunnel.failure(error)))
+                finish(Tunnel.failed(error))
             }
         }
     }
@@ -372,12 +372,13 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         webView?.configuration.websiteDataStore.httpCookieStore.remove(self)
         webView?.stopLoading()
         window?.orderOut(nil)
-        if case .failed(let problem) = result {
-            _ = try? worker.change(.failed, failure: problem)
+        if case .failed(let problem, let errorType) = result {
+            _ = try? worker.change(.failed, failure: problem, gatewayErrorType: errorType)
             let alert = NSAlert()
             alert.messageText = FailureAlert.title(for: problem)
             alert.informativeText =
-                problem.message + "\n\n診斷代碼  " + problem.rawValue + " · " + worker.entry.transport.rawValue
+                problem.message + "\n\n診斷代碼  "
+                + FailureAlert.diagnostic(for: problem, errorType: errorType, transport: worker.entry.transport)
             alert.addButton(withTitle: "好")
             NSApp.activate()
             alert.runModal()

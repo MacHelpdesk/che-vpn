@@ -6,10 +6,14 @@ import VPNCore
 
 enum TunnelEvent: Equatable, Sendable {
     case disconnected
-    case failed(Failure)
+    case failed(Failure, gatewayErrorType: UInt32? = nil)
 }
 
 enum FailureAlert {
+    static func diagnostic(for failure: Failure, errorType: UInt32?, transport: VPNProtocol) -> String {
+        failure.rawValue + (errorType.map { " (\($0))" } ?? "") + " · " + transport.rawValue
+    }
+
     /// A session the gateway ended had been connected: saying it "could not be completed" would be wrong.
     static func title(for failure: Failure) -> String {
         switch failure {
@@ -20,6 +24,16 @@ enum FailureAlert {
 }
 
 enum Tunnel {
+    /// The number a gateway gave when it ended an established session, for the dialog and the stored state.
+    static func gatewayErrorType(_ error: Error) -> UInt32? {
+        if case .sessionEnded(let errorType)? = error as? PulseError { return errorType }
+        return nil
+    }
+
+    static func failed(_ error: Error) -> TunnelEvent {
+        .failed(failure(error), gatewayErrorType: gatewayErrorType(error))
+    }
+
     static func failure(_ error: Error) -> Failure {
         if let reason = error as? Failure { return reason }
         guard let problem = error as? PulseError else { return .transportError }
@@ -225,9 +239,9 @@ enum Tunnel {
             do {
                 try await transfer(worker, initial: session, plan: plan, device: device, channel: channel)
                 outcome = .disconnected
-            } catch is CancellationError { outcome = .disconnected } catch { outcome = .failed(failure(error)) }
+            } catch is CancellationError { outcome = .disconnected } catch { outcome = failed(error) }
             guard shutdownLink(channel, device: device) else { return .failed(.networkCleanup) }
             return outcome
-        } catch is CancellationError { return .disconnected } catch { return .failed(failure(error)) }
+        } catch is CancellationError { return .disconnected } catch { return failed(error) }
     }
 }

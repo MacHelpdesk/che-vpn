@@ -73,7 +73,7 @@ codex mcp get che-vpn
 - `pulse_check_passed` 只表示版本交握通過，`requested` 表示已送出要求。只有 `connected` 代表已建立通道。特定內網服務是否可用仍取決於權限、路由及 DNS。
 - `eap_start` 表示準備登入，`web_login` 等待本人完成網站驗證，`eap_confirm` 等待閘道核准，`tunnel_setup` 取得網路設定，`system_approval` 等待系統授權。請依 `next_action` 判斷下一步，不要循環呼叫重連。
 - 登入視窗在背景等待達 90 秒會提醒一次。短暫斷網時，在工作階段仍有效的前提下最多嘗試恢復三次，不重新開登入視窗。若要重新驗證、伺服器拒絕，或網路設定改變，就會停止。
-- 已連上的連線被閘道結束時，`failure` 是下列三者之一，與登入階段被拒絕的 `gatewayDenied` 不同。`sessionTimedOut` 表示工作階段逾時，`sessionEnded` 表示閘道結束了連線而沒有給出可辨識的原因，兩者的 `next_action` 都是 `retry`：重新連線並由本人登入。`sessionReplaced` 表示同一個帳號在別處建立了新的連線，`next_action` 是 `review_failure`：重新連線可能中斷另一邊，請本人先確認。閘道隨通知送來的文字不會顯示或儲存。
+- 已連上的連線在傳輸中或恢復途中收到閘道的結束通知時，`failure` 是下列三者之一，與登入階段被拒絕的 `gatewayDenied` 不同。`sessionTimedOut` 表示工作階段逾時，`sessionEnded` 表示閘道結束了連線而沒有給出可辨識的原因，兩者的 `next_action` 都是 `retry`：重新連線並由本人登入。`sessionReplaced` 表示同一個帳號在別處建立了新的連線，`next_action` 是 `review_failure`：重新連線可能中斷另一邊，請本人先確認。閘道給了數字時，狀態會多一個 `gateway_error_type` 欄位，視窗的診斷代碼也會附上這個數字；隨通知送來的文字不會顯示或儲存。恢復途中閘道以 HTTP 401 或 403 拒絕時，仍回報 `gatewayDenied`。
 
 ## 測試與移除
 

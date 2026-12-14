@@ -108,12 +108,20 @@ extension PulseSession {
 enum SessionEnd {
     private static let prefix = Array("errorType=".utf8)
 
-    /// The decimal number after `errorType=`, or nil when the payload does not have that form.
+    /// The decimal number after `errorType=`. Nil when the payload does not have that form, or when the
+    /// number does not fit in 32 bits. Every digit is read, so leading zeros do not hide a value.
     static func errorType(_ payload: Data) -> UInt32? {
-        let bytes = Array(payload.prefix(prefix.count + 10))
-        guard bytes.starts(with: prefix) else { return nil }
-        let digits = bytes.dropFirst(prefix.count).prefix { $0 >= 0x30 && $0 <= 0x39 }
-        guard !digits.isEmpty, digits.count <= 9 else { return nil }
-        return digits.reduce(UInt32(0)) { $0 * 10 + UInt32($1 - 0x30) }
+        guard payload.starts(with: prefix) else { return nil }
+        var value: UInt32 = 0
+        var seen = false
+        for byte in payload.dropFirst(prefix.count) {
+            guard byte >= 0x30, byte <= 0x39 else { break }
+            let (scaled, overflowed) = value.multipliedReportingOverflow(by: 10)
+            let (next, carried) = scaled.addingReportingOverflow(UInt32(byte - 0x30))
+            guard !overflowed, !carried else { return nil }
+            value = next
+            seen = true
+        }
+        return seen ? value : nil
     }
 }
