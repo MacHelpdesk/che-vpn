@@ -81,6 +81,7 @@ private func session(
     #expect(Tunnel.failure(NSError(domain: "do-not-echo", code: 1)) == .transportError)
 }
 
+// spectra-scenario: session-termination / An ended session is reported
 // spectra-scenario: session-termination / An ended session is reported / failure codes and next actions for ended sessions
 // spec-example: session-termination / failure codes and next actions for ended sessions
 @Test func endedSessionsMapToTheirOwnFailureCodesAndNextActions() {
@@ -101,6 +102,7 @@ private func session(
     #expect(!messages.contains(Failure.gatewayDenied.message))
 }
 
+// spectra-scenario: session-termination / The gateway refuses during sign-in
 // spectra-scenario: session-termination / The gateway refuses during sign-in / sign-in refusal is unchanged
 // spec-example: session-termination / sign-in refusal is unchanged
 @Test func signInRefusalKeepsGatewayDenied() {
@@ -109,6 +111,7 @@ private func session(
     #expect(NextAction.forStatus(.failed, phase: .eapConfirm, failure: failure) == .checkPolicy)
 }
 
+// spectra-scenario: session-termination / The failure dialog is shown
 // spectra-scenario: session-termination / The failure dialog is shown / dialog title by failure code
 // spec-example: session-termination / dialog title by failure code
 @Test func failureDialogTitleSaysAnEndedSessionHasEnded() {

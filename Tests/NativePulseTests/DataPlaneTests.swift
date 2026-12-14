@@ -110,6 +110,7 @@ private func relayFailure(endOfSession payload: Data) async throws -> PulseError
     }
 }
 
+// spectra-scenario: session-termination / A 0x93 frame arrives on an established session
 // spectra-scenario: session-termination / A 0x93 frame arrives on an established session / end-of-session payload classification
 // spec-example: session-termination / end-of-session payload classification
 @Test func endOfSessionFrameIsClassifiedByItsErrorType() async throws {
@@ -126,6 +127,7 @@ private func relayFailure(endOfSession payload: Data) async throws -> PulseError
     }
 }
 
+// spectra-scenario: session-termination / A 0x93 frame carries error text
 // spectra-scenario: session-termination / A 0x93 frame carries error text / error text of an end-of-session frame is dropped
 // spec-example: session-termination / error text of an end-of-session frame is dropped
 @Test func endOfSessionErrorTextIsDropped() async throws {
