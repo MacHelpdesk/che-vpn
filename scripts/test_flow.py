@@ -48,7 +48,7 @@ printf 'che-vpn/check/1 %s\\n' "$(cat signal)"
     login.write_text("""#!/bin/sh
 cd "$(dirname "$0")"
 if test "$#" = 1 && test "$1" = "--add"; then
-  export CFFIXED_USER_HOME="$HOME"
+  # Not set here: the launcher has to hand on the directory the server reads. Without it the list differs below.
   test "$HOME" = "$PWD" && test -f isolated || exit 1
   test "$(./che-vpn list | grep -o 'vpn_[a-f0-9]\\{16\\}' | sort -u)" = "$(sort -u isolated)" || exit 1
   printf 'https://added.example.invalid/portal\\n' | ./che-vpn add

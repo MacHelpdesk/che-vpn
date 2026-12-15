@@ -46,7 +46,9 @@ struct AddLauncher: Sendable {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        let names = ["HOME", "TMPDIR", "LANG", "LOGNAME", "USER", "__CF_USER_TEXT_ENCODING"]
+        // CFFIXED_USER_HOME decides where the settings are: without it the dialog could write to other settings
+        // than the ones this process reads.
+        let names = ["HOME", "CFFIXED_USER_HOME", "TMPDIR", "LANG", "LOGNAME", "USER", "__CF_USER_TEXT_ENCODING"]
         process.environment = ProcessInfo.processInfo.environment.filter { names.contains($0.key) }
         process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
         do { try process.run() } catch { return .unavailable }
@@ -60,8 +62,13 @@ struct AddLauncher: Sendable {
         guard process.terminationReason == .exit else { return .unavailable }
         switch process.terminationStatus {
         case 0, 3:
-            let data = (try? output.fileHandleForReading.readToEnd()) ?? Data()
-            let id = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            // What the program printed is in the pipe by now. Waiting for the end of the stream could last longer
+            // than the program, when a child of it still holds the stream open.
+            let descriptor = output.fileHandleForReading.fileDescriptor
+            _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
+            var buffer = [UInt8](repeating: 0, count: 256)
+            let count = max(0, read(descriptor, &buffer, buffer.count))
+            let id = String(decoding: buffer[..<count], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             guard id.wholeMatch(of: /vpn_[a-f0-9]{16}/) != nil else { return .unavailable }
             return process.terminationStatus == 0 ? .added(id) : .existing(id)
         case 2: return .cancelled
@@ -94,7 +101,7 @@ extension API {
     }
 
     private static var addUnavailable: Reply {
-        Reply("unavailable", "無法開啟新增連線的視窗，設定沒有變動。請確認 Che VPN 已完整安裝。", error: true)
+        Reply("unavailable", "新增連線的視窗無法開啟，或沒有正常結束。請用 vpn_list 確認目前的連線，並確認 Che VPN 已完整安裝。", error: true)
     }
 
     /// The five actions on a configured connection. Each keeps the order the terminal command has always used.
@@ -110,13 +117,10 @@ extension API {
                 "remember_enabled", "這組連線已啟用記住登入，實際期限依登入網站規定。", [try store.status(id)],
                 preference: "remember")
         case .forget:
-            try forgetLogin(entry)
-            try store.remember(id, enabled: false)
+            if entry.rememberLogin { try stopRemembering(entry) } else { try store.remember(id, enabled: false) }
             return Reply("forgotten", "這組連線已停用記住登入。", [try store.status(id)], preference: "private")
         case .remove:
-            try forgetLogin(entry)
-            if entry.rememberLogin { try store.remember(id, enabled: false) }
-            try store.remove(id)
+            if entry.rememberLogin { try stopRemembering(entry) { try store.remove(id) } } else { try store.remove(id) }
             return Reply("removed", "已移除連線設定。")
         case .protocolMode:
             guard let mode else {
@@ -131,10 +135,13 @@ extension API {
         }
     }
 
-    /// Website data is cleared only for a connection that remembers its sign-in, and only when it is not in use.
-    private func forgetLogin(_ entry: Endpoint) throws {
-        guard entry.rememberLogin else { return }
-        _ = try store.forgetIdentifier(entry.id)
-        try clear(entry.id)
+    /// For a connection that remembers its sign-in: clears the website data, switches the preference off and
+    /// runs the rest of the change, all while the connection cannot start.
+    private func stopRemembering(_ entry: Endpoint, then change: () throws -> Void = {}) throws {
+        try store.whileIdle(entry.id) {
+            try clear(entry.id)
+            try store.remember(entry.id, enabled: false)
+            try change()
+        }
     }
 }

@@ -285,8 +285,8 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
     let rows: [(String, AddOutcome)] = [
         ("echo \(id); exit 0", .added(id)), ("echo \(id); exit 3", .existing(id)), ("exit 2", .cancelled),
         ("exit 4", .timedOut), ("exit 5", .limit), ("exit 6", .busy), ("exit 1", .unavailable),
-        ("echo https://vpn.example.org/; exit 0", .unavailable), ("kill -INT $$; sleep 5", .unavailable),
-        ("kill -ILL $$; sleep 5", .unavailable),
+        ("echo https://vpn.example.org/; exit 0", .unavailable), ("kill -INT $$; exit 2", .unavailable),
+        ("kill -ILL $$; exit 4", .unavailable),
     ]
     for (index, row) in rows.enumerated() {
         let program = dir.appendingPathComponent("add-\(index)")
@@ -294,6 +294,13 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: program.path)
         #expect(await AddLauncher(executable: program, wait: .seconds(10)).run() == row.1, "row \(index + 1)")
     }
+    // The program ended, but a child of it still holds the output open: the outcome does not wait for the child.
+    let holder = dir.appendingPathComponent("holder")
+    try Data("#!/bin/sh\nsleep 8 &\necho \(id)\nexit 0\n".utf8).write(to: holder)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: holder.path)
+    let start = ContinuousClock.now
+    #expect(await AddLauncher(executable: holder, wait: .seconds(10)).run() == .added(id))
+    #expect(ContinuousClock.now - start < .seconds(5))
     // Still running when the wait is over: pending, and the program is left running.
     let slow = dir.appendingPathComponent("slow")
     let mark = dir.appendingPathComponent("pid")
@@ -306,4 +313,59 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
     kill(child, SIGKILL)
     // The file is not there.
     #expect(await AddLauncher(executable: dir.appendingPathComponent("absent"), wait: .seconds(1)).run() == .unavailable)
+}
+
+// spec-example: mcp-tools / a connection starts while website data is being cleared
+@Test func aConnectionCannotStartBetweenTheBusyCheckAndTheChange() async throws {
+    for tool in ["vpn_forget", "vpn_remove"] {
+        let (store, dir) = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let item = try store.add("https://vpn.example.org/portal")
+        try store.remember(item.id, enabled: true)
+        let calls = Calls()
+        let api = API(
+            store: store, launch: { _ in },
+            clear: { id in
+                // Another process asks to connect at the worst moment. It has its own Store on the same files.
+                do {
+                    _ = try Store(directory: dir).request(.connect, id: id)
+                    calls.note("started")
+                } catch let error as VPNError { calls.note(error.rawValue) }
+            })
+        let result = await api.call(tool, ["profile_id": .string(item.id)])
+        #expect(calls.all == ["busy"], "\(tool)")
+        #expect(code(result) == (tool == "vpn_forget" ? "forgotten" : "removed"), "\(tool)")
+        let entry = try store.read().endpoints.first
+        #expect(tool == "vpn_forget" ? entry?.rememberLogin == false : entry == nil, "\(tool)")
+        // The connection can start again once the change is complete.
+        if tool == "vpn_forget" { #expect(try store.request(.connect, id: item.id).launch != nil) }
+    }
+}
+
+// spec-example: mcp-tools / one add dialog at a time
+@Test func onlyOneProgramHoldsTheAddLock() throws {
+    let (store, dir) = temporaryStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let first = try #require(try AddEntry.lock(store))
+    #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("add.lock").path))
+    #expect(try AddEntry.lock(Store(directory: dir)) == nil)
+    // An open dialog does not stop the other tools.
+    _ = try store.add("https://vpn.example.org/portal")
+    first.release()
+    #expect(try AddEntry.lock(store) != nil)
+}
+
+// spec-example: mcp-tools / fixed limits of adding
+@Test func vpnAddWaitsFortyFiveSeconds() {
+    #expect(AddLauncher(executable: URL(fileURLWithPath: "/usr/bin/true")).wait == .seconds(45))
+}
+
+// spec-example: mcp-tools / list without connections
+@Test func anEmptyListSaysHowToAddAConnection() async throws {
+    let (store, dir) = temporaryStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let result = await API(store: store, launch: { _ in }).call("vpn_list", [:])
+    #expect(code(result) == "profiles" && listed(result).isEmpty && result.isError != true)
+    let message = text(fields(result)["message"]) ?? ""
+    #expect(message.contains("vpn_add") && message.contains("che-vpn add"))
 }

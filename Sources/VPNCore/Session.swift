@@ -241,6 +241,17 @@ extension Store {
         return (entry, lease)
     }
 
+    /// Runs a change during which no connection can start: a start takes the same lock file.
+    /// Busy when this connection is in use, or when a check or another such change holds the file.
+    func whileIdle<T>(_ id: String, _ change: () throws -> T) throws -> T {
+        _ = try read()
+        let lease = try Lease(checkFile, wait: false)
+        return try withExtendedLifetime(lease) {
+            _ = try forgetIdentifier(id)
+            return try change()
+        }
+    }
+
     func request(_ intent: Intent, id: String, now: Date = Date()) throws -> Receipt {
         try update { value in
             let statuses = try snapshot(value, now: now)
