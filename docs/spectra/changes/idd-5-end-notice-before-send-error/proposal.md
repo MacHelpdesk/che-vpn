@@ -8,12 +8,13 @@ When the gateway ends a session it sends a Juniper frame of type 0x93 and may cl
 
 ## Proposed Solution
 
-When the first result of `relay` is a transport error (`disconnected` or `transport`), wait a short grace period of 500 milliseconds for the other child task. If the reader raises the session-ended error within that period, `relay` throws it. In every other case (the period ends, or the other task raises a different error) `relay` throws the first error, as before.
+When the sender of `relay` fails first with a transport error (`disconnected` or `transport`), wait a short grace period of 500 milliseconds for the other child task. If the reader raises the session-ended error within that period, `relay` throws it. In every other case (the period ends, or the other task raises a different error) `relay` throws the first error, as before.
 
 ## Non-Goals (optional)
 
 - A connection that was reset so that the data already sent by the gateway cannot be read: the transport error is still reported.
-- Any other error than `disconnected` or `transport` as the first result: reported at once, as before.
+- Any other error than `disconnected` or `transport` of the sender, and any error of the reader that comes first: reported at once, as before.
+- Behaviour against a real gateway is not tested: whether the network layer still delivers data that had arrived once a send has failed cannot be shown offline.
 
 ## Success Criteria
 

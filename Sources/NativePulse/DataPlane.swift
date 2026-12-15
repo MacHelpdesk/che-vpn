@@ -57,6 +57,11 @@ private func readDevice(device: Int32, channel: Int32) async throws -> Data? {
     }
 }
 
+/// A transport error of the sending side of `relay`, told apart from the same error of the reader.
+private struct SenderDropped: Error {
+    let error: PulseError
+}
+
 extension PulseSession {
     private func incoming(_ fd: Int32, _ address: UInt32) async throws {
         while !Task.isCancelled {
@@ -89,7 +94,7 @@ extension PulseSession {
         }
     }
 
-    /// How long the reader may still finish after a transport error. Data that has already arrived is read
+    /// How long the reader may still finish after a transport error of the sender. Data that has already arrived is read
     /// at once; the time only lets the reader get its turn. A real network drop is reported this much later.
     package static let endNoticeGrace: Duration = .milliseconds(500)
 
@@ -97,25 +102,32 @@ extension PulseSession {
         guard case .complete = authentication else { throw PulseError.loginRequired }
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { try await self.incoming(device, plan.address) }
-            group.addTask { try await self.outgoing(device, channel: channel, address: plan.address) }
+            group.addTask {
+                do {
+                    try await self.outgoing(device, channel: channel, address: plan.address)
+                } catch let error as PulseError where error == .disconnected || error == .transport {
+                    throw SenderDropped(error: error)
+                }
+            }
             defer {
                 group.cancelAll()
                 close()
             }
             do {
                 _ = try await group.next()
-            } catch let first as PulseError where first == .disconnected || first == .transport {
+            } catch let dropped as SenderDropped {
                 // A gateway that ends the session sends a 0x93 frame and may close the connection at once.
                 // The sender can then fail before the reader has read the frame that already arrived, and
-                // the end of the session would be taken for a network drop. Give the other task a moment:
-                // only an end of session it raises replaces the transport error that came first.
+                // the end of the session would be taken for a network drop. Give the reader a moment:
+                // only an end of session it raises replaces the transport error of the sender. When the
+                // reader itself meets the closed connection there is nothing to wait for.
                 group.addTask { try await Task.sleep(for: Self.endNoticeGrace) }
                 do {
                     _ = try await group.next()
                 } catch let later as PulseError {
                     if case .sessionEnded = later { throw later }
                 } catch {}
-                throw first
+                throw dropped.error
             }
         }
     }
