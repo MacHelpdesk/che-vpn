@@ -17,7 +17,8 @@ No executable check: that the release of the publisher passes these checks needs
 | ---- |
 | the download fails |
 | the file is not an archive |
-| the names in the archive cannot be checked |
+| the names in the archive cannot be checked for a way out of the directory |
+| the names in the archive cannot be checked for other items |
 | the archive has an extra file |
 | a program is a link |
 | a name leads out of the directory |

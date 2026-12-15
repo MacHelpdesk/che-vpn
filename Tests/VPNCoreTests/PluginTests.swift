@@ -212,7 +212,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
 
     // spec-example: claude-code-plugin / refused releases
     @Test(arguments: [
-        "download fails", "not an archive", "names cannot be checked", "extra file", "link inside", "path out of the directory", "program missing",
+        "download fails", "not an archive", "first check of the names fails",
+        "second check of the names fails", "extra file", "link inside", "path out of the directory", "program missing",
         "another version inside", "application of another version", "not signed", "signed by someone else", "signed, not notarized",
     ])
     func aReleaseThatFailsACheckIsNotInstalled(_ flaw: String) throws {
@@ -262,7 +263,10 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         }
         switch flaw {
         case "download fails": stubs += "download() { return 22; }; "
-        case "names cannot be checked": stubs += delivers(archive) + "grep() { return 2; }; "
+        case "first check of the names fails", "second check of the names fails":
+            // The release is good. Only the one call of grep cannot do its work.
+            let call = flaw.hasPrefix("first") ? "-qE" : "-qvE"
+            stubs += delivers(archive) + "grep() { [ \"$1\" != \(call) ] || return 2; command grep \"$@\"; }; "
         case "not an archive": stubs += "download() { echo '<html>' >\"$2\"; }; "
         // The real checks. They are asked one by one below, so that the reason is the one of the row.
         case "not signed", "signed by someone else": stubs = delivers(archive)
