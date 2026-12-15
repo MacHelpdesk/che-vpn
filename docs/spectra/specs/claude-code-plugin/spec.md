@@ -90,6 +90,8 @@ No executable check: that the release of the publisher passes these checks needs
 | ---- |
 | the download fails |
 | the file is not an archive |
+| the names in the archive cannot be checked for a way out of the directory |
+| the names in the archive cannot be checked for other items |
 | the archive has an extra file |
 | a program is a link |
 | a name leads out of the directory |
@@ -185,7 +187,7 @@ No executable check: that the release of the publisher passes these checks needs
 ---
 ### Requirement: The launcher replaces only what Che VPN installed
 
-The launcher SHALL use the layout of `make install`: a directory `che-vpn-build-` followed by sixteen hexadecimal digits in `~/.local/libexec`, the link `~/.local/libexec/che-vpn` to it, and the link `~/.local/bin/che-vpn` to the program. It SHALL replace these two links only when they are missing or point to such an installation, and SHALL decide this before it runs, downloads or changes anything; something else in their place SHALL NOT be run either, even when it says that it is a version that is new enough. The links SHALL be recognised whatever characters the path of the home directory has. A directory of the same name that exists already SHALL pass the same checks of signatures and versions before it is used, and SHALL be refused when it is a link or when another account owns or can write anything in it; this SHALL be known before any program in it is run. Before the launcher runs the installed program for the first time, be it only to ask for its version, and before it installs, it SHALL check that no other account owns or can write `~/.local`, `~/.local/bin`, `~/.local/libexec` or anything in the active build directory, by permissions or by access rules, and that no other account can exchange one of these directories, as they really lie on the disk, for another. The system counts as trusted, and so does a directory like `/tmp` in which accounts can change only their own items. Otherwise it SHALL end with exit status 1, run nothing and install nothing. It SHALL NOT ask for a signature of an installed program, because one built with `make install` has none of the publisher.
+The launcher SHALL use the layout of `make install`: a directory `che-vpn-build-` followed by sixteen hexadecimal digits in `~/.local/libexec`, the link `~/.local/libexec/che-vpn` to it, and the link `~/.local/bin/che-vpn` to the program. It SHALL replace these two links only when they are missing or point to such an installation, and SHALL decide this before it runs, downloads or changes anything; something else in their place SHALL NOT be run either, even when it says that it is a version that is new enough. The links SHALL be recognised whatever characters the path of the home directory has. A directory of the same name that exists already SHALL pass the same checks of signatures and versions before it is used, and SHALL be refused when it is a link or when another account owns or can write anything in it; this SHALL be known before any program in it is run. Before the launcher runs the installed program for the first time, be it only to ask for its version, and before it installs, it SHALL check that no other account owns or can write `~/.local`, `~/.local/bin`, `~/.local/libexec` or anything in the active build directory, which SHALL hold no link, by permissions or by access rules, and that no other account can exchange an item on the way to them: it SHALL follow each path from the root through every link and check each directory it passes. The system counts as trusted, and so does a directory like `/tmp` in which accounts can change only their own items. A rule that denies something, gives rights to the person, or lets others only read SHALL NOT stop the launcher. When a check itself fails, the place SHALL count as changeable. The message SHALL name the place and say how to take the permission away, whatever the language of the person. Otherwise it SHALL end with exit status 1, run nothing and install nothing. It SHALL NOT ask for a signature of an installed program, because one built with `make install` has none of the publisher.
 
 The change SHALL take effect in one step: when it fails, the version that was active before stays active, and no link is left that was not there before. Only one launcher at a time SHALL change the installation, and a version that another one installed meanwhile SHALL stay when it is the same or a newer one. The lock SHALL be free again when its launcher ends, however it ends; its empty file `~/.local/libexec/.che-vpn-install.lock` stays.
 
@@ -268,11 +270,11 @@ The change SHALL take effect in one step: when it fails, the version that was ac
 | with a space and the characters `[`, `]` and `*` |
 | given with doubled slashes and a slash at the end |
 | `~/.local` is a link to a directory that only the person can change |
-| with an access rule that denies something |
+| with access rules that deny something, let the person write, or let others read |
 
 #### Scenario: Other accounts can write what would be run
 
-- **WHEN** everyone can write one of the places of the Example, with version 0.3.2, version 0.4.0 or nothing installed
+- **WHEN** everyone can write one of the places of the Example, with version 0.3.2 or 0.4.0 installed, or, for the places outside the active build directory, with nothing installed, and for the home directory itself also without `~/.local`
 - **THEN** the launcher of version 0.4.0 ends with exit status 1 without running the installed program, downloading or changing anything
 
 ##### Example: others can write what would be run
@@ -290,6 +292,13 @@ The change SHALL take effect in one step: when it fails, the version that was ac
 | the directory that `~/.local` links to |
 | the directory above the one that `~/.local` links to |
 | the directory that `~/.local/libexec` links to |
+| the directory that `~/.local/libexec` links to, by an access rule |
+| the home directory, while `~/.local` links to a private directory elsewhere |
+| a directory with a link on the way from `~/.local` to a private directory |
+| the home directory, by an access rule |
+| 2500 files in the active build directory, each by an access rule |
+| a file elsewhere that the installed program is a link to |
+| none: the installed program is a link to a private file elsewhere |
 
 #### Scenario: A launcher is killed while it waits
 
