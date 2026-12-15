@@ -12,7 +12,27 @@ enum TunnelEvent: Equatable, Sendable {
     case failed(Failure, gatewayErrorType: UInt32? = nil, established: Bool, endedBy: Failure? = nil)
 }
 
+/// What a failed tunnel event becomes: what is stored, and what the failure dialog shows.
+struct FailureReport: Equatable {
+    let failure: Failure
+    let gatewayErrorType: UInt32?
+    let endedBy: Failure?
+    let title: String
+    let text: String
+    let diagnostic: String
+}
+
 enum FailureAlert {
+    /// The one place that turns a tunnel event into what is stored and what the dialog shows, so that the
+    /// two cannot disagree. A session that was disconnected has no failure.
+    static func report(_ event: TunnelEvent, transport: VPNProtocol) -> FailureReport? {
+        guard case .failed(let failure, let errorType, let established, let endedBy) = event else { return nil }
+        return FailureReport(
+            failure: failure, gatewayErrorType: errorType, endedBy: endedBy,
+            title: title(for: failure, established: established), text: text(for: failure, endedBy: endedBy),
+            diagnostic: diagnostic(for: failure, errorType: errorType, transport: transport, endedBy: endedBy))
+    }
+
     static func diagnostic(
         for failure: Failure, errorType: UInt32?, transport: VPNProtocol, endedBy: Failure? = nil
     ) -> String {

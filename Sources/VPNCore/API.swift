@@ -18,8 +18,19 @@ extension VPNError {
 extension Failure {
     /// The message of this failure and, when the gateway had ended the session before it, that message too.
     package func explanation(endedBy: Failure?) -> String {
-        guard let endedBy else { return message }
-        return message + "\n\n" + endedBy.message
+        guard let reason = endedBy?.endedBefore else { return message }
+        return message + "\n\n" + reason
+    }
+
+    /// For an ended-session code: one sentence saying the gateway had ended the session, and why. It gives
+    /// no instruction, because the failure it is shown under is what the person has to act on.
+    var endedBefore: String? {
+        switch self {
+        case .sessionTimedOut: "在這之前，閘道已經結束這次連線：工作階段已逾時。"
+        case .sessionReplaced: "在這之前，閘道已經結束這次連線：同一個帳號在別處建立了新的連線。"
+        case .sessionEnded: "在這之前，閘道已經結束這次連線。"
+        default: nil
+        }
     }
 
     package var message: String {
