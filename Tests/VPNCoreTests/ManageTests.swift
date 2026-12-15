@@ -342,6 +342,26 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
     }
 }
 
+// spec-example: mcp-tools / a management tool during a version check
+@Test func forgettingIsRefusedWhileAVersionCheckRuns() async throws {
+    for tool in ["vpn_forget", "vpn_remove"] {
+        let (store, dir) = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let item = try store.add("https://vpn.example.org/portal")
+        try store.remember(item.id, enabled: true)
+        let calls = Calls()
+        let api = API(store: store, launch: { _ in }, clear: { calls.note($0) })
+        let args: [String: Value] = ["profile_id": .string(item.id)]
+        let (_, check) = try store.reserveCheck(item.id)
+        #expect(code(await api.call(tool, args)) == "busy", "\(tool)")
+        #expect(calls.all.isEmpty, "\(tool)")
+        #expect(try store.read().endpoints.first?.rememberLogin == true, "\(tool)")
+        check.release()
+        #expect((await api.call(tool, args)).isError != true, "\(tool)")
+        #expect(calls.all == [item.id], "\(tool)")
+    }
+}
+
 // spec-example: mcp-tools / one add dialog at a time
 @Test func onlyOneProgramHoldsTheAddLock() throws {
     let (store, dir) = temporaryStore()
@@ -351,6 +371,7 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
     #expect(try AddEntry.lock(Store(directory: dir)) == nil)
     // An open dialog does not stop the other tools.
     _ = try store.add("https://vpn.example.org/portal")
+    #expect(try store.read().endpoints.count == 1)
     first.release()
     #expect(try AddEntry.lock(store) != nil)
 }

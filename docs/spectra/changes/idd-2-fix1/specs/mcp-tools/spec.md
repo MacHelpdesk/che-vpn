@@ -181,3 +181,14 @@ No executable check: that the open dialog closes when its time is over, the text
 | `vpn_forget` | `busy` | `forgotten` | preference `private`; a new request to connect starts |
 | `vpn_remove` | `busy` | `removed` | the connection is gone |
 
+#### Scenario: A version check is running
+
+- **WHEN** `vpn_forget` or `vpn_remove` is called on a connection that remembers its sign-in while a version check runs
+- **THEN** the call is refused, nothing is changed, and the same call works after the check
+
+##### Example: a management tool during a version check
+
+| Call | Reply code during the check | Afterwards |
+| ---- | --------------------------- | ---------- |
+| `vpn_forget` | `busy` | website data not cleared, preference `remember`; the same call after the check succeeds |
+| `vpn_remove` | `busy` | website data not cleared, preference `remember`; the same call after the check succeeds |
