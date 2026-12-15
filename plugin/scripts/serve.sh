@@ -1,0 +1,151 @@
+#!/bin/bash
+# Starts Che VPN as an MCP server for Claude Code. Installs the release that belongs to this plugin first when
+# the installed version is missing or older.
+#
+# Standard output belongs to the MCP protocol: every message goes to standard error.
+# What is installed here is later run with administrator rights, so nothing that fails a check is kept or
+# started, and an older installed version is never used instead.
+# There is no switch to skip a check. The tests load this file and replace single functions.
+set -uo pipefail
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+REPO="PsychQuant/che-vpn"
+TEAM="6W377FS7BS"
+PLUGIN="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BASE="${HOME:-}/.local/libexec"
+ACTIVE="$BASE/che-vpn"
+CLI="${HOME:-}/.local/bin/che-vpn"
+WORK=""
+
+say() { printf 'che-vpn: %s\n' "$1" >&2; }
+fail() {
+    say "$1"
+    say "沒有啟動任何版本。手動安裝的方式見 https://github.com/$REPO#安裝與第一次使用"
+    exit 1
+}
+cleanup() { [ -n "$WORK" ] && rm -rf "$WORK"; }
+
+system_version() { sw_vers -productVersion; }
+user_id() { id -u; }
+
+wanted_version() { plutil -extract version raw -o - "$PLUGIN/.claude-plugin/plugin.json" 2>/dev/null; }
+
+# The version of the program at the path, or nothing when it cannot be read.
+program_version() {
+    local out
+    [ -x "$1" ] && [ ! -d "$1" ] || return 0
+    out="$("$1" --version 2>/dev/null </dev/null)" || return 0
+    if [[ "$out" =~ ^che-vpn\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
+}
+
+# True when the first version is lower than the second.
+older() {
+    local a b i
+    IFS=. read -r -a a <<<"$1"
+    IFS=. read -r -a b <<<"$2"
+    for i in 0 1 2; do
+        if ((10#${a[i]} < 10#${b[i]})); then return 0; fi
+        if ((10#${a[i]} > 10#${b[i]})); then return 1; fi
+    done
+    return 1
+}
+
+download() { # version file
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 300 \
+        --output "$2" "https://github.com/$REPO/releases/download/v$1/che-vpn-$1-macos.zip" >&2
+}
+
+# Only the two expected items, and nothing that points elsewhere. unzip drops a set-user-id bit unless asked to keep it.
+unpack() { # file directory
+    local names
+    names="$(zipinfo -1 "$1" 2>/dev/null)" || return 1
+    if grep -qE '^/|(^|/)\.\.(/|$)' <<<"$names"; then return 1; fi
+    if grep -qvE '^(che-vpn|Che VPN\.app/.*)$' <<<"$names"; then return 1; fi
+    unzip -q "$1" -d "$2" >&2 || return 1
+    [ -z "$(find "$2" ! -type f ! -type d)" ] || return 1
+    [ -f "$2/che-vpn" ] && [ -f "$2/Che VPN.app/Contents/MacOS/che-vpn-login" ] &&
+        [ -f "$2/Che VPN.app/Contents/MacOS/che-vpn-tunnel" ]
+}
+
+requirement() { # identifier
+    printf '%s' "=anchor apple generic and identifier \"$1\"" \
+        " and certificate 1[field.1.2.840.113635.100.6.2.6] exists" \
+        " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" \
+        " and certificate leaf[subject.OU] = \"$TEAM\""
+}
+signed_as() { # path identifier
+    codesign --verify --strict --deep -R "$(requirement "$2")" "$1" >&2
+}
+notarized() { codesign --verify --strict --check-notarization -R '=notarized' "$1" >&2; }
+
+# The three programs carry the Developer ID signature of the publisher, each under its own name, and are notarized.
+verify() { # directory
+    local app="$1/Che VPN.app"
+    signed_as "$1/che-vpn" org.psychquant.che-vpn.cli && signed_as "$app" org.psychquant.che-vpn.login &&
+        signed_as "$app/Contents/MacOS/che-vpn-tunnel" org.psychquant.che-vpn.tunnel &&
+        notarized "$1/che-vpn" && notarized "$app"
+}
+
+# A link made by an installation of Che VPN, or nothing at all. Anything else belongs to someone else.
+replaceable() { # link pattern
+    if [ -L "$1" ]; then
+        # shellcheck disable=SC2053
+        [[ "$(readlink "$1")" == $2 ]]
+    else
+        [ ! -e "$1" ]
+    fi
+}
+link() { # target link
+    local pending
+    pending="$(dirname "$2")/.che-vpn-link-$$"
+    ln -s "$1" "$pending" && mv -fh "$pending" "$2" || {
+        rm -f "$pending"
+        return 1
+    }
+}
+
+install_release() { # version
+    local archive digest destination
+    replaceable "$ACTIVE" "$BASE/che-vpn-build-*" || fail "$ACTIVE 不是 Che VPN 建立的連結，沒有覆寫。"
+    replaceable "$CLI" "$ACTIVE/che-vpn" || fail "$CLI 不是 Che VPN 建立的連結，沒有覆寫。"
+    mkdir -p "$BASE" "$(dirname "$CLI")" || fail "無法建立安裝目錄。"
+    WORK="$(mktemp -d "$BASE/.che-vpn-download.XXXXXX")" || fail "無法建立暫存目錄。"
+    trap cleanup EXIT
+    trap 'exit 1' HUP INT TERM
+    archive="$WORK/release.zip"
+    say "正在下載 Che VPN $1…"
+    download "$1" "$archive" || fail "下載 Che VPN $1 失敗。請確認網路，以及這個版本已經發布。"
+    mkdir "$WORK/package" && unpack "$archive" "$WORK/package" || fail "下載的檔案內容不符，已刪除。"
+    verify "$WORK/package" || fail "下載的檔案沒有通過簽章或公證檢查，已刪除。"
+    [ "$(program_version "$WORK/package/che-vpn")" = "$1" ] || fail "下載的程式不是 $1 版，已刪除。"
+    digest="$(shasum -a 256 "$archive" | cut -c1-16)"
+    destination="$BASE/che-vpn-build-$digest"
+    if [ -e "$destination" ]; then
+        verify "$destination" || fail "$destination 已存在，而且沒有通過簽章檢查。請移除後再試。"
+    else
+        mv "$WORK/package" "$destination" || fail "無法放到安裝目錄。"
+    fi
+    link "$destination" "$ACTIVE" && link "$ACTIVE/che-vpn" "$CLI" || fail "無法更新連結。"
+    say "已安裝 Che VPN $1。使用中的連線不受影響，下次連線才使用新版。"
+}
+
+main() {
+    local wanted installed system
+    [ -n "${HOME:-}" ] || fail "沒有設定家目錄。"
+    [ "$(user_id)" != 0 ] || fail "請不要以系統管理員身分執行。"
+    system="$(system_version 2>/dev/null)"
+    [[ "$system" =~ ^([0-9]+)(\.|$) ]] && ((BASH_REMATCH[1] >= 14)) || fail "需要 macOS 14 以上。"
+    wanted="$(wanted_version)"
+    [[ "$wanted" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "讀不到 plugin 的版本。"
+    installed="$(program_version "$CLI")"
+    if [ -z "$installed" ] || older "$installed" "$wanted"; then
+        install_release "$wanted"
+        cleanup
+        trap - EXIT HUP INT TERM
+        [ "$(program_version "$CLI")" = "$wanted" ] || fail "安裝後的程式無法執行。"
+    fi
+    exec "$CLI" serve
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then main; fi

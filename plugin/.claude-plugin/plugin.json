@@ -1,0 +1,10 @@
+{
+  "name": "che-vpn",
+  "displayName": "Che VPN",
+  "version": "0.4.0",
+  "description": "在 macOS 用自然語言管理 Pulse VPN：列出、連線、中斷、新增與移除連線。網址、帳密與驗證碼都由本人在本機輸入，不經過 AI。",
+  "author": { "name": "Che Cheng" },
+  "homepage": "https://github.com/PsychQuant/che-vpn",
+  "repository": "https://github.com/PsychQuant/che-vpn",
+  "keywords": ["mcp", "vpn", "pulse", "macos"]
+}

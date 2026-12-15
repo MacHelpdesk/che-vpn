@@ -1,0 +1,287 @@
+import Foundation
+import Testing
+
+@testable import VPNCore
+
+private let repository = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+private let launcher = repository.appendingPathComponent("plugin/scripts/serve.sh")
+
+private struct Outcome {
+    let status: Int32
+    let output: String
+    let messages: String
+}
+
+/// A temporary home with the launcher of the plugin. Single functions of the launcher are replaced by `stubs`;
+/// everything else is the real script.
+private final class Home {
+    let url: URL
+    init() throws {
+        // Without a link in the path: the launcher compares the text of its links.
+        url = URL(fileURLWithPath: "/private/tmp/che-vpn-plugin-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    }
+    deinit { try? FileManager.default.removeItem(at: url) }
+
+    var command: URL { url.appendingPathComponent(".local/bin/che-vpn") }
+    var active: URL { url.appendingPathComponent(".local/libexec/che-vpn") }
+    var libexec: URL { url.appendingPathComponent(".local/libexec") }
+
+    static func program(_ version: String) -> String {
+        """
+        #!/bin/sh
+        case "$1" in --version) echo "che-vpn \(version)";; serve) echo "SERVING \(version)";; esac
+        """
+    }
+
+    func write(_ text: String, to file: URL) throws {
+        try FileManager.default.createDirectory(
+            at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+    }
+
+    /// The layout that `make install` and the launcher both create.
+    func install(_ version: String) throws {
+        let build = libexec.appendingPathComponent("che-vpn-build-0000000000000000")
+        try write(Self.program(version), to: build.appendingPathComponent("che-vpn"))
+        try FileManager.default.createDirectory(
+            at: command.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: active.path, withDestinationPath: build.path)
+        try FileManager.default.createSymbolicLink(
+            atPath: command.path, withDestinationPath: active.appendingPathComponent("che-vpn").path)
+    }
+
+    /// A release archive with stand-ins for the three programs. `change` edits the directory before it is packed.
+    func archive(_ version: String, change: (URL) throws -> Void = { _ in }) throws -> URL {
+        let package = url.appendingPathComponent("package")
+        try write(Self.program(version), to: package.appendingPathComponent("che-vpn"))
+        for name in ["che-vpn-login", "che-vpn-tunnel"] {
+            try write("#!/bin/sh\n", to: package.appendingPathComponent("Che VPN.app/Contents/MacOS/\(name)"))
+        }
+        try change(package)
+        let file = url.appendingPathComponent("release.zip")
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zip.arguments = ["-qry", file.path, "."]
+        zip.currentDirectoryURL = package
+        try zip.run()
+        zip.waitUntilExit()
+        #expect(zip.terminationStatus == 0)
+        return file
+    }
+
+    func run(_ stubs: String = "", wanted: String = "0.4.0") throws -> Outcome {
+        let process = Process()
+        let output = Pipe()
+        let messages = url.appendingPathComponent("messages")
+        FileManager.default.createFile(atPath: messages.path, contents: nil)
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [
+            // The path is not $0: the script would then run at once, before the stubs. Nothing here uses the network.
+            "-c",
+            ". \"$1\"; wanted_version() { echo \(wanted); }; system_version() { echo 15.1; }; "
+                + "download() { return 22; }; \(stubs)\nmain",
+            "test", launcher.path,
+        ]
+        process.environment = ["HOME": url.path, "TMPDIR": url.path]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = try FileHandle(forWritingTo: messages)
+        try process.run()
+        let data = try output.fileHandleForReading.readToEnd() ?? Data()
+        process.waitUntilExit()
+        return Outcome(
+            status: process.terminationStatus, output: String(decoding: data, as: UTF8.self),
+            messages: try String(contentsOf: messages, encoding: .utf8))
+    }
+
+    /// Names left in the installation directory, hidden ones included.
+    var installed: [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: libexec.path)) ?? []).sorted()
+    }
+}
+
+private func delivers(_ archive: URL) -> String { "download() { echo \"$1\" >>\"$HOME/asked\"; cp '\(archive.path)' \"$2\"; }; " }
+private let accepts = "verify() { :; }; "
+
+// spec-example: claude-code-plugin / which program is started
+@Test(arguments: [
+    (nil, true, "0.4.0"), ("0.3.2", true, "0.4.0"), ("0.3.10", true, "0.4.0"), ("0.4.0", false, "0.4.0"),
+    ("0.4.1", false, "0.4.1"), ("0.10.0", false, "0.10.0"), ("1.0.0", false, "1.0.0"),
+] as [(String?, Bool, String)])
+func theLauncherStartsAVersionThatIsNewEnough(installed: String?, downloads: Bool, started: String) throws {
+    let home = try Home()
+    if let installed { try home.install(installed) }
+    let archive = try home.archive("0.4.0")
+    let result = try home.run(delivers(archive) + accepts)
+    #expect(result.status == 0, "\(result.messages)")
+    // Standard output carries the protocol: nothing but what the server writes.
+    #expect(result.output == "SERVING \(started)\n")
+    let asked = try? String(contentsOf: home.url.appendingPathComponent("asked"), encoding: .utf8)
+    #expect(asked == (downloads ? "0.4.0\n" : nil))
+    if downloads {
+        let target = try FileManager.default.destinationOfSymbolicLink(atPath: home.active.path)
+        #expect(target.wholeMatch(of: /.*\/\.local\/libexec\/che-vpn-build-[0-9a-f]{16}/) != nil)
+        #expect(target.hasSuffix("0000000000000000") == false)
+        #expect(
+            try FileManager.default.destinationOfSymbolicLink(atPath: home.command.path)
+                == home.active.appendingPathComponent("che-vpn").path)
+        #expect(!home.installed.contains { $0.hasPrefix(".che-vpn") })
+    }
+}
+
+// spec-example: claude-code-plugin / refused releases
+@Test(arguments: [
+    "download fails", "not an archive", "extra file", "link inside", "path out of the directory", "program missing",
+    "another version inside", "not signed by the publisher", "not notarized",
+])
+func aReleaseThatFailsACheckIsNotInstalled(_ flaw: String) throws {
+    let home = try Home()
+    try home.install("0.3.2")
+    let before = home.installed
+    let login = "Che VPN.app/Contents/MacOS/che-vpn-login"
+    var stubs = accepts
+    let archive = try home.archive(flaw == "another version inside" ? "0.3.9" : "0.4.0") { package in
+        let files = FileManager.default
+        switch flaw {
+        case "extra file": try home.write("x", to: package.appendingPathComponent("install.sh"))
+        case "link inside":
+            try files.removeItem(at: package.appendingPathComponent(login))
+            try files.createSymbolicLink(
+                atPath: package.appendingPathComponent(login).path, withDestinationPath: "../../../che-vpn")
+        case "path out of the directory":
+            try home.write("x", to: package.appendingPathComponent("Che VPN.app/xx/xx/outside"))
+        case "program missing": try files.removeItem(at: package.appendingPathComponent(login))
+        default: break
+        }
+    }
+    if flaw == "path out of the directory" {
+        // No tool writes such a name, so it is put into the finished archive, with the same length.
+        var bytes = try Data(contentsOf: archive)
+        while let range = bytes.range(of: Data("/xx".utf8)) { bytes.replaceSubrange(range, with: Data("/..".utf8)) }
+        try bytes.write(to: archive)
+    }
+    switch flaw {
+    case "download fails": stubs += "download() { return 22; }; "
+    case "not an archive": stubs += "download() { echo '<html>' >\"$2\"; }; "
+    // The real check: the stand-ins carry no signature at all.
+    case "not signed by the publisher": stubs = delivers(archive)
+    case "not notarized": stubs = delivers(archive) + "signed_as() { :; }; "
+    default: stubs += delivers(archive)
+    }
+    let result = try home.run(stubs)
+    #expect(result.status == 1)
+    #expect(result.output.isEmpty)
+    #expect(result.messages.contains("沒有啟動任何版本") && result.messages.contains("手動安裝"))
+    #expect(home.installed == before)
+    #expect(try FileManager.default.destinationOfSymbolicLink(atPath: home.active.path).hasSuffix("0000000000000000"))
+}
+
+// spec-example: claude-code-plugin / the directory of the release exists already
+@Test(arguments: [true, false]) func anExistingDirectoryIsCheckedBeforeItIsUsed(sound: Bool) throws {
+    let home = try Home()
+    let archive = try home.archive("0.4.0")
+    #expect(try home.run(delivers(archive) + accepts).status == 0)
+    let build = URL(fileURLWithPath: try FileManager.default.destinationOfSymbolicLink(atPath: home.active.path))
+    try FileManager.default.removeItem(at: home.active)
+    try FileManager.default.removeItem(at: home.command)
+    let mark = build.appendingPathComponent("mark")
+    if !sound { try home.write("changed", to: mark) }
+    let result = try home.run(delivers(archive) + "verify() { [ ! -e \"$1/mark\" ]; }; ")
+    #expect(result.status == (sound ? 0 : 1))
+    #expect(result.output == (sound ? "SERVING 0.4.0\n" : ""))
+    #expect(FileManager.default.fileExists(atPath: home.active.path) == sound)
+    #expect(FileManager.default.fileExists(atPath: mark.path) == !sound)
+}
+
+// spec-example: claude-code-plugin / a set-user-id program in the release
+@Test func anInstalledProgramHasNoSpecialPermissions() throws {
+    let home = try Home()
+    let tunnel = "Che VPN.app/Contents/MacOS/che-vpn-tunnel"
+    let archive = try home.archive("0.4.0") {
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o4755], ofItemAtPath: $0.appendingPathComponent(tunnel).path)
+    }
+    #expect(try home.run(delivers(archive) + accepts).status == 0)
+    let path = home.active.resolvingSymlinksInPath().appendingPathComponent(tunnel).path
+    #expect(try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int == 0o755)
+}
+
+// spec-example: claude-code-plugin / identity of the programs
+@Test func eachProgramHasItsOwnIdentityAndIsNotarized() throws {
+    let home = try Home()
+    let archive = try home.archive("0.4.0")
+    let result = try home.run(
+        delivers(archive)
+            + "codesign() { for last; do :; done; echo \"${last##*/}|$*\" >>\"$HOME/checks\"; }; ")
+    #expect(result.status == 0, "\(result.messages)")
+    let checks = try String(contentsOf: home.url.appendingPathComponent("checks"), encoding: .utf8)
+        .split(separator: "\n").map(String.init)
+    for (name, identifier) in [
+        ("che-vpn", "org.psychquant.che-vpn.cli"), ("Che VPN.app", "org.psychquant.che-vpn.login"),
+        ("che-vpn-tunnel", "org.psychquant.che-vpn.tunnel"),
+    ] {
+        let check = checks.first { $0.hasPrefix(name + "|") && $0.contains("identifier \"\(identifier)\"") }
+        #expect(check?.contains("certificate leaf[subject.OU] = \"6W377FS7BS\"") == true, "\(name)")
+        #expect(check?.contains("anchor apple generic") == true, "\(name)")
+    }
+    for name in ["che-vpn", "Che VPN.app"] {
+        #expect(checks.contains { $0.hasPrefix(name + "|") && $0.contains("--check-notarization") }, "\(name)")
+    }
+}
+
+// spec-example: claude-code-plugin / files that belong to someone else
+@Test(arguments: ["command is a file", "command links elsewhere", "active is a directory", "active links elsewhere"])
+func theLauncherDoesNotReplaceWhatItDidNotCreate(_ obstacle: String) throws {
+    let home = try Home()
+    let files = FileManager.default
+    let mine = home.url.appendingPathComponent("mine")
+    try home.write("mine", to: mine.appendingPathComponent("che-vpn"))
+    try files.createDirectory(at: home.libexec, withIntermediateDirectories: true)
+    try files.createDirectory(at: home.command.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let place = obstacle.hasPrefix("command") ? home.command : home.active
+    switch obstacle {
+    case "command is a file": try home.write("mine", to: place)
+    case "active is a directory": try files.createDirectory(at: place, withIntermediateDirectories: true)
+    default: try files.createSymbolicLink(atPath: place.path, withDestinationPath: mine.path)
+    }
+    let before = try files.attributesOfItem(atPath: place.path)[.systemFileNumber] as? Int
+    let result = try home.run(delivers(try home.archive("0.4.0")) + accepts)
+    #expect(result.status == 1 && result.output.isEmpty)
+    #expect(result.messages.contains("沒有覆寫"))
+    #expect(!files.fileExists(atPath: home.url.appendingPathComponent("asked").path))
+    #expect(try files.attributesOfItem(atPath: place.path)[.systemFileNumber] as? Int == before)
+}
+
+// spec-example: claude-code-plugin / computers it does not run on
+@Test(arguments: [
+    ("system_version() { echo 13.7; }", "macOS 14"), ("user_id() { echo 0; }", "系統管理員"),
+    ("wanted_version() { echo '1; rm'; }", "讀不到 plugin 的版本"),
+])
+func theLauncherStopsBeforeDoingAnything(stub: String, message: String) throws {
+    let home = try Home()
+    try home.install("0.4.0")
+    let result = try home.run(stub)
+    #expect(result.status == 1 && result.output.isEmpty)
+    #expect(result.messages.contains(message))
+}
+
+// spec-example: claude-code-plugin / contents of the plugin
+@Test func thePluginNamesTheVersionOfThisProgram() throws {
+    let plugin = repository.appendingPathComponent("plugin")
+    func object(_ path: String) throws -> [String: Any] {
+        let data = try Data(contentsOf: plugin.appendingPathComponent(path))
+        return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+    let manifest = try object(".claude-plugin/plugin.json")
+    #expect(manifest["name"] as? String == "che-vpn")
+    #expect(manifest["version"] as? String == Command.version)
+    let server = try #require((try object(".mcp.json")["mcpServers"] as? [String: [String: Any]])?["vpn"])
+    #expect(server["command"] as? String == "/bin/bash")
+    #expect(server["args"] as? [String] == ["${CLAUDE_PLUGIN_ROOT}/scripts/serve.sh"])
+    #expect(server["env"] == nil)
+    #expect(FileManager.default.fileExists(atPath: launcher.path))
+    #expect(!FileManager.default.fileExists(atPath: plugin.appendingPathComponent("bin").path))
+}

@@ -2,7 +2,7 @@
 
 在 macOS 用自然語言管理 Pulse VPN。Che VPN 自行處理 TLS、IF-T 訊息、EAP 驗證和 IPv4 通道。執行時無須安裝 Ivanti、OpenConnect 或 Homebrew。網站登入與兩步驟驗證留在 Mac 上。
 
-**0.3.2 本機開發版**已在一組獲授權的入口完成原生交握、網站登入、EAP 和雙向傳輸。伺服器的驗證方式可能不同，請先看 [支援範圍與實測結果](docs/compatibility.md)。
+目前是 **0.4.0 本機開發版**。0.3 系列已在一組獲授權的入口完成原生交握、網站登入、EAP 和雙向傳輸。伺服器的驗證方式可能不同，請先看 [支援範圍與實測結果](docs/compatibility.md)。
 
 ## 安裝與第一次使用
 
@@ -14,6 +14,24 @@ make install
 codex mcp add che-vpn -- "$HOME/.local/bin/che-vpn" serve
 codex mcp get che-vpn
 ```
+
+### 在 Claude Code 使用
+
+plugin 放在這個 repo 的 `plugin/`。它還沒有上架，簽章公證的版本也還沒有發布，所以目前要先照上面的步驟用 `make install` 裝好，再從這個 repo 載入 plugin：
+
+```sh
+claude --plugin-dir ./plugin
+```
+
+plugin 啟動時會看 `~/.local/bin/che-vpn` 的版本：
+
+- 與 plugin 相同或更新：直接使用，不下載任何東西。
+- 沒有安裝，或比 plugin 舊：從 GitHub 下載同一版的發布檔，確認 Developer ID 簽章、三個程式的身分與 Apple 公證，通過才安裝到 `~/.local/libexec` 並啟動。
+- 任何一步失敗就停下並寫出原因，不會改用舊版，也不會覆寫不是 Che VPN 建立的檔案。原因可以在 Claude Code 的 `/mcp` 看到。
+
+第一次下載可能比 Claude Code 等待 MCP 伺服器啟動的時間久。遇到時重新連線一次，或用 `MCP_TIMEOUT` 放寬，例如 `MCP_TIMEOUT=120000 claude`。
+
+Codex 的註冊不受影響，兩邊可以同時使用同一份安裝。若只要停用 AI 操作，在 Claude Code 停用或移除 plugin 即可；程式與設定會留下，移除方式見[測試與移除](#測試與移除)。
 
 1. 在終端機貼上服務單位提供的 HTTPS 入口，保留指定的登入路徑，例如 `https://vpn.example.org/staff`。不要貼登入後附有驗證參數的轉址。程式會顯示這組設定的識別碼。
 2. 在重新載入 MCP 工具的 Codex 對話中說「列出 VPN，幫我連第一組」。如果有多組，先確認要用哪一組。
