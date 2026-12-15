@@ -316,13 +316,12 @@ private func relayOutcome(
 // spectra-scenario: session-termination / The reader raises the end of the session around the deadline
 // spectra-scenario: session-termination / The reader raises the end of the session around the deadline / decision after a send failure
 // spec-example: session-termination / decision after a send failure
-@Test func decisionAfterASendFailureComparesTheTwoRecordedMoments() {
+@Test func decisionAfterASendFailureComparesTheReaderMomentWithTheDeadline() {
     let failedAt = ContinuousClock.now
-    let grace = Duration.milliseconds(500)
+    let deadline = failedAt + .milliseconds(500)
     let ended = PulseError.sessionEnded(errorType: 8)
     func decide(_ send: PulseError, _ reader: PulseError?, after: Duration) -> PulseError {
-        PulseSession.afterSendFailure(
-            send, failedAt: failedAt, grace: grace, reader: reader.map { ($0, failedAt + after) })
+        PulseSession.afterSendFailure(send, deadline: deadline, reader: reader.map { ($0, failedAt + after) })
     }
     #expect(decide(.transport, ended, after: .milliseconds(100)) == ended)
     #expect(decide(.transport, ended, after: .milliseconds(500)) == ended)
@@ -331,11 +330,4 @@ private func relayOutcome(
     // The reader raised another error, or nothing: the error of the sender stays.
     #expect(decide(.transport, .malformedFrame, after: .milliseconds(100)) == .transport)
     #expect(decide(.disconnected, nil, after: .zero) == .disconnected)
-    // The deadline moves with the moment the send failed and with the waiting time, not with the present.
-    #expect(
-        PulseSession.afterSendFailure(
-            .transport, failedAt: failedAt - .seconds(10), grace: grace, reader: (ended, failedAt)) == .transport)
-    #expect(
-        PulseSession.afterSendFailure(
-            .transport, failedAt: failedAt, grace: .seconds(3), reader: (ended, failedAt + .seconds(2))) == ended)
 }

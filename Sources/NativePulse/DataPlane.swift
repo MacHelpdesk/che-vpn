@@ -102,14 +102,13 @@ extension PulseSession {
     package static let endNoticeGrace: Duration = .milliseconds(500)
 
     /// Which error the transfer reports once its sending side has failed with a transport error. The end
-    /// of the session wins when the reader raised it no later than `grace` after the moment the sending
-    /// side caught its error. Both moments are recorded where they happen, so the answer does not depend
-    /// on when the results are picked up.
+    /// of the session wins when the reader raised it no later than the deadline. The moment is recorded
+    /// where the reader raises it, so the answer does not depend on when the result is picked up.
     package static func afterSendFailure(
-        _ sendError: PulseError, failedAt: ContinuousClock.Instant, grace: Duration,
+        _ sendError: PulseError, deadline: ContinuousClock.Instant,
         reader: (error: PulseError, at: ContinuousClock.Instant)?
     ) -> PulseError {
-        guard let reader, case .sessionEnded = reader.error, reader.at <= failedAt + grace else { return sendError }
+        guard let reader, case .sessionEnded = reader.error, reader.at <= deadline else { return sendError }
         return reader.error
     }
 
@@ -146,7 +145,8 @@ extension PulseSession {
                 // The sender can then fail before the reader has read the frame that already arrived, and
                 // the end of the session would be taken for a network drop. Give the reader a moment:
                 // only an end of session it raises in time replaces the transport error of the sender.
-                // The timer sleeps until the deadline; a cancelled transfer does not wait for it.
+                // The deadline is counted once, from the moment the sending side caught its error, and is
+                // used for the timer and for the decision. A cancelled transfer does not wait for it.
                 let deadline = dropped.at + grace
                 group.addTask { try await Task.sleep(until: deadline, clock: .continuous) }
                 var reader: (error: PulseError, at: ContinuousClock.Instant)?
@@ -155,7 +155,7 @@ extension PulseSession {
                 } catch let failed as ReaderFailed {
                     reader = (failed.error, failed.at)
                 } catch {}
-                throw Self.afterSendFailure(dropped.error, failedAt: dropped.at, grace: grace, reader: reader)
+                throw Self.afterSendFailure(dropped.error, deadline: deadline, reader: reader)
             }
         }
     }
