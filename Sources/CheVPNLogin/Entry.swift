@@ -29,6 +29,7 @@ struct LoginApp {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 30))
             exit(1)
         }
+        if args == ["--add"] { AddDialog.run() }
         guard args.count == 2, args[0] == "--session",
             let run = UUID(uuidString: args[1]),
             let worker = try? Store.local.attach(run)
@@ -132,22 +133,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
 
     private func configureMenu() {
-        let main = NSMenu()
-        let app = main.addItem(withTitle: "Che VPN", action: nil, keyEquivalent: "")
-        let appMenu = NSMenu()
-        appMenu.addItem(
-            withTitle: "結束 Che VPN", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        app.submenu = appMenu
-        let edit = main.addItem(withTitle: "編輯", action: nil, keyEquivalent: "")
-        let commands = NSMenu(title: "編輯")
-        for (name, selector, key) in [
-            ("還原", "undo:", "z"), ("剪下", "cut:", "x"), ("拷貝", "copy:", "c"),
-            ("貼上", "paste:", "v"), ("全選", "selectAll:", "a"),
-        ] {
-            commands.addItem(withTitle: name, action: Selector(selector), keyEquivalent: key)
-        }
-        edit.submenu = commands
-        NSApp.mainMenu = main
+        NSApp.mainMenu = MainMenu.make()
 
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let menu = NSMenu()

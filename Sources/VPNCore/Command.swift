@@ -27,7 +27,12 @@ public enum Command {
 
     public static func run(_ args: [String]) async -> Int32 {
         let store = Store.local
-        let api = API(store: store, launch: launchLogin)
+        let api = API(
+            store: store, launch: launchLogin, clear: clearWebsiteData,
+            addEntry: {
+                guard let program = try? loginProgram() else { return .unavailable }
+                return await AddLauncher(executable: program).run()
+            })
         do {
             guard getuid() != 0, getuid() == geteuid() else { throw VPNError.unsafeStorage }
             switch args.first {
@@ -51,38 +56,25 @@ public enum Command {
                 guard case .text(let text, _, _)? = reply.content.first else { throw VPNError.unavailable }
                 print(text)
                 return reply.isError == true ? 1 : 0
-            case "protocol":
-                guard args.count == 2 || args.count == 3 else { throw VPNError.invalidArguments }
-                if args.count == 3 {
-                    guard let mode = VPNProtocol(rawValue: args[2]) else { throw VPNError.invalidArguments }
-                    try store.setProtocol(args[1], to: mode)
+            case "protocol", "preference", "remember", "forget", "remove":
+                // The same actions as the tools. Each prints what it has always printed.
+                guard args.count == 2 || (args[0] == "protocol" && args.count == 3) else {
+                    throw VPNError.invalidArguments
                 }
-                guard let entry = try store.read().endpoints.first(where: { $0.id == args[1] })
-                else { throw VPNError.notFound }
-                print(entry.transport.rawValue)
-            case "preference", "remember", "forget", "remove":
-                guard args.count == 2 else { throw VPNError.invalidArguments }
-                let id = args[1]
-                guard let entry = try store.read().endpoints.first(where: { $0.id == id })
-                else { throw VPNError.notFound }
-                if args[0] == "preference" {
-                    print(entry.askOnFirstLogin ? "ask" : (entry.rememberLogin ? "remember" : "private"))
-                } else if args[0] == "remember" {
-                    try store.remember(id, enabled: true)
-                    print("這組連線已啟用記住登入，實際期限依登入網站規定。")
-                } else {
-                    if entry.rememberLogin {
-                        _ = try store.forgetIdentifier(id)
-                        try clearWebsiteData(id)
+                if args.count == 3, VPNProtocol(rawValue: args[2]) == nil { throw VPNError.invalidArguments }
+                guard args[1].wholeMatch(of: /vpn_[a-f0-9]{16}/) != nil else { throw VPNError.notFound }
+                var fields: [String: Value] = ["profile_id": .string(args[1])]
+                if args.count == 3 { fields["mode"] = .string(args[2]) }
+                let reply = await api.call("vpn_" + args[0], fields)
+                let body = reply.structuredContent?.objectValue ?? [:]
+                let line = body[args[0] == "protocol" || args[0] == "preference" ? args[0] : "message"]
+                guard case .string(let text)? = line, reply.isError != true else {
+                    if case .string(let message)? = body["message"] {
+                        FileHandle.standardError.write(Data("\(message)\n".utf8))
                     }
-                    if args[0] == "forget" || entry.rememberLogin { try store.remember(id, enabled: false) }
-                    if args[0] == "remove" {
-                        try store.remove(id)
-                        print("已移除連線設定。")
-                    } else {
-                        print("這組連線已停用記住登入。")
-                    }
+                    return 1
                 }
+                print(text)
             case let name?:
                 guard let op = Operation(rawValue: "vpn_" + name),
                     op == .list
@@ -109,11 +101,14 @@ public enum Command {
         }
     }
 
+    /// Guidance for the AI client, sent when it connects.
+    static let instructions =
+        "僅依使用者要求操作指定的本機連線。先用 vpn_list 取得 id。本人要求新增連線時用 vpn_add，由本人在本機視窗貼上網址，請勿索取或代填網址。vpn_remove、vpn_forget、vpn_remember 與變更 vpn_protocol 都只在本人明確要求時呼叫。只想檢查交握時用 vpn_check，通過不代表已連線。請勿索取登入資料或驗證碼。只有使用者明確要求儲存時，才用 vpn_keychain_setup 開啟本機視窗。依 next_action 提醒使用者。checking_pulse 期間不用登入，check_compatibility 請停止重試並確認用戶端支援。只有 connected 表示通道已建立。"
+
     static func serve(_ api: API) async throws {
         let server = Server(
             name: "che-vpn", version: version,
-            instructions:
-                "僅依使用者要求操作指定的本機連線。先用 vpn_list 取得 id。只想檢查交握時用 vpn_check，通過不代表已連線。請勿索取登入資料或驗證碼。只有使用者明確要求儲存時，才用 vpn_keychain_setup 開啟本機視窗。依 next_action 提醒使用者。checking_pulse 期間不用登入，check_compatibility 請停止重試並確認用戶端支援。只有 connected 表示通道已建立。",
+            instructions: instructions,
             capabilities: .init(tools: .init()), configuration: .strict)
         await server.withMethodHandler(ListTools.self) { _ in
             ListTools.Result(tools: Operation.allCases.map(\.tool))
@@ -125,14 +120,17 @@ public enum Command {
         await server.waitUntilCompleted()
     }
 
-    private static func clearWebsiteData(_ id: String) throws {
+    /// The login program: inside the application bundle when installed, beside this executable in a build.
+    private static func loginProgram() throws -> URL {
         guard let url = Bundle.main.executableURL else { throw VPNError.unavailable }
         let base = url.resolvingSymlinksInPath().deletingLastPathComponent()
         let app = base.appendingPathComponent("Che VPN.app/Contents/MacOS/che-vpn-login")
+        return FileManager.default.fileExists(atPath: app.path) ? app : base.appendingPathComponent("che-vpn-login")
+    }
+
+    private static func clearWebsiteData(_ id: String) throws {
         let task = Process()
-        task.executableURL =
-            FileManager.default.fileExists(atPath: app.path)
-            ? app : base.appendingPathComponent("che-vpn-login")
+        task.executableURL = try loginProgram()
         task.arguments = ["--forget", id]
         task.standardInput = FileHandle.nullDevice
         task.standardOutput = FileHandle.nullDevice

@@ -55,7 +55,7 @@ codex mcp get che-vpn
 
 ## MCP 指令
 
-伺服器使用標準輸入輸出（stdio）。只有 `vpn_list` 不需引數，其餘工具都以 `profile_id` 選擇已設定的連線。工具不接收網址、帳密、驗證碼或自訂執行檔。
+伺服器使用標準輸入輸出（stdio）。`vpn_list` 與 `vpn_add` 不需引數，其餘工具都以 `profile_id` 選擇已設定的連線。AI 可以要求新增、移除連線，清除或記住網站登入，以及切換通道協定。工具不接收網址、帳密、驗證碼或自訂執行檔，回覆裡也沒有這些內容：新增連線時，網址由本人在這台 Mac 的視窗裡貼上。
 
 | 工具 | 終端機 | 行為 |
 | --- | --- | --- |
@@ -68,8 +68,16 @@ codex mcp get che-vpn
 | `vpn_wait` | `che-vpn wait ID 30 connected` | 等待狀態變化，不發起登入 |
 | `vpn_keychain_status` | `che-vpn keychain ID status` | 確認帳密的儲存狀態 |
 | `vpn_keychain_setup` | `che-vpn keychain ID save` | 應本人要求，開啟原生輸入視窗 |
+| `vpn_add` | `che-vpn add` | 應本人要求，開啟本機視窗，由本人貼上網址。終端機版從標準輸入讀取 |
+| `vpn_remove` | `che-vpn remove ID` | 移除連線設定，並清除它記住的網站登入 |
+| `vpn_forget` | `che-vpn forget ID` | 清除記住的網站登入，並停用記住登入 |
+| `vpn_remember` | `che-vpn remember ID` | 應本人明確要求，允許網站保留登入狀態 |
+| `vpn_preference` | `che-vpn preference ID` | 查詢登入偏好：`ask`、`remember` 或 `private` |
+| `vpn_protocol` | `che-vpn protocol ID [auto\|pulse]` | 查詢通道協定，帶 `mode` 時改用該協定 |
 
 - `vpn_wait` 可另指定 `target`（`connected` 或 `disconnected`）和 `timeout_seconds`（1 至 45 秒，預設 15）。逾時只停止等待，終端機回傳狀態碼 2。
+- `vpn_add` 最多等待 45 秒。視窗還開著時回覆 `add_pending`，完成後用 `vpn_list` 查看結果。視窗開啟 120 秒後自動關閉，同時只能開一個，第二次呼叫會回覆 `busy`。
+- 移除、清除或記住登入、變更協定都要在連線中斷或失敗時才能執行，使用中會回覆 `busy`。版本檢查進行中也不能移除或清除登入。反過來，移除或清除登入的途中（最長約 30 秒），任何一組連線都不能開始連線或做版本檢查，會回覆 `busy`，稍後再試即可。終端機指令相同。
 - `pulse_check_passed` 只表示版本交握通過，`requested` 表示已送出要求。只有 `connected` 代表已建立通道。特定內網服務是否可用仍取決於權限、路由及 DNS。
 - `eap_start` 表示準備登入，`web_login` 等待本人完成網站驗證，`eap_confirm` 等待閘道核准，`tunnel_setup` 取得網路設定，`system_approval` 等待系統授權。請依 `next_action` 判斷下一步，不要循環呼叫重連。
 - 登入視窗在背景等待達 90 秒會提醒一次。短暫斷網時，在工作階段仍有效的前提下最多嘗試恢復三次，不重新開登入視窗。若要重新驗證、伺服器拒絕，或網路設定改變，就會停止。
