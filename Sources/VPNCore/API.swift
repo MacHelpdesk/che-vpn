@@ -16,7 +16,8 @@ extension VPNError {
 }
 
 extension Failure {
-    /// The message of this failure and, when the gateway had ended the session before it, that message too.
+    /// The message of this failure and, when the gateway had ended the session before it, one sentence
+    /// saying so and why.
     package func explanation(endedBy: Failure?) -> String {
         guard let reason = endedBy?.endedBefore else { return message }
         return message + "\n\n" + reason

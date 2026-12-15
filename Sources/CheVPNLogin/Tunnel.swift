@@ -47,7 +47,7 @@ enum FailureAlert {
         failure.explanation(endedBy: endedBy)
     }
 
-    /// A session the gateway ended had been connected: saying it "could not be completed" would be wrong.
+    /// An established session the gateway ended had been connected: "could not be completed" would be wrong.
     /// The same codes before the session was established (the first tunnel setup) had nothing to end.
     static func title(for failure: Failure, established: Bool) -> String {
         // Not `case a, b, c where established`: in Swift the `where` clause binds to the last pattern only.

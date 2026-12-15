@@ -109,6 +109,7 @@ import Testing
 }
 
 // spectra-scenario: session-termination / The status of a failed clean-up is produced
+// spectra-scenario: session-termination / The failure dialog of a failed clean-up is shown / replies that explain a failed clean-up
 @Test func statusOfAFailedCleanUpNamesTheEndedSession() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
