@@ -16,7 +16,7 @@ After an upgrade, a Che VPN process that was already running keeps the version i
 
 - Keeping the original code when an older process writes the record back: that needs a type that can carry any string. The spec states this as a known limitation.
 - The other string-backed values of the state file (`state`, `phase`, `transport`): issue #14.
-- Processes of version 0.3.2 and earlier: they do not have this change and still need a restart.
+- Processes built before this change (they also report version 0.3.2): they do not have it and still need a restart.
 
 ## Success Criteria
 
