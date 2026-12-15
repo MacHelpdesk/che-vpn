@@ -195,7 +195,8 @@ private let testGrace: Duration = .milliseconds(1000)
 /// after the test has seen the failure, nothing when nil.
 /// Without `failure`, the reader meets a closed connection `delay` into the run, and the clock starts there.
 private func relayOutcome(
-    sendFailsWith failure: PulseError?, then late: Data?, type: UInt32 = 0x93, after delay: Duration = .milliseconds(100)
+    sendFailsWith failure: PulseError?, then late: Data?, type: UInt32 = 0x93, after delay: Duration = .milliseconds(100),
+    cancelAfter: Duration? = nil
 ) async throws -> RelayOutcome {
     let cfg = Frame(vendor: 0xa4c, type: 1, sequence: 5, payload: configuration()).encoded
     let done = Frame(vendor: 0xa4c, type: 0x8f, sequence: 6, payload: Data([0, 0, 0, 0])).encoded
@@ -257,6 +258,10 @@ private func relayOutcome(
             if failure == nil { start = clock.now }
             await stream.arrive(chunk)
         }
+        if let cancelAfter {
+            try await Task.sleep(for: cancelAfter)
+            task.cancel()
+        }
         let (error, finished) = await finish()
         return RelayOutcome(error: error, elapsed: finished - start)
     } catch {
@@ -297,6 +302,11 @@ private func relayOutcome(
             #expect(outcome.elapsed < .milliseconds(700))
         }
     }
+    // The transfer is cancelled while it waits: it does not wait out the rest, and the error is the sender's.
+    let cancelled = try await relayOutcome(
+        sendFailsWith: .disconnected, then: nil, cancelAfter: .milliseconds(100))
+    #expect(cancelled.error == .disconnected)
+    #expect(cancelled.elapsed < .milliseconds(700))
 }
 
 // spectra-scenario: session-termination / An error that is not a transport error of the sender
