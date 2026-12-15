@@ -149,10 +149,10 @@ private final class Home: Sendable {
 
 private func allowEveryone(_ rights: String, on item: URL) throws { try rule("everyone allow \(rights)", on: item) }
 
-private func rule(_ text: String, on item: URL) throws {
+private func rule(_ text: String, on item: URL, inherited: Bool = false) throws {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/bin/chmod")
-    process.arguments = ["+a", text, item.path]
+    process.arguments = [inherited ? "+ai" : "+a", text, item.path]
     try process.run()
     process.waitUntilExit()
     #expect(process.terminationStatus == 0)
@@ -615,6 +615,11 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         try home.install("0.3.2")
         // A rule that denies is harmless; every home directory of macOS has one.
         try rule("everyone deny writeextattr", on: home.url.appendingPathComponent(".local"))
+        // So is one that lets the person do something, and one that lets others only read.
+        let person = NSUserName()
+        try rule("user:\(person) allow add_file", on: home.url.appendingPathComponent(".local"))
+        try rule("user:\(person) allow delete_child", on: home.url.appendingPathComponent(".local"), inherited: true)
+        try rule("everyone allow list,search", on: home.url.appendingPathComponent(".local"))
         if name == "linked" {
             let local = home.url.appendingPathComponent(".local")
             let elsewhere = outer.url.appendingPathComponent("elsewhere")
@@ -633,6 +638,9 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         "an access rule on the installed program", "an access rule on .local/libexec",
         ".local is a link to an open directory", ".local is a link into an open directory",
         ".local/libexec is a link to an open directory",
+        ".local/libexec is a link to a directory with an access rule",
+        "the home directory, .local is a link to a private one", "a link on the way lies in an open directory",
+        "one access rule among many", "access rule on the home directory",
     ])
     func nothingThatOthersCanWriteIsRun(_ installed: String, _ place: String) throws {
         let home = try Home()
@@ -656,7 +664,45 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             default: home.url.appendingPathComponent(place)
             }
         let local = home.url.appendingPathComponent(".local")
+        // Somewhere outside the home directory that only the person can change.
+        let outside = try Home()
+        func link(_ item: URL, to target: URL) throws {
+            try FileManager.default.createSymbolicLink(atPath: item.path, withDestinationPath: target.path)
+        }
+        func open(_ item: URL) throws {
+            try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: item.path)
+        }
         switch place {
+        case "access rule on the home directory": try allowEveryone("add_file,delete_child", on: home.url)
+        case ".local/libexec is a link to a directory with an access rule":
+            let target = outside.url.appendingPathComponent("libexec")
+            try FileManager.default.moveItem(at: home.libexec, to: target)
+            try link(home.libexec, to: target)
+            try allowEveryone("add_file,delete_child", on: target)
+        case "the home directory, .local is a link to a private one":
+            let target = outside.url.appendingPathComponent("local")
+            try FileManager.default.moveItem(at: local, to: target)
+            try link(local, to: target)
+            try open(home.url)
+        case "a link on the way lies in an open directory":
+            let target = outside.url.appendingPathComponent("local")
+            let shared = outside.url.appendingPathComponent("shared")
+            try FileManager.default.moveItem(at: local, to: target)
+            try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+            try link(shared.appendingPathComponent("hop"), to: target)
+            try link(local, to: shared.appendingPathComponent("hop"))
+            try open(shared)
+        case "one access rule among many":
+            // Enough output for a reader that stops at the first match to break the pipe behind it.
+            if installed == "none" { return }
+            let all = Process()
+            all.executableURL = URL(fileURLWithPath: "/bin/bash")
+            all.arguments = [
+                "-c", "cd \"$1/Che VPN.app\" && touch {1..2500} && chmod -R +a 'everyone allow write,append' \"$1\"",
+                "test", build.path,
+            ]
+            try all.run()
+            all.waitUntilExit()
         case "an access rule on the installed program":
             try allowEveryone("write,append", on: build.appendingPathComponent("che-vpn"))
         case "an access rule on .local/libexec": try allowEveryone("add_file,delete_child", on: home.libexec)

@@ -28,6 +28,8 @@ DIGITS='[0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
 WORK=""
 DOWNLOAD=""
 HOLDER=""
+SEEN=""
+REAL=""
 
 say() { printf 'che-vpn: %s\n' "$1" >&2; }
 fail() {
@@ -126,39 +128,71 @@ application_version() { # directory
 }
 
 # True when no access rule (ACL) of the item, or of anything in it, lets someone else change it. Rules that deny are
-# fine: every home directory has one.
+# fine: every home directory has one. The path must not be a link: ls does not show the rules of what it leads to.
 no_rule_lets_others_write() { # path [find option...]
-    local path="$1" rules
+    local path="$1" rules found person
     shift
-    rules="$(find -H "$path" "$@" -acl -exec ls -lde {} +)" || return 1
-    ! grep -E '^ +[0-9]+: .* allow .*(write|append|add_|delete|chown)' <<<"$rules" |
-        grep -qv "^ *[0-9]*: user:$(id -un) "
+    person="$(id -un)" || return 1
+    rules="$(find "$path" "$@" -acl -exec ls -lde {} +)" || return 1
+    # All of it is read before anything is decided. Lines are like " 0: group:staff inherited allow write,append".
+    found="$(awk -v person="user:$person" '
+        /^ +[0-9]+: / && / allow / {
+            who = $0; sub(/^ +[0-9]+: /, "", who)
+            rights = who; sub(/ allow .*/, "", who); sub(/ inherited$/, "", who)
+            sub(/.* allow /, "", rights)
+            if (who != person && rights ~ /write|append|add_|delete|chown/) print
+        }' <<<"$rules")" && [ -z "$found" ]
 }
-# True when nobody else owns or can write the item, or anything in it. A link is followed for the item itself.
+# True when nobody else owns or can write the item, or anything in it.
 private_to_person() { # path [find option...]
     local path="$1" others
     shift
-    others="$(find -H "$path" "$@" \( ! -user "$(id -u)" -o -perm +022 \))" && [ -z "$others" ] &&
+    [ ! -L "$path" ] || return 1
+    others="$(find "$path" "$@" \( ! -user "$(id -u)" -o -perm +022 \))" && [ -z "$others" ] &&
         no_rule_lets_others_write "$path" "$@"
 }
-# True when nobody else can exchange the directory for another one: each directory above it, as it really lies on
-# the disk, belongs to the person or the system, and others cannot write it or, as in /tmp, only their own items.
-way_is_safe() { # directory
-    local place found
-    place="$(cd "$1" 2>/dev/null && pwd -P)" || return 1
-    while [ "$place" != / ]; do
-        place="$(dirname "$place")"
-        found="$(find "$place" -maxdepth 0 \( \( ! -user "$(id -u)" ! -user 0 \) -o \( -perm +022 ! -perm -1000 \) \))" &&
-            [ -z "$found" ] && no_rule_lets_others_write "$place" -maxdepth 0 || return 1
+# True when nobody else can exchange what is in the directory: it belongs to the person or the system, and others
+# cannot write it or, as in /tmp, only their own items.
+holds_its_items() { # directory
+    local found
+    case "$SEEN" in *"|$1|"*) return 0 ;; esac
+    found="$(find "$1" -maxdepth 0 \( \( ! -user "$(id -u)" ! -user 0 \) -o \( -perm +022 ! -perm -1000 \) \))" &&
+        [ -z "$found" ] && no_rule_lets_others_write "$1" -maxdepth 0 && SEEN="$SEEN|$1|"
+}
+# Walks the path from the root as the system does, through every link on it, and checks each directory that is passed:
+# whoever can exchange one item on the way decides what is found at its end. Leaves the real path in REAL.
+walk() { # absolute path
+    local rest="$1" here="" name target links=0 owner
+    REAL=""
+    while [ -n "$rest" ]; do
+        rest="${rest#/}"
+        name="${rest%%/*}"
+        if [ "$name" = "$rest" ]; then rest=""; else rest="/${rest#*/}"; fi
+        case "$name" in
+            '' | .) continue ;;
+            ..) here="${here%/*}"; continue ;;
+        esac
+        holds_its_items "${here:-/}" || return 1
+        if [ -L "$here/$name" ]; then
+            owner="$(stat -f %u "$here/$name")" && { [ "$owner" = "$(id -u)" ] || [ "$owner" = 0 ]; } || return 1
+            target="$(readlink "$here/$name")" && [ -n "$target" ] && ((++links <= 20)) || return 1
+            rest="/$target$rest"
+            [ "${target#/}" = "$target" ] || here=""
+        else
+            [ -e "$here/$name" ] || return 1
+            here="$here/$name"
+        fi
     done
+    REAL="${here:-/}"
 }
 
 # Everything a directory has to pass before it is used. Nothing in it is run before it is known that nobody else can
 # change it and that the publisher signed it. Both parts have to be the version asked for: an older part can carry a
 # good signature too.
 accept() { # directory version
+    SEEN=""
     [ -d "$1" ] && [ ! -L "$1" ] || { say "安裝目錄是連結。"; return 1; }
-    private_to_person "$1" || { say "其他帳號可以改寫裡面的檔案。"; return 1; }
+    walk "$1" && private_to_person "$REAL" || { say "其他帳號可以改寫裡面的檔案。"; return 1; }
     verify "$1" || { say "沒有通過簽章或公證檢查。"; return 1; }
     [ "$(program_version "$1/che-vpn")" = "$2" ] && [ "$(application_version "$1")" = "$2" ] || {
         say "內容不是 $2 版。"
@@ -182,13 +216,14 @@ links_are_ours() {
 # its user built with make install has none of the publisher.
 installation_is_private() {
     local item
+    SEEN=""
     for item in "$PERSON/.local" "$BASE" "$(dirname "$CLI")"; do
-        [ ! -e "$item" ] || { private_to_person "$item" -maxdepth 0 && way_is_safe "$item"; } ||
+        { [ ! -e "$item" ] && [ ! -L "$item" ]; } || { walk "$item" && private_to_person "$REAL" -maxdepth 0; } ||
             fail "其他帳號可以改寫 $item，沒有使用裡面的程式。"
     done
     [ -L "$ACTIVE" ] && [ -e "$ACTIVE" ] || return 0
     item="$(readlink "$ACTIVE")"
-    [ ! -L "$item" ] && private_to_person "$item" || fail "其他帳號可以改寫 $item，沒有使用裡面的程式。"
+    [ ! -L "$item" ] && walk "$item" && private_to_person "$REAL" || fail "其他帳號可以改寫 $item，沒有使用裡面的程式。"
 }
 link() { # target link
     rm -f "$WORK/link"
