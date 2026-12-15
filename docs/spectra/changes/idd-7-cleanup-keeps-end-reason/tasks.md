@@ -4,9 +4,9 @@
 
 ## 2. Stored state and status
 
-- [ ] 2.1 [after: 1.1] A failed network clean-up keeps the reason the gateway ended the session, and The gateway error type is kept with the failure: write the test in Tests/VPNCoreTests/SessionTests.swift marked `spec-example: session-termination / status fields for a failed clean-up` first and see it fail; then store the ended-by code, accept it in `Worker.change`, report `ended_by` and `gateway_error_type` in `Store.snapshot`, and add the second message to the reply text (Sources/VPNCore/Session.swift, Sources/VPNCore/API.swift); extend Tests/VPNCoreTests/APITests.swift and scripts/test_mcp.py for the new field. Verification: `swift test --filter VPNCoreTests` passes.
+- [x] 2.1 [after: 1.1] A failed network clean-up keeps the reason the gateway ended the session, and The gateway error type is kept with the failure: write the test in Tests/VPNCoreTests/SessionTests.swift marked `spec-example: session-termination / status fields for a failed clean-up` first and see it fail; then store the ended-by code, accept it in `Worker.change`, report `ended_by` and `gateway_error_type` in `Store.snapshot`, and add the second message to the reply text (Sources/VPNCore/Session.swift, Sources/VPNCore/API.swift); extend Tests/VPNCoreTests/APITests.swift and scripts/test_mcp.py for the new field. Verification: `swift test --filter VPNCoreTests` passes.
 
 ## 3. Documentation and full run
 
-- [ ] 3.1 [after: 2.1] README.md and CHANGELOG.md describe the new field and the dialog. Verification: agent content review against the spec.
-- [ ] 3.2 [after: 2.1] The whole suite passes. Verification: `make test` exits 0.
+- [x] 3.1 [after: 2.1] README.md and CHANGELOG.md describe the new field and the dialog. Verification: agent content review against the spec.
+- [x] 3.2 [after: 2.1] The whole suite passes. Verification: `make test` exits 0.
