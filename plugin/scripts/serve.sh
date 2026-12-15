@@ -37,7 +37,10 @@ fail() {
 }
 cleanup() {
     [ -z "$DOWNLOAD" ] || kill "$DOWNLOAD" 2>/dev/null
-    [ -z "$HOLDER" ] || kill "$HOLDER" 2>/dev/null
+    if [ -n "$HOLDER" ]; then
+        kill "$HOLDER" 2>/dev/null
+        wait "$HOLDER" 2>/dev/null
+    fi
     [ -z "$WORK" ] || rm -rf "$WORK"
 }
 # Left by a launcher that was killed and could not clean up. Its process number is in the name.
@@ -60,7 +63,7 @@ wanted_version() { plutil -extract version raw -o - "$PLUGIN/.claude-plugin/plug
 program_version() {
     local out
     [ -x "$1" ] && [ ! -d "$1" ] || return 0
-    out="$("$1" --version 2>/dev/null </dev/null)" || return 0
+    out="$("$1" --version 2>/dev/null </dev/null 4>&-)" || return 0
     if [[ "$out" =~ ^che-vpn\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
 }
 
@@ -91,7 +94,8 @@ unpack() { # file directory
     names="$(zipinfo -1 "$1" 2>/dev/null)" || return 1
     if grep -qE '^/|(^|/)\.\.(/|$)' <<<"$names"; then return 1; fi
     if grep -qvE '^(che-vpn|Che VPN\.app/.*)$' <<<"$names"; then return 1; fi
-    unzip -q "$1" -d "$2" >&2 && chmod -R u+rwX "$2" || return 1
+    # -N: no access rules either, which a new file can take over from the directory above it.
+    unzip -q "$1" -d "$2" >&2 && chmod -R u+rwX "$2" && chmod -R -N "$2" || return 1
     others="$(find "$2" ! -type f ! -type d)" && [ -z "$others" ] || return 1
     [ -f "$2/che-vpn" ] && [ -f "$programs/che-vpn-login" ] && [ -f "$programs/che-vpn-tunnel" ] || return 1
     find "$2" -type d -exec chmod 755 {} + && find "$2" -type f -exec chmod 644 {} + &&
@@ -121,11 +125,32 @@ application_version() { # directory
     plutil -extract CFBundleShortVersionString raw -o - "$1/Che VPN.app/Contents/Info.plist" 2>/dev/null
 }
 
-# True when nobody else owns or can write the item, or anything in it.
+# True when no access rule (ACL) of the item, or of anything in it, lets someone else change it. Rules that deny are
+# fine: every home directory has one.
+no_rule_lets_others_write() { # path [find option...]
+    local path="$1" rules
+    shift
+    rules="$(find -H "$path" "$@" -acl -exec ls -lde {} +)" || return 1
+    ! grep -E '^ +[0-9]+: .* allow .*(write|append|add_|delete|chown)' <<<"$rules" |
+        grep -qv "^ *[0-9]*: user:$(id -un) "
+}
+# True when nobody else owns or can write the item, or anything in it. A link is followed for the item itself.
 private_to_person() { # path [find option...]
     local path="$1" others
     shift
-    others="$(find "$path" "$@" \( ! -user "$(id -u)" -o -perm +022 \))" && [ -z "$others" ]
+    others="$(find -H "$path" "$@" \( ! -user "$(id -u)" -o -perm +022 \))" && [ -z "$others" ] &&
+        no_rule_lets_others_write "$path" "$@"
+}
+# True when nobody else can exchange the directory for another one: each directory above it, as it really lies on
+# the disk, belongs to the person or the system, and others cannot write it or, as in /tmp, only their own items.
+way_is_safe() { # directory
+    local place found
+    place="$(cd "$1" 2>/dev/null && pwd -P)" || return 1
+    while [ "$place" != / ]; do
+        place="$(dirname "$place")"
+        found="$(find "$place" -maxdepth 0 \( \( ! -user "$(id -u)" ! -user 0 \) -o \( -perm +022 ! -perm -1000 \) \))" &&
+            [ -z "$found" ] && no_rule_lets_others_write "$place" -maxdepth 0 || return 1
+    done
 }
 
 # Everything a directory has to pass before it is used. Nothing in it is run before it is known that nobody else can
@@ -148,9 +173,9 @@ links_are_ours() {
         [[ "$(readlink "$ACTIVE")" == "$BASE"/che-vpn-build-$DIGITS$DIGITS$DIGITS$DIGITS ]]
     else
         [ ! -e "$ACTIVE" ]
-    fi || fail "$ACTIVE 不是 Che VPN 建立的連結，沒有覆寫。"
+    fi || fail "$ACTIVE 不是 Che VPN 建立的連結，沒有執行，也沒有覆寫。"
     if [ -L "$CLI" ]; then [ "$(readlink "$CLI")" = "$ACTIVE/che-vpn" ]; else [ ! -e "$CLI" ]; fi ||
-        fail "$CLI 不是 Che VPN 建立的連結，沒有覆寫。"
+        fail "$CLI 不是 Che VPN 建立的連結，沒有執行，也沒有覆寫。"
 }
 # Nothing on the way to the installed program, and nothing beside it, can be changed by another account. Asked before
 # the program is run for the first time, be it only for its version. A signature is not asked for here: a program that
@@ -158,7 +183,7 @@ links_are_ours() {
 installation_is_private() {
     local item
     for item in "$PERSON/.local" "$BASE" "$(dirname "$CLI")"; do
-        [ ! -e "$item" ] || private_to_person "$item" -maxdepth 0 ||
+        [ ! -e "$item" ] || { private_to_person "$item" -maxdepth 0 && way_is_safe "$item"; } ||
             fail "其他帳號可以改寫 $item，沒有使用裡面的程式。"
     done
     [ -L "$ACTIVE" ] && [ -e "$ACTIVE" ] || return 0
@@ -171,12 +196,13 @@ link() { # target link
 }
 
 # One launcher at a time changes the installation. The lock belongs to a process that ends when this launcher does,
-# however it ends, because it reads from a pipe that only this launcher keeps open.
+# however it ends, because it reads from a pipe that only this launcher keeps open. The pipe is opened here and not by
+# that process: should this launcher be gone by the time it gets the lock, it finds the end of the pipe at once.
 lock() {
     local tries
     mkfifo "$WORK/hold" && exec 4<>"$WORK/hold" || return 1
-    lockf -s -k -t 60 "$BASE/.che-vpn-install.lock" /bin/sh -c ': >"$0/held"; exec cat "$0/hold" >/dev/null' "$WORK" \
-        3>&- 4>&- &
+    lockf -s -k -t 60 "$BASE/.che-vpn-install.lock" /bin/sh -c ': >"$0/held"; exec cat >/dev/null' "$WORK" \
+        <"$WORK/hold" 3>&- 4>&- &
     HOLDER=$!
     for ((tries = 0; tries < 700; tries++)); do
         [ ! -e "$WORK/held" ] || return 0
@@ -201,7 +227,7 @@ publish() { # directory
 }
 
 install_release() { # version
-    local archive digest destination present
+    local archive digest destination="" present
     umask 022
     mkdir -p "$BASE" "$(dirname "$CLI")" || fail "無法建立安裝目錄。"
     trap cleanup EXIT
@@ -234,10 +260,11 @@ install_release() { # version
         publish "" || fail "無法更新連結。"
         return
     fi
+    [ -n "$destination" ] || fail "安裝的版本在這段時間改變了。請再試一次。"
     if [ ! -e "$destination" ] && [ ! -L "$destination" ]; then
         mv "$WORK/package" "$destination" || fail "無法放到安裝目錄。"
     fi
-    accept "$destination" "$1" || fail "$destination 已存在，而且不能使用。請移除後再試。"
+    accept "$destination" "$1" 4>&- || fail "$destination 已存在，而且不能使用。請移除後再試。"
     publish "$destination" || fail "無法更新連結，沒有改變使用中的版本。"
     say "已安裝 Che VPN $1。使用中的連線不受影響，下次連線才使用新版。"
 }

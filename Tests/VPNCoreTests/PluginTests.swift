@@ -147,6 +147,17 @@ private final class Home: Sendable {
     }
 }
 
+private func allowEveryone(_ rights: String, on item: URL) throws { try rule("everyone allow \(rights)", on: item) }
+
+private func rule(_ text: String, on item: URL) throws {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/chmod")
+    process.arguments = ["+a", text, item.path]
+    try process.run()
+    process.waitUntilExit()
+    #expect(process.terminationStatus == 0)
+}
+
 @discardableResult
 private func sign(_ file: URL, as identifier: String) throws -> Int32 {
     let process = Process()
@@ -162,282 +173,6 @@ private func delivers(_ archive: URL) -> String { "download() { echo \"$1\" >>\"
 // It also prints something: a tool that does so must not reach the output for the server.
 private let accepts = "verify() { echo noise; }; "
 
-// spec-example: claude-code-plugin / which program is started
-@Test(arguments: [
-    (nil, true, "0.4.0"), ("0.3.2", true, "0.4.0"), ("0.3.10", true, "0.4.0"), ("0.4.0", false, "0.4.0"),
-    ("0.4.1", false, "0.4.1"), ("0.10.0", false, "0.10.0"), ("1.0.0", false, "1.0.0"),
-] as [(String?, Bool, String)])
-func theLauncherStartsAVersionThatIsNewEnough(installed: String?, downloads: Bool, started: String) throws {
-    let home = try Home()
-    if let installed { try home.install(installed) }
-    let archive = try home.archive("0.4.0")
-    let result = try home.run(delivers(archive) + accepts)
-    #expect(result.status == 0, "\(result.messages)")
-    // Standard output carries the protocol: nothing but what the server writes.
-    #expect(result.output == "SERVING \(started)\n")
-    let asked = try? String(contentsOf: home.url.appendingPathComponent("asked"), encoding: .utf8)
-    #expect(asked == (downloads ? "0.4.0\n" : nil))
-    if downloads {
-        let target = try FileManager.default.destinationOfSymbolicLink(atPath: home.active.path)
-        #expect(target.wholeMatch(of: /.*\/\.local\/libexec\/che-vpn-build-[0-9a-f]{16}/) != nil)
-        #expect(target.hasSuffix("0000000000000000") == false)
-        #expect(
-            try FileManager.default.destinationOfSymbolicLink(atPath: home.command.path)
-                == home.active.appendingPathComponent("che-vpn").path)
-        #expect(!home.installed.contains { $0.hasPrefix(".che-vpn") })
-    }
-}
-
-// spec-example: claude-code-plugin / refused releases
-@Test(arguments: [
-    "download fails", "not an archive", "extra file", "link inside", "path out of the directory", "program missing",
-    "another version inside", "application of another version", "not signed", "signed by someone else", "signed, not notarized",
-])
-func aReleaseThatFailsACheckIsNotInstalled(_ flaw: String) throws {
-    let home = try Home()
-    try home.install("0.3.2")
-    let before = home.installed
-    let login = "Che VPN.app/Contents/MacOS/che-vpn-login"
-    var stubs = accepts
-    let archive = try home.archive(
-        flaw == "another version inside" ? "0.3.9" : "0.4.0",
-        app: flaw == "application of another version" ? "0.3.9" : nil
-    ) { package in
-        let files = FileManager.default
-        switch flaw {
-        case "extra file": try home.write("x", to: package.appendingPathComponent("install.sh"))
-        case "link inside":
-            try files.removeItem(at: package.appendingPathComponent(login))
-            try files.createSymbolicLink(
-                atPath: package.appendingPathComponent(login).path, withDestinationPath: "../../../che-vpn")
-        case "path out of the directory":
-            try home.write("x", to: package.appendingPathComponent("Che VPN.app/xx/xx/outside"))
-        case "program missing": try files.removeItem(at: package.appendingPathComponent(login))
-        case "signed by someone else", "signed, not notarized":
-            // Real programs with a valid signature that is only not the publisher's.
-            let contents = package.appendingPathComponent("Che VPN.app/Contents")
-            for file in ["che-vpn", login, "Che VPN.app/Contents/MacOS/che-vpn-tunnel"] {
-                try files.removeItem(at: package.appendingPathComponent(file))
-                try files.copyItem(atPath: "/usr/bin/true", toPath: package.appendingPathComponent(file).path)
-            }
-            try home.write(
-                """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>0.4.0</string>
-                <key>CFBundleExecutable</key><string>che-vpn-login</string></dict></plist>
-                """, to: contents.appendingPathComponent("Info.plist"))
-            #expect(try sign(contents.appendingPathComponent("MacOS/che-vpn-tunnel"), as: "org.psychquant.che-vpn.tunnel") == 0)
-            #expect(try sign(package.appendingPathComponent("Che VPN.app"), as: "org.psychquant.che-vpn.login") == 0)
-            #expect(try sign(package.appendingPathComponent("che-vpn"), as: "org.psychquant.che-vpn.cli") == 0)
-        default: break
-        }
-    }
-    if flaw == "path out of the directory" {
-        // No tool writes such a name, so it is put into the finished archive, with the same length.
-        var bytes = try Data(contentsOf: archive)
-        while let range = bytes.range(of: Data("/xx".utf8)) { bytes.replaceSubrange(range, with: Data("/..".utf8)) }
-        try bytes.write(to: archive)
-    }
-    switch flaw {
-    case "download fails": stubs += "download() { return 22; }; "
-    case "not an archive": stubs += "download() { echo '<html>' >\"$2\"; }; "
-    // The real checks. They are asked one by one below, so that the reason is the one of the row.
-    case "not signed", "signed by someone else": stubs = delivers(archive)
-    case "signed, not notarized": stubs = delivers(archive) + "signed_as() { codesign --verify --strict \"$1\"; }; "
-    default: stubs += delivers(archive)
-    }
-    let result = try home.run(stubs)
-    #expect(result.status == 1)
-    #expect(result.output.isEmpty)
-    #expect(result.messages.contains("沒有啟動任何版本") && result.messages.contains("手動安裝"))
-    if flaw.contains("signed") { #expect(result.messages.contains("沒有通過簽章或公證檢查")) }
-    if flaw == "signed by someone else" { #expect(result.messages.contains("failed to satisfy")) }
-    if flaw == "signed, not notarized" { #expect(result.messages.contains("failed to satisfy")) }
-    #expect(home.installed == before)
-    #expect(try FileManager.default.destinationOfSymbolicLink(atPath: home.active.path).hasSuffix("0000000000000000"))
-}
-
-// spec-example: claude-code-plugin / the directory of the release exists already
-@Test(arguments: ["sound", "not signed", "program of another version", "application of another version", "others can write", "a link"])
-func anExistingDirectoryIsCheckedBeforeItIsUsed(_ state: String) throws {
-    let home = try Home()
-    let archive = try home.archive("0.4.0")
-    #expect(try home.run(delivers(archive) + accepts).status == 0)
-    let build = URL(fileURLWithPath: try FileManager.default.destinationOfSymbolicLink(atPath: home.active.path))
-    try FileManager.default.removeItem(at: home.active)
-    try FileManager.default.removeItem(at: home.command)
-    let plist = build.appendingPathComponent("Che VPN.app/Contents/Info.plist")
-    switch state {
-    case "not signed": try home.write("changed", to: build.appendingPathComponent("mark"))
-    case "program of another version":
-        try home.write(Home.program("0.3.9"), to: build.appendingPathComponent("che-vpn"))
-    case "application of another version":
-        let text = try String(contentsOf: plist, encoding: .utf8)
-        try home.write(text.replacingOccurrences(of: "0.4.0", with: "0.3.9"), to: plist)
-    case "others can write":
-        try FileManager.default.setAttributes([.posixPermissions: 0o666], ofItemAtPath: plist.path)
-        try home.write(
-            "#!/bin/sh\ntouch \"$HOME/ran\"\necho che-vpn 0.4.0\n", to: build.appendingPathComponent("che-vpn"))
-    case "a link":
-        let elsewhere = home.url.appendingPathComponent("elsewhere")
-        try FileManager.default.moveItem(at: build, to: elsewhere)
-        try FileManager.default.createSymbolicLink(atPath: build.path, withDestinationPath: elsewhere.path)
-    default: break
-    }
-    let result = try home.run(delivers(archive) + "verify() { [ ! -e \"$1/mark\" ]; }; ")
-    let sound = state == "sound"
-    #expect(result.status == (sound ? 0 : 1))
-    #expect(result.output == (sound ? "SERVING 0.4.0\n" : ""))
-    for link in [home.active, home.command] {
-        #expect(((try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) != nil) == sound)
-    }
-    #expect(FileManager.default.fileExists(atPath: plist.path))
-    // Nothing in a directory that others can change is run, not even to ask for its version.
-    if state == "others can write" {
-        #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("ran").path))
-    }
-}
-
-// spec-example: claude-code-plugin / permissions of the installed files
-@Test(arguments: [0o4755, 0o777, 0o666, 0o700, 0o600])
-func installedFilesCanBeChangedOnlyByTheirOwner(packed: Int) throws {
-    let home = try Home()
-    let tunnel = "Che VPN.app/Contents/MacOS/che-vpn-tunnel"
-    let note = "Che VPN.app/Contents/Resources/note"
-    let archive = try home.archive("0.4.0") { package in
-        for item in [tunnel, note, "Che VPN.app/Contents/MacOS"] where !item.hasSuffix("MacOS") || packed == 0o777 {
-            try FileManager.default.setAttributes(
-                [.posixPermissions: packed], ofItemAtPath: package.appendingPathComponent(item).path)
-        }
-    }
-    #expect(try home.run(delivers(archive) + accepts).status == 0)
-    let root = home.active.resolvingSymlinksInPath()
-    func mode(_ item: String) throws -> Int? {
-        try FileManager.default.attributesOfItem(atPath: root.appendingPathComponent(item).path)[.posixPermissions] as? Int
-    }
-    #expect(try mode(tunnel) == 0o755)
-    #expect(try mode(note) == 0o644)
-    for directory in ["", "Che VPN.app", "Che VPN.app/Contents/MacOS"] { #expect(try mode(directory) == 0o755) }
-}
-
-// spec-example: claude-code-plugin / identity of the programs
-@Test func eachProgramHasItsOwnIdentityAndIsNotarized() throws {
-    let home = try Home()
-    let archive = try home.archive("0.4.0")
-    let result = try home.run(
-        delivers(archive)
-            + "codesign() { for last; do :; done; echo \"${last##*/}|$*\" >>\"$HOME/checks\"; }; ")
-    #expect(result.status == 0, "\(result.messages)")
-    let checks = try String(contentsOf: home.url.appendingPathComponent("checks"), encoding: .utf8)
-        .split(separator: "\n").map(String.init)
-    for (name, identifier) in [
-        ("che-vpn", "org.psychquant.che-vpn.cli"), ("Che VPN.app", "org.psychquant.che-vpn.login"),
-        ("che-vpn-tunnel", "org.psychquant.che-vpn.tunnel"),
-    ] {
-        let check = checks.first { $0.hasPrefix(name + "|") && $0.contains("identifier \"\(identifier)\"") }
-        #expect(check?.contains("certificate leaf[subject.OU] = \"6W377FS7BS\"") == true, "\(name)")
-        #expect(check?.contains("anchor apple generic") == true, "\(name)")
-    }
-    for name in ["che-vpn", "Che VPN.app"] {
-        #expect(checks.contains { $0.hasPrefix(name + "|") && $0.contains("--check-notarization") }, "\(name)")
-    }
-}
-
-// spec-example: claude-code-plugin / files that belong to someone else
-@Test(arguments: ["command is a file", "command links elsewhere", "active is a directory", "active links elsewhere", "active links past a build directory"])
-func theLauncherDoesNotReplaceWhatItDidNotCreate(_ obstacle: String) throws {
-    let home = try Home()
-    let files = FileManager.default
-    let mine = home.url.appendingPathComponent("mine")
-    try home.write("mine", to: mine.appendingPathComponent("che-vpn"))
-    try files.createDirectory(at: home.libexec, withIntermediateDirectories: true)
-    try files.createDirectory(at: home.command.deletingLastPathComponent(), withIntermediateDirectories: true)
-    let place = obstacle.hasPrefix("command") ? home.command : home.active
-    switch obstacle {
-    case "command is a file": try home.write("mine", to: place)
-    case "active is a directory": try files.createDirectory(at: place, withIntermediateDirectories: true)
-    case "active links past a build directory":
-        try files.createSymbolicLink(
-            atPath: place.path, withDestinationPath: home.libexec.path + "/che-vpn-build-0000000000000000/../../mine")
-    default: try files.createSymbolicLink(atPath: place.path, withDestinationPath: mine.path)
-    }
-    let before = try files.attributesOfItem(atPath: place.path)[.systemFileNumber] as? Int
-    let result = try home.run(delivers(try home.archive("0.4.0")) + accepts)
-    #expect(result.status == 1 && result.output.isEmpty)
-    #expect(result.messages.contains("沒有覆寫"))
-    #expect(!files.fileExists(atPath: home.url.appendingPathComponent("asked").path))
-    #expect(try files.attributesOfItem(atPath: place.path)[.systemFileNumber] as? Int == before)
-}
-
-// spec-example: claude-code-plugin / computers it does not run on
-@Test(arguments: [
-    ("system_version() { echo 13.7; }", "macOS 14"), ("user_id() { echo 0; }", "系統管理員"),
-    ("wanted_version() { echo '1; rm'; }", "讀不到 plugin 的版本"),
-])
-func theLauncherStopsBeforeDoingAnything(stub: String, message: String) throws {
-    let home = try Home()
-    try home.install("0.4.0")
-    let result = try home.run(stub)
-    #expect(result.status == 1 && result.output.isEmpty)
-    #expect(result.messages.contains(message))
-}
-
-// spec-example: claude-code-plugin / contents of the plugin
-@Test func thePluginNamesTheVersionOfThisProgram() throws {
-    let plugin = repository.appendingPathComponent("plugin")
-    func object(_ path: String) throws -> [String: Any] {
-        let data = try Data(contentsOf: plugin.appendingPathComponent(path))
-        return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-    }
-    let manifest = try object(".claude-plugin/plugin.json")
-    #expect(manifest["name"] as? String == "che-vpn")
-    #expect(manifest["version"] as? String == Command.version)
-    let servers = try #require(try object(".mcp.json")["mcpServers"] as? [String: [String: Any]])
-    #expect(Array(servers.keys) == ["vpn"])
-    let server = try #require(servers["vpn"])
-    #expect(server["command"] as? String == "/bin/bash")
-    #expect(server["args"] as? [String] == ["-p", "${CLAUDE_PLUGIN_ROOT}/scripts/serve.sh"])
-    #expect(server["env"] == nil)
-    #expect(FileManager.default.fileExists(atPath: launcher.path))
-    #expect(!FileManager.default.fileExists(atPath: plugin.appendingPathComponent("bin").path))
-}
-
-// spec-example: claude-code-plugin / settings of the person that change the tools
-@Test(arguments: [
-    ["GREP_OPTIONS": "-x"], ["GREP_OPTIONS": "-v"], ["UNZIP": "-j"], ["UNZIPOPT": "-j"],
-])
-func settingsInTheEnvironmentDoNotChangeTheChecks(_ environment: [String: String]) throws {
-    let good = try Home()
-    let accepted = try good.run(delivers(try good.archive("0.4.0")) + accepts, environment: environment)
-    #expect(accepted.status == 0 && accepted.output == "SERVING 0.4.0\n", "\(accepted.messages)")
-
-    let bad = try Home()
-    let archive = try bad.archive("0.4.0") {
-        try bad.write("x", to: $0.appendingPathComponent("Che VPN.app/xx/xx/outside"))
-    }
-    var bytes = try Data(contentsOf: archive)
-    while let range = bytes.range(of: Data("/xx".utf8)) { bytes.replaceSubrange(range, with: Data("/..".utf8)) }
-    try bytes.write(to: archive)
-    let refused = try bad.run(delivers(archive) + accepts, environment: environment)
-    #expect(refused.status == 1 && refused.output.isEmpty)
-    #expect(bad.installed.isEmpty)
-}
-
-// spec-example: claude-code-plugin / shell settings of the person
-@Test(arguments: ["function", "start file"])
-func shellSettingsDoNotReachTheLauncher(_ setting: String) throws {
-    let home = try Home()
-    // New enough, so that nothing is downloaded.
-    try home.install("99.0.0")
-    let file = home.url.appendingPathComponent("startup")
-    try home.write("touch \"$HOME/read\"\nsw_vers() { echo 10.0; }\n", to: file)
-    let environment =
-        setting == "function" ? ["BASH_FUNC_sw_vers%%": "() { echo 10.0; }"] : ["BASH_ENV": file.path]
-    let result = try home.runAsConfigured(environment)
-    #expect(result.status == 0 && result.output == "SERVING 99.0.0\n", "\(result.messages)")
-    #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("read").path))
-}
-
 /// A stand-in for curl as a program of its own, which the real `download` of the launcher starts.
 private func curl(_ home: Home, _ body: String) throws -> String {
     try home.write("#!/bin/sh\n" + body, to: home.url.appendingPathComponent("tools/curl"))
@@ -445,192 +180,543 @@ private func curl(_ home: Home, _ body: String) throws -> String {
 }
 private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
 
-// spec-example: claude-code-plugin / the download
-@Test func theReleaseIsFetchedOverHTTPSFromThisRepository() throws {
-    let home = try Home()
-    let archive = try home.archive("0.4.0")
-    let stubs = try curl(
-        home,
-        """
-        printf '%s\\n' "$@" >"$HOME/arguments"
-        while [ "$1" != --output ]; do shift; done
-        cp '\(archive.path)' "$2"
-        """)
-    let result = try home.run(stubs + realDownload + accepts)
-    #expect(result.status == 0, "\(result.messages)")
-    let arguments = try String(contentsOf: home.url.appendingPathComponent("arguments"), encoding: .utf8)
-        .split(separator: "\n").map(String.init)
-    #expect(arguments.first == "-q")
-    #expect(arguments.last == "https://github.com/PsychQuant/che-vpn/releases/download/v0.4.0/che-vpn-0.4.0-macos.zip")
-    for (option, value) in [("--proto", "=https"), ("--proto-redir", "=https")] {
-        let place = try #require(arguments.firstIndex(of: option))
-        #expect(arguments[place + 1] == value)
+/// One at a time: every test starts programs and waits for them, and tests elsewhere measure time.
+@Suite(.serialized) struct PluginTests {
+    // spec-example: claude-code-plugin / which program is started
+    @Test(arguments: [
+        (nil, true, "0.4.0"), ("0.3.2", true, "0.4.0"), ("0.3.10", true, "0.4.0"), ("0.4.0", false, "0.4.0"),
+        ("0.4.1", false, "0.4.1"), ("0.10.0", false, "0.10.0"), ("1.0.0", false, "1.0.0"),
+    ] as [(String?, Bool, String)])
+    func theLauncherStartsAVersionThatIsNewEnough(installed: String?, downloads: Bool, started: String) throws {
+        let home = try Home()
+        if let installed { try home.install(installed) }
+        let archive = try home.archive("0.4.0")
+        let result = try home.run(delivers(archive) + accepts)
+        #expect(result.status == 0, "\(result.messages)")
+        // Standard output carries the protocol: nothing but what the server writes.
+        #expect(result.output == "SERVING \(started)\n")
+        let asked = try? String(contentsOf: home.url.appendingPathComponent("asked"), encoding: .utf8)
+        #expect(asked == (downloads ? "0.4.0\n" : nil))
+        if downloads {
+            let target = try FileManager.default.destinationOfSymbolicLink(atPath: home.active.path)
+            #expect(target.wholeMatch(of: /.*\/\.local\/libexec\/che-vpn-build-[0-9a-f]{16}/) != nil)
+            #expect(target.hasSuffix("0000000000000000") == false)
+            #expect(
+                try FileManager.default.destinationOfSymbolicLink(atPath: home.command.path)
+                    == home.active.appendingPathComponent("che-vpn").path)
+            #expect(!home.installed.contains { $0.hasPrefix(".che-vpn") })
+        }
     }
-    #expect(arguments.contains("--fail"))
-}
 
-// spec-example: claude-code-plugin / an installation is interrupted
-@Test(arguments: [SIGTERM, SIGINT, SIGHUP, SIGKILL])
-func anInterruptedInstallationLeavesNothingForGood(_ signal: Int32) throws {
-    let home = try Home()
-    try home.install("0.3.2")
-    let before = home.installed
-    let started = home.url.appendingPathComponent("started")
-    let clock = ContinuousClock()
-    let begin = clock.now
-    let stubs = try curl(home, "echo $$ >\"$HOME/started.new\"; mv \"$HOME/started.new\" \"$HOME/started\"; exec sleep 20\n")
-    let result = try home.run(stubs + realDownload) { process in
-        while !FileManager.default.fileExists(atPath: started.path), clock.now - begin < .seconds(10) { usleep(20_000) }
-        kill(process.processIdentifier, signal)
-    }
-    #expect(clock.now - begin < .seconds(10))
-    #expect(result.status != 0 && result.output.isEmpty)
-    let left = home.installed.filter { !before.contains($0) }
-    let text = try String(contentsOf: started, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-    let download = try #require(Int32(text))
-    if signal == SIGKILL {
-        #expect(left.count == 1 && left[0].hasPrefix(".che-vpn-download."))
-        kill(download, SIGKILL)
-    } else {
-        #expect(left.isEmpty)
-        // The download itself has ended, not only the shell around it.
-        for _ in 0..<100 where kill(download, 0) == 0 { usleep(20_000) }
-        #expect(kill(download, 0) != 0)
-    }
-    // What could not be removed then is removed by the next installation; a directory in use is kept.
-    let inUse = ".che-vpn-download.\(ProcessInfo.processInfo.processIdentifier).used"
-    try FileManager.default.createDirectory(
-        at: home.libexec.appendingPathComponent(inUse), withIntermediateDirectories: true)
-    #expect(try home.run(delivers(try home.archive("0.4.0")) + accepts).status == 0)
-    #expect(home.installed.filter { $0.hasPrefix(".") } == [inUse])
-}
-
-// spec-example: claude-code-plugin / two launchers install at the same time
-@Test(arguments: ["the same version", "a newer version"])
-func twoLaunchersLeaveOneSoundInstallation(_ other: String) throws {
-    let home = try Home()
-    try home.install("0.3.2")
-    let first = try home.archive("0.4.0")
-    let newer = other == "a newer version"
-    let version = newer ? "0.5.0" : "0.4.0"
-    // This launcher stops inside its change of the installation until the other one is done. With the lock the other
-    // one cannot get done, and the wait ends after four seconds.
-    let pause = """
-        link() { [ -e "$HOME/inside" ] || { touch "$HOME/inside"; \
-        for _ in $(seq 40); do [ -e "$HOME/done" ] && break; sleep 0.1; done; }; \
-        ln -s "$1" "$WORK/link" && mv -fh "$WORK/link" "$2"; };
-        """
-    let second = try Home()
-    let otherArchive = newer ? try second.archive("0.5.0") : first
-    let gathered = Outcomes()
-    DispatchQueue.concurrentPerform(iterations: 2) { index in
-        if index == 1 {
-            for _ in 0..<500 where !FileManager.default.fileExists(atPath: home.url.appendingPathComponent("inside").path) {
-                usleep(20_000)
+    // spec-example: claude-code-plugin / refused releases
+    @Test(arguments: [
+        "download fails", "not an archive", "extra file", "link inside", "path out of the directory", "program missing",
+        "another version inside", "application of another version", "not signed", "signed by someone else", "signed, not notarized",
+    ])
+    func aReleaseThatFailsACheckIsNotInstalled(_ flaw: String) throws {
+        let home = try Home()
+        try home.install("0.3.2")
+        let before = home.installed
+        let login = "Che VPN.app/Contents/MacOS/che-vpn-login"
+        var stubs = accepts
+        let archive = try home.archive(
+            flaw == "another version inside" ? "0.3.9" : "0.4.0",
+            app: flaw == "application of another version" ? "0.3.9" : nil
+        ) { package in
+            let files = FileManager.default
+            switch flaw {
+            case "extra file": try home.write("x", to: package.appendingPathComponent("install.sh"))
+            case "link inside":
+                try files.removeItem(at: package.appendingPathComponent(login))
+                try files.createSymbolicLink(
+                    atPath: package.appendingPathComponent(login).path, withDestinationPath: "../../../che-vpn")
+            case "path out of the directory":
+                try home.write("x", to: package.appendingPathComponent("Che VPN.app/xx/xx/outside"))
+            case "program missing": try files.removeItem(at: package.appendingPathComponent(login))
+            case "signed by someone else", "signed, not notarized":
+                // Real programs with a valid signature that is only not the publisher's.
+                let contents = package.appendingPathComponent("Che VPN.app/Contents")
+                for file in ["che-vpn", login, "Che VPN.app/Contents/MacOS/che-vpn-tunnel"] {
+                    try files.removeItem(at: package.appendingPathComponent(file))
+                    try files.copyItem(atPath: "/usr/bin/true", toPath: package.appendingPathComponent(file).path)
+                }
+                try home.write(
+                    """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>0.4.0</string>
+                    <key>CFBundleExecutable</key><string>che-vpn-login</string></dict></plist>
+                    """, to: contents.appendingPathComponent("Info.plist"))
+                #expect(try sign(contents.appendingPathComponent("MacOS/che-vpn-tunnel"), as: "org.psychquant.che-vpn.tunnel") == 0)
+                #expect(try sign(package.appendingPathComponent("Che VPN.app"), as: "org.psychquant.che-vpn.login") == 0)
+                #expect(try sign(package.appendingPathComponent("che-vpn"), as: "org.psychquant.che-vpn.cli") == 0)
+            default: break
             }
         }
-        let outcome = try? home.run(
-            index == 0 ? delivers(first) + accepts + pause : delivers(otherArchive) + accepts,
-            wanted: index == 0 ? "0.4.0" : version)
-        if index == 1 {
-            FileManager.default.createFile(atPath: home.url.appendingPathComponent("done").path, contents: nil)
+        if flaw == "path out of the directory" {
+            // No tool writes such a name, so it is put into the finished archive, with the same length.
+            var bytes = try Data(contentsOf: archive)
+            while let range = bytes.range(of: Data("/xx".utf8)) { bytes.replaceSubrange(range, with: Data("/..".utf8)) }
+            try bytes.write(to: archive)
         }
-        if let outcome { gathered.add(outcome) }
-    }
-    let results = gathered.all
-    #expect(results.count == 2 && results.allSatisfy { $0.status == 0 })
-    #expect(results.contains { $0.output == "SERVING \(version)\n" })
-    let after = try home.run(wanted: version)
-    #expect(after.status == 0 && after.output == "SERVING \(version)\n", "\(after.messages)")
-    let directory = home.active.resolvingSymlinksInPath().path
-    #expect(try FileManager.default.contentsOfDirectory(atPath: directory).sorted() == ["Che VPN.app", "che-vpn"])
-    #expect(!home.installed.contains { $0.hasPrefix(".") })
-}
-
-// spec-example: claude-code-plugin / a newer version is there when the change is made
-@Test func aNewerVersionThatAppearedMeanwhileStays() throws {
-    let home = try Home()
-    let archive = try home.archive("0.4.0")
-    let build = home.libexec.path + "/che-vpn-build-1111111111111111"
-    try home.write(Home.program("0.5.0"), to: home.url.appendingPathComponent("newer"))
-    // It appears after the download was checked and before this launcher changes anything.
-    let stubs = """
-        verify() { [ -e '\(build)' ] || { mkdir '\(build)'; cp "$HOME/newer" '\(build)/che-vpn'; ln -s '\(build)' "$ACTIVE"; }; };
-        """
-    let result = try home.run(delivers(archive) + stubs)
-    #expect(result.status == 0 && result.output == "SERVING 0.5.0\n", "\(result.messages)")
-    #expect(home.installed == ["che-vpn", "che-vpn-build-1111111111111111"])
-}
-
-// spec-example: claude-code-plugin / only the command is missing
-@Test func anInstallationWithoutItsCommandIsCompletedWithoutADownload() throws {
-    let home = try Home()
-    try home.install("0.5.0")
-    try FileManager.default.removeItem(at: home.command)
-    let result = try home.run(delivers(try home.archive("0.4.0")) + accepts)
-    #expect(result.status == 0 && result.output == "SERVING 0.5.0\n", "\(result.messages)")
-    #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("asked").path))
-}
-
-// spec-example: claude-code-plugin / the last step fails
-@Test(arguments: [true, false]) func aFailureWhileLinkingLeavesTheOldVersion(installed: Bool) throws {
-    let home = try Home()
-    if installed { try home.install("0.3.2") }
-    let before = home.installed
-    // The link that makes the new version active cannot be replaced.
-    let stubs = "mv() { [ \"$1\" = -fh ] && [ \"$3\" = \"$ACTIVE\" ] && return 1; command mv \"$@\"; }; "
-    let result = try home.run(delivers(try home.archive("0.4.0")) + accepts + stubs)
-    #expect(result.status == 1 && result.output.isEmpty)
-    #expect(home.installed.filter { !$0.hasPrefix("che-vpn-build-") } == before.filter { !$0.hasPrefix("che-vpn-build-") })
-    let command = try? FileManager.default.destinationOfSymbolicLink(atPath: home.command.path)
-    #expect((command != nil) == installed)
-    if installed {
+        switch flaw {
+        case "download fails": stubs += "download() { return 22; }; "
+        case "not an archive": stubs += "download() { echo '<html>' >\"$2\"; }; "
+        // The real checks. They are asked one by one below, so that the reason is the one of the row.
+        case "not signed", "signed by someone else": stubs = delivers(archive)
+        case "signed, not notarized": stubs = delivers(archive) + "signed_as() { codesign --verify --strict \"$1\"; }; "
+        default: stubs += delivers(archive)
+        }
+        let result = try home.run(stubs)
+        #expect(result.status == 1)
+        #expect(result.output.isEmpty)
+        #expect(result.messages.contains("沒有啟動任何版本") && result.messages.contains("手動安裝"))
+        if flaw.contains("signed") { #expect(result.messages.contains("沒有通過簽章或公證檢查")) }
+        if flaw == "signed by someone else" { #expect(result.messages.contains("failed to satisfy")) }
+        if flaw == "signed, not notarized" { #expect(result.messages.contains("failed to satisfy")) }
+        #expect(home.installed == before)
         #expect(try FileManager.default.destinationOfSymbolicLink(atPath: home.active.path).hasSuffix("0000000000000000"))
     }
-}
 
-// spec-example: claude-code-plugin / home directories
-@Test(arguments: ["a [b] *", "plain"]) func theHomeDirectoryIsNotAPattern(_ name: String) throws {
-    let outer = try Home()
-    let home = try Home(inside: outer.url.appendingPathComponent(name))
-    try home.install("0.3.2")
-    // With slashes that make install would not have written into its links.
-    let result = try home.run(
-        delivers(try home.archive("0.4.0")) + accepts, environment: ["HOME": home.url.path.replacingOccurrences(of: "/private", with: "//private") + "//"])
-    #expect(result.status == 0 && result.output == "SERVING 0.4.0\n", "\(result.messages)")
-}
-
-// spec-example: claude-code-plugin / others can write what would be run
-@Test(arguments: ["0.3.2", "0.4.0", "none"], [
-    ".local", ".local/bin", ".local/libexec", "the installed program", "another file beside it",
-])
-func nothingThatOthersCanWriteIsRun(_ installed: String, _ place: String) throws {
-    let home = try Home()
-    let ran = home.url.appendingPathComponent("ran")
-    if installed == "none" {
-        if place.hasPrefix("the") || place.hasPrefix("another") { return }
-        for directory in [home.libexec, home.command.deletingLastPathComponent()] {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    // spec-example: claude-code-plugin / the directory of the release exists already
+    @Test(arguments: ["sound", "not signed", "program of another version", "application of another version", "others can write", "a link"])
+    func anExistingDirectoryIsCheckedBeforeItIsUsed(_ state: String) throws {
+        let home = try Home()
+        let archive = try home.archive("0.4.0")
+        #expect(try home.run(delivers(archive) + accepts).status == 0)
+        let build = URL(fileURLWithPath: try FileManager.default.destinationOfSymbolicLink(atPath: home.active.path))
+        try FileManager.default.removeItem(at: home.active)
+        try FileManager.default.removeItem(at: home.command)
+        let plist = build.appendingPathComponent("Che VPN.app/Contents/Info.plist")
+        switch state {
+        case "not signed": try home.write("changed", to: build.appendingPathComponent("mark"))
+        case "program of another version":
+            try home.write(Home.program("0.3.9"), to: build.appendingPathComponent("che-vpn"))
+        case "application of another version":
+            let text = try String(contentsOf: plist, encoding: .utf8)
+            try home.write(text.replacingOccurrences(of: "0.4.0", with: "0.3.9"), to: plist)
+        case "others can write":
+            try FileManager.default.setAttributes([.posixPermissions: 0o666], ofItemAtPath: plist.path)
+            try home.write(
+                "#!/bin/sh\ntouch \"$HOME/ran\"\necho che-vpn 0.4.0\n", to: build.appendingPathComponent("che-vpn"))
+        case "a link":
+            let elsewhere = home.url.appendingPathComponent("elsewhere")
+            try FileManager.default.moveItem(at: build, to: elsewhere)
+            try FileManager.default.createSymbolicLink(atPath: build.path, withDestinationPath: elsewhere.path)
+        default: break
         }
-    } else {
-        try home.install(installed)
-        let program = home.active.resolvingSymlinksInPath().appendingPathComponent("che-vpn")
-        try home.write("#!/bin/sh\ntouch \"$HOME/ran\"\necho che-vpn \(installed)\n", to: program)
-        try home.write("x", to: program.deletingLastPathComponent().appendingPathComponent("Che VPN.app/note"))
+        let result = try home.run(delivers(archive) + "verify() { [ ! -e \"$1/mark\" ]; }; ")
+        let sound = state == "sound"
+        #expect(result.status == (sound ? 0 : 1))
+        #expect(result.output == (sound ? "SERVING 0.4.0\n" : ""))
+        for link in [home.active, home.command] {
+            #expect(((try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) != nil) == sound)
+        }
+        #expect(FileManager.default.fileExists(atPath: plist.path))
+        // Nothing in a directory that others can change is run, not even to ask for its version.
+        if state == "others can write" {
+            #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("ran").path))
+        }
     }
-    let build = home.active.resolvingSymlinksInPath()
-    let target =
-        switch place {
-        case "the installed program": build.appendingPathComponent("che-vpn")
-        case "another file beside it": build.appendingPathComponent("Che VPN.app/note")
-        default: home.url.appendingPathComponent(place)
+
+    // spec-example: claude-code-plugin / permissions of the installed files
+    @Test(arguments: [0o4755, 0o777, 0o666, 0o700, 0o600])
+    func installedFilesCanBeChangedOnlyByTheirOwner(packed: Int) throws {
+        let home = try Home()
+        let tunnel = "Che VPN.app/Contents/MacOS/che-vpn-tunnel"
+        let note = "Che VPN.app/Contents/Resources/note"
+        let archive = try home.archive("0.4.0") { package in
+            for item in [tunnel, note, "Che VPN.app/Contents/MacOS"] where !item.hasSuffix("MacOS") || packed == 0o777 {
+                try FileManager.default.setAttributes(
+                    [.posixPermissions: packed], ofItemAtPath: package.appendingPathComponent(item).path)
+            }
         }
-    try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: target.path)
-    let before = home.installed
-    let result = try home.run(delivers(try home.archive("0.4.0")) + accepts)
-    #expect(result.status == 1 && result.output.isEmpty)
-    #expect(result.messages.contains("其他帳號"))
-    #expect(!FileManager.default.fileExists(atPath: ran.path))
-    #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("asked").path))
-    #expect(home.installed == before)
+        #expect(try home.run(delivers(archive) + accepts).status == 0)
+        let root = home.active.resolvingSymlinksInPath()
+        func mode(_ item: String) throws -> Int? {
+            try FileManager.default.attributesOfItem(atPath: root.appendingPathComponent(item).path)[.posixPermissions] as? Int
+        }
+        #expect(try mode(tunnel) == 0o755)
+        #expect(try mode(note) == 0o644)
+        for directory in ["", "Che VPN.app", "Che VPN.app/Contents/MacOS"] { #expect(try mode(directory) == 0o755) }
+    }
+
+    // spec-example: claude-code-plugin / identity of the programs
+    @Test func eachProgramHasItsOwnIdentityAndIsNotarized() throws {
+        let home = try Home()
+        let archive = try home.archive("0.4.0")
+        let result = try home.run(
+            delivers(archive)
+                + "codesign() { for last; do :; done; echo \"${last##*/}|$*\" >>\"$HOME/checks\"; }; ")
+        #expect(result.status == 0, "\(result.messages)")
+        let checks = try String(contentsOf: home.url.appendingPathComponent("checks"), encoding: .utf8)
+            .split(separator: "\n").map(String.init)
+        for (name, identifier) in [
+            ("che-vpn", "org.psychquant.che-vpn.cli"), ("Che VPN.app", "org.psychquant.che-vpn.login"),
+            ("che-vpn-tunnel", "org.psychquant.che-vpn.tunnel"),
+        ] {
+            let check = checks.first { $0.hasPrefix(name + "|") && $0.contains("identifier \"\(identifier)\"") }
+            #expect(check?.contains("certificate leaf[subject.OU] = \"6W377FS7BS\"") == true, "\(name)")
+            #expect(check?.contains("anchor apple generic") == true, "\(name)")
+        }
+        for name in ["che-vpn", "Che VPN.app"] {
+            #expect(checks.contains { $0.hasPrefix(name + "|") && $0.contains("--check-notarization") }, "\(name)")
+        }
+    }
+
+    // spec-example: claude-code-plugin / files that belong to someone else
+    @Test(arguments: [
+        "command is a file", "command links elsewhere", "active is a directory", "active links elsewhere",
+        "active links past a build directory", "command is a program that is new enough",
+    ])
+    func theLauncherDoesNotReplaceWhatItDidNotCreate(_ obstacle: String) throws {
+        let home = try Home()
+        let files = FileManager.default
+        let mine = home.url.appendingPathComponent("mine")
+        try home.write("mine", to: mine.appendingPathComponent("che-vpn"))
+        try files.createDirectory(at: home.libexec, withIntermediateDirectories: true)
+        try files.createDirectory(at: home.command.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let place = obstacle.hasPrefix("command") ? home.command : home.active
+        switch obstacle {
+        case "command is a file": try home.write("mine", to: place)
+        case "command is a program that is new enough":
+            try home.write("#!/bin/sh\ntouch \"$HOME/ran\"\necho che-vpn 9.0.0\n", to: place)
+        case "active is a directory": try files.createDirectory(at: place, withIntermediateDirectories: true)
+        case "active links past a build directory":
+            try files.createSymbolicLink(
+                atPath: place.path, withDestinationPath: home.libexec.path + "/che-vpn-build-0000000000000000/../../mine")
+        default: try files.createSymbolicLink(atPath: place.path, withDestinationPath: mine.path)
+        }
+        let before = try files.attributesOfItem(atPath: place.path)[.systemFileNumber] as? Int
+        let result = try home.run(delivers(try home.archive("0.4.0")) + accepts)
+        #expect(result.status == 1 && result.output.isEmpty)
+        #expect(result.messages.contains("沒有執行，也沒有覆寫"))
+        #expect(!files.fileExists(atPath: home.url.appendingPathComponent("ran").path))
+        #expect(!files.fileExists(atPath: home.url.appendingPathComponent("asked").path))
+        #expect(try files.attributesOfItem(atPath: place.path)[.systemFileNumber] as? Int == before)
+    }
+
+    // spec-example: claude-code-plugin / computers it does not run on
+    @Test(arguments: [
+        ("system_version() { echo 13.7; }", "macOS 14"), ("user_id() { echo 0; }", "系統管理員"),
+        ("wanted_version() { echo '1; rm'; }", "讀不到 plugin 的版本"),
+    ])
+    func theLauncherStopsBeforeDoingAnything(stub: String, message: String) throws {
+        let home = try Home()
+        try home.install("0.4.0")
+        let result = try home.run(stub)
+        #expect(result.status == 1 && result.output.isEmpty)
+        #expect(result.messages.contains(message))
+    }
+
+    // spec-example: claude-code-plugin / contents of the plugin
+    @Test func thePluginNamesTheVersionOfThisProgram() throws {
+        let plugin = repository.appendingPathComponent("plugin")
+        func object(_ path: String) throws -> [String: Any] {
+            let data = try Data(contentsOf: plugin.appendingPathComponent(path))
+            return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+        let manifest = try object(".claude-plugin/plugin.json")
+        #expect(manifest["name"] as? String == "che-vpn")
+        #expect(manifest["version"] as? String == Command.version)
+        let servers = try #require(try object(".mcp.json")["mcpServers"] as? [String: [String: Any]])
+        #expect(Array(servers.keys) == ["vpn"])
+        let server = try #require(servers["vpn"])
+        #expect(server["command"] as? String == "/bin/bash")
+        #expect(server["args"] as? [String] == ["-p", "${CLAUDE_PLUGIN_ROOT}/scripts/serve.sh"])
+        #expect(server["env"] == nil)
+        #expect(FileManager.default.fileExists(atPath: launcher.path))
+        #expect(!FileManager.default.fileExists(atPath: plugin.appendingPathComponent("bin").path))
+    }
+
+    // spec-example: claude-code-plugin / settings of the person that change the tools
+    @Test(arguments: [
+        ["GREP_OPTIONS": "-x"], ["GREP_OPTIONS": "-v"], ["UNZIP": "-j"], ["UNZIPOPT": "-j"],
+    ])
+    func settingsInTheEnvironmentDoNotChangeTheChecks(_ environment: [String: String]) throws {
+        let good = try Home()
+        let accepted = try good.run(delivers(try good.archive("0.4.0")) + accepts, environment: environment)
+        #expect(accepted.status == 0 && accepted.output == "SERVING 0.4.0\n", "\(accepted.messages)")
+
+        let bad = try Home()
+        let archive = try bad.archive("0.4.0") {
+            try bad.write("x", to: $0.appendingPathComponent("Che VPN.app/xx/xx/outside"))
+        }
+        var bytes = try Data(contentsOf: archive)
+        while let range = bytes.range(of: Data("/xx".utf8)) { bytes.replaceSubrange(range, with: Data("/..".utf8)) }
+        try bytes.write(to: archive)
+        let refused = try bad.run(delivers(archive) + accepts, environment: environment)
+        #expect(refused.status == 1 && refused.output.isEmpty)
+        #expect(bad.installed.isEmpty)
+    }
+
+    // spec-example: claude-code-plugin / shell settings of the person
+    @Test(arguments: ["function", "start file"])
+    func shellSettingsDoNotReachTheLauncher(_ setting: String) throws {
+        let home = try Home()
+        // New enough, so that nothing is downloaded.
+        try home.install("99.0.0")
+        let file = home.url.appendingPathComponent("startup")
+        try home.write("touch \"$HOME/read\"\nsw_vers() { echo 10.0; }\n", to: file)
+        let environment =
+            setting == "function" ? ["BASH_FUNC_sw_vers%%": "() { echo 10.0; }"] : ["BASH_ENV": file.path]
+        let result = try home.runAsConfigured(environment)
+        #expect(result.status == 0 && result.output == "SERVING 99.0.0\n", "\(result.messages)")
+        #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("read").path))
+    }
+
+    // spec-example: claude-code-plugin / the download
+    @Test func theReleaseIsFetchedOverHTTPSFromThisRepository() throws {
+        let home = try Home()
+        let archive = try home.archive("0.4.0")
+        let stubs = try curl(
+            home,
+            """
+            printf '%s\\n' "$@" >"$HOME/arguments"
+            while [ "$1" != --output ]; do shift; done
+            cp '\(archive.path)' "$2"
+            """)
+        let result = try home.run(stubs + realDownload + accepts)
+        #expect(result.status == 0, "\(result.messages)")
+        let arguments = try String(contentsOf: home.url.appendingPathComponent("arguments"), encoding: .utf8)
+            .split(separator: "\n").map(String.init)
+        #expect(arguments.first == "-q")
+        #expect(arguments.last == "https://github.com/PsychQuant/che-vpn/releases/download/v0.4.0/che-vpn-0.4.0-macos.zip")
+        for (option, value) in [("--proto", "=https"), ("--proto-redir", "=https")] {
+            let place = try #require(arguments.firstIndex(of: option))
+            #expect(arguments[place + 1] == value)
+        }
+        #expect(arguments.contains("--fail"))
+    }
+
+    // spec-example: claude-code-plugin / an installation is interrupted
+    @Test(arguments: [SIGTERM, SIGINT, SIGHUP, SIGKILL])
+    func anInterruptedInstallationLeavesNothingForGood(_ signal: Int32) throws {
+        let home = try Home()
+        try home.install("0.3.2")
+        let before = home.installed
+        let started = home.url.appendingPathComponent("started")
+        let clock = ContinuousClock()
+        let begin = clock.now
+        let stubs = try curl(home, "echo $$ >\"$HOME/started.new\"; mv \"$HOME/started.new\" \"$HOME/started\"; exec sleep 20\n")
+        let result = try home.run(stubs + realDownload) { process in
+            while !FileManager.default.fileExists(atPath: started.path), clock.now - begin < .seconds(10) { usleep(20_000) }
+            kill(process.processIdentifier, signal)
+        }
+        #expect(clock.now - begin < .seconds(10))
+        #expect(result.status != 0 && result.output.isEmpty)
+        let left = home.installed.filter { !before.contains($0) }
+        let text = try String(contentsOf: started, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let download = try #require(Int32(text))
+        if signal == SIGKILL {
+            #expect(left.count == 1 && left[0].hasPrefix(".che-vpn-download."))
+            kill(download, SIGKILL)
+        } else {
+            #expect(left.isEmpty)
+            // The download itself has ended, not only the shell around it.
+            for _ in 0..<100 where kill(download, 0) == 0 { usleep(20_000) }
+            #expect(kill(download, 0) != 0)
+        }
+        // What could not be removed then is removed by the next installation; a directory in use is kept.
+        let inUse = ".che-vpn-download.\(ProcessInfo.processInfo.processIdentifier).used"
+        try FileManager.default.createDirectory(
+            at: home.libexec.appendingPathComponent(inUse), withIntermediateDirectories: true)
+        #expect(try home.run(delivers(try home.archive("0.4.0")) + accepts).status == 0)
+        #expect(home.installed.filter { $0.hasPrefix(".") } == [inUse])
+    }
+
+    // spec-example: claude-code-plugin / two launchers install at the same time
+    @Test(arguments: ["the same version", "a newer version"])
+    func twoLaunchersLeaveOneSoundInstallation(_ other: String) throws {
+        let home = try Home()
+        try home.install("0.3.2")
+        let first = try home.archive("0.4.0")
+        let newer = other == "a newer version"
+        let version = newer ? "0.5.0" : "0.4.0"
+        // This launcher stops inside its change of the installation until the other one is done. With the lock the other
+        // one cannot get done, and the wait ends after four seconds.
+        let pause = """
+            link() { [ -e "$HOME/inside" ] || { touch "$HOME/inside"; \
+            for _ in $(seq 40); do [ -e "$HOME/done" ] && break; sleep 0.1; done; }; \
+            ln -s "$1" "$WORK/link" && mv -fh "$WORK/link" "$2"; };
+            """
+        let second = try Home()
+        let otherArchive = newer ? try second.archive("0.5.0") : first
+        let gathered = Outcomes()
+        DispatchQueue.concurrentPerform(iterations: 2) { index in
+            if index == 1 {
+                for _ in 0..<500 where !FileManager.default.fileExists(atPath: home.url.appendingPathComponent("inside").path) {
+                    usleep(20_000)
+                }
+            }
+            let outcome = try? home.run(
+                index == 0 ? delivers(first) + accepts + pause : delivers(otherArchive) + accepts,
+                wanted: index == 0 ? "0.4.0" : version)
+            if index == 1 {
+                FileManager.default.createFile(atPath: home.url.appendingPathComponent("done").path, contents: nil)
+            }
+            if let outcome { gathered.add(outcome) }
+        }
+        let results = gathered.all
+        #expect(results.count == 2 && results.allSatisfy { $0.status == 0 })
+        #expect(results.contains { $0.output == "SERVING \(version)\n" })
+        let after = try home.run(wanted: version)
+        #expect(after.status == 0 && after.output == "SERVING \(version)\n", "\(after.messages)")
+        let directory = home.active.resolvingSymlinksInPath().path
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory).sorted() == ["Che VPN.app", "che-vpn"])
+        #expect(!home.installed.contains { $0.hasPrefix(".") })
+    }
+
+    // spec-example: claude-code-plugin / a newer version is there when the change is made
+    @Test func aNewerVersionThatAppearedMeanwhileStays() throws {
+        let home = try Home()
+        let archive = try home.archive("0.4.0")
+        let build = home.libexec.path + "/che-vpn-build-1111111111111111"
+        try home.write(Home.program("0.5.0"), to: home.url.appendingPathComponent("newer"))
+        // It appears after the download was checked and before this launcher changes anything.
+        let stubs = """
+            verify() { [ -e '\(build)' ] || { mkdir '\(build)'; cp "$HOME/newer" '\(build)/che-vpn'; ln -s '\(build)' "$ACTIVE"; }; };
+            """
+        let result = try home.run(delivers(archive) + stubs)
+        #expect(result.status == 0 && result.output == "SERVING 0.5.0\n", "\(result.messages)")
+        #expect(home.installed == ["che-vpn", "che-vpn-build-1111111111111111"])
+    }
+
+    // spec-example: claude-code-plugin / only the command is missing
+    @Test func anInstallationWithoutItsCommandIsCompletedWithoutADownload() throws {
+        let home = try Home()
+        try home.install("0.5.0")
+        try FileManager.default.removeItem(at: home.command)
+        let result = try home.run(delivers(try home.archive("0.4.0")) + accepts)
+        #expect(result.status == 0 && result.output == "SERVING 0.5.0\n", "\(result.messages)")
+        #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("asked").path))
+    }
+
+    // spec-example: claude-code-plugin / the last step fails
+    @Test(arguments: [true, false]) func aFailureWhileLinkingLeavesTheOldVersion(installed: Bool) throws {
+        let home = try Home()
+        if installed { try home.install("0.3.2") }
+        let before = home.installed
+        // The link that makes the new version active cannot be replaced.
+        let stubs = "mv() { [ \"$1\" = -fh ] && [ \"$3\" = \"$ACTIVE\" ] && return 1; command mv \"$@\"; }; "
+        let result = try home.run(delivers(try home.archive("0.4.0")) + accepts + stubs)
+        #expect(result.status == 1 && result.output.isEmpty)
+        #expect(home.installed.filter { !$0.hasPrefix("che-vpn-build-") } == before.filter { !$0.hasPrefix("che-vpn-build-") })
+        let command = try? FileManager.default.destinationOfSymbolicLink(atPath: home.command.path)
+        #expect((command != nil) == installed)
+        if installed {
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: home.active.path).hasSuffix("0000000000000000"))
+        }
+    }
+
+    // spec-example: claude-code-plugin / home directories
+    @Test(arguments: ["a [b] *", "plain", "linked"]) func theHomeDirectoryIsNotAPattern(_ name: String) throws {
+        let outer = try Home()
+        let home = try Home(inside: outer.url.appendingPathComponent(name))
+        try home.install("0.3.2")
+        // A rule that denies is harmless; every home directory of macOS has one.
+        try rule("everyone deny writeextattr", on: home.url.appendingPathComponent(".local"))
+        if name == "linked" {
+            let local = home.url.appendingPathComponent(".local")
+            let elsewhere = outer.url.appendingPathComponent("elsewhere")
+            try FileManager.default.moveItem(at: local, to: elsewhere)
+            try FileManager.default.createSymbolicLink(atPath: local.path, withDestinationPath: elsewhere.path)
+        }
+        // With slashes that make install would not have written into its links.
+        let result = try home.run(
+            delivers(try home.archive("0.4.0")) + accepts, environment: ["HOME": home.url.path.replacingOccurrences(of: "/private", with: "//private") + "//"])
+        #expect(result.status == 0 && result.output == "SERVING 0.4.0\n", "\(result.messages)")
+    }
+
+    // spec-example: claude-code-plugin / others can write what would be run
+    @Test(arguments: ["0.3.2", "0.4.0", "none"], [
+        "", ".local", ".local/bin", ".local/libexec", "the installed program", "another file beside it",
+        "an access rule on the installed program", "an access rule on .local/libexec",
+        ".local is a link to an open directory", ".local is a link into an open directory",
+        ".local/libexec is a link to an open directory",
+    ])
+    func nothingThatOthersCanWriteIsRun(_ installed: String, _ place: String) throws {
+        let home = try Home()
+        let ran = home.url.appendingPathComponent("ran")
+        if installed == "none" {
+            if place.hasPrefix("the") || place.hasPrefix("an") { return }
+            for directory in [home.libexec, home.command.deletingLastPathComponent()] {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            }
+        } else {
+            try home.install(installed)
+            let program = home.active.resolvingSymlinksInPath().appendingPathComponent("che-vpn")
+            try home.write("#!/bin/sh\ntouch \"$HOME/ran\"\necho che-vpn \(installed)\n", to: program)
+            try home.write("x", to: program.deletingLastPathComponent().appendingPathComponent("Che VPN.app/note"))
+        }
+        let build = home.active.resolvingSymlinksInPath()
+        let target =
+            switch place {
+            case "the installed program": build.appendingPathComponent("che-vpn")
+            case "another file beside it": build.appendingPathComponent("Che VPN.app/note")
+            default: home.url.appendingPathComponent(place)
+            }
+        let local = home.url.appendingPathComponent(".local")
+        switch place {
+        case "an access rule on the installed program":
+            try allowEveryone("write,append", on: build.appendingPathComponent("che-vpn"))
+        case "an access rule on .local/libexec": try allowEveryone("add_file,delete_child", on: home.libexec)
+        case ".local is a link to an open directory", ".local is a link into an open directory":
+            let open = home.url.appendingPathComponent("open")
+            let inner = place.contains("into") ? open.appendingPathComponent("inner") : open
+            try FileManager.default.createDirectory(
+                at: inner.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: local, to: inner)
+            try FileManager.default.createSymbolicLink(atPath: local.path, withDestinationPath: inner.path)
+            try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: open.path)
+        case ".local/libexec is a link to an open directory":
+            let open = home.url.appendingPathComponent("open")
+            try FileManager.default.moveItem(at: home.libexec, to: open)
+            try FileManager.default.createSymbolicLink(atPath: home.libexec.path, withDestinationPath: open.path)
+            try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: open.path)
+        default: try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: target.path)
+        }
+        let before = home.installed
+        let result = try home.run(delivers(try home.archive("0.4.0")) + accepts)
+        #expect(result.status == 1 && result.output.isEmpty)
+        #expect(result.messages.contains("其他帳號"))
+        #expect(!FileManager.default.fileExists(atPath: ran.path))
+        #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("asked").path))
+        #expect(home.installed == before)
+    }
+
+    // spec-example: claude-code-plugin / a launcher is killed while it waits for the lock
+    @Test func aKilledLauncherDoesNotKeepTheLock() throws {
+        let home = try Home()
+        try home.install("0.3.2")
+        let archive = try home.archive("0.4.0")
+        let lock = home.libexec.appendingPathComponent(".che-vpn-install.lock")
+        let other = Process()
+        other.executableURL = URL(fileURLWithPath: "/usr/bin/lockf")
+        other.arguments = ["-k", lock.path, "/bin/sh", "-c", "touch '\(home.url.path)/held'; exec sleep 30"]
+        try other.run()
+        while !FileManager.default.fileExists(atPath: home.url.appendingPathComponent("held").path) { usleep(20_000) }
+        let killed = try home.run(delivers(archive) + accepts) { process in
+            // It waits for the lock once its pipe is there.
+            for _ in 0..<500 {
+                let names = (try? FileManager.default.subpathsOfDirectory(atPath: home.libexec.path)) ?? []
+                if names.contains(where: { $0.hasSuffix("/hold") }) { break }
+                usleep(20_000)
+            }
+            usleep(300_000)
+            kill(process.processIdentifier, SIGKILL)
+        }
+        #expect(killed.status != 0 && killed.output.isEmpty)
+        kill(other.processIdentifier, SIGTERM)
+        // Its command keeps the lock until it ends too.
+        let sleeper = Process()
+        sleeper.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        sleeper.arguments = ["-P", String(other.processIdentifier)]
+        try sleeper.run()
+        sleeper.waitUntilExit()
+        other.waitUntilExit()
+        let begin = ContinuousClock.now
+        let next = try home.run(delivers(archive) + accepts)
+        #expect(next.status == 0 && next.output == "SERVING 0.4.0\n", "\(next.messages)")
+        #expect(ContinuousClock.now - begin < .seconds(20))
+    }
 }

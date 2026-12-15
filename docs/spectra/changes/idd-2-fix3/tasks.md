@@ -14,6 +14,8 @@
 - [x] 1.12 The Example "settings of the person that change the tools" holds and PluginTests.swift exercises every row; marker `spec-example: claude-code-plugin / settings of the person that change the tools`. Verified by the test failing when the settings are not removed. Requirement: A release is installed only after every check.
 - [x] 1.13 The Example "the download" holds and PluginTests.swift exercises every row; marker `spec-example: claude-code-plugin / the download`. Verified by the test failing when `-q` or an HTTPS restriction is removed. Requirement: A release is installed only after every check.
 - [x] 1.14 The Example "an installation is interrupted" holds and PluginTests.swift exercises every row; marker `spec-example: claude-code-plugin / an installation is interrupted`. Verified by the test failing when `curl` is not the process that gets the signal. Requirement: A release is installed only after every check.
+- [x] 1.15 The Example "a launcher is killed while it waits for the lock" holds and PluginTests.swift reproduces it; marker `spec-example: claude-code-plugin / a launcher is killed while it waits for the lock`. Verified by the test failing when the pipe is opened by the waiting process. Requirement: The launcher replaces only what Che VPN installed.
+- [x] 1.16 The Example "files that belong to someone else" also has a program that is new enough, which is not run; marker `spec-example: claude-code-plugin / files that belong to someone else`. Verified by `swift test`. Requirement: The launcher replaces only what Che VPN installed.
 
 ## 2. Documents
 
