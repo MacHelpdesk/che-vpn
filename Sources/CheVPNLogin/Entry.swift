@@ -372,10 +372,10 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         webView?.configuration.websiteDataStore.httpCookieStore.remove(self)
         webView?.stopLoading()
         window?.orderOut(nil)
-        if case .failed(let problem, let errorType) = result {
+        if case .failed(let problem, let errorType, let established) = result {
             _ = try? worker.change(.failed, failure: problem, gatewayErrorType: errorType)
             let alert = NSAlert()
-            alert.messageText = FailureAlert.title(for: problem)
+            alert.messageText = FailureAlert.title(for: problem, established: established)
             alert.informativeText =
                 problem.message + "\n\n診斷代碼  "
                 + FailureAlert.diagnostic(for: problem, errorType: errorType, transport: worker.entry.transport)

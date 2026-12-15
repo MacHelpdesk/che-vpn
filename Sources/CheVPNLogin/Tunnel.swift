@@ -6,7 +6,7 @@ import VPNCore
 
 enum TunnelEvent: Equatable, Sendable {
     case disconnected
-    case failed(Failure, gatewayErrorType: UInt32? = nil)
+    case failed(Failure, gatewayErrorType: UInt32? = nil, established: Bool = false)
 }
 
 enum FailureAlert {
@@ -15,8 +15,11 @@ enum FailureAlert {
     }
 
     /// A session the gateway ended had been connected: saying it "could not be completed" would be wrong.
-    static func title(for failure: Failure) -> String {
-        switch failure {
+    /// The same codes before the session was established (the first tunnel setup) had nothing to end.
+    static func title(for failure: Failure, established: Bool) -> String {
+        // Not `case a, b, c where established`: in Swift the `where` clause binds to the last pattern only.
+        guard established else { return "Che VPN 無法完成連線" }
+        return switch failure {
         case .sessionTimedOut, .sessionReplaced, .sessionEnded: "Che VPN 連線已結束"
         default: "Che VPN 無法完成連線"
         }
@@ -30,8 +33,17 @@ enum Tunnel {
         return nil
     }
 
-    static func failed(_ error: Error) -> TunnelEvent {
-        .failed(failure(error), gatewayErrorType: gatewayErrorType(error))
+    /// `established` is true only for an error raised by the data transfer: the session had been connected.
+    static func failed(_ error: Error, established: Bool = false) -> TunnelEvent {
+        .failed(failure(error), gatewayErrorType: gatewayErrorType(error), established: established)
+    }
+
+    /// What the tunnel reports once the data transfer has ended and the network settings were restored, or
+    /// were not. An error of the data transfer belongs to a session that had been established.
+    static func conclude(transferError: Error?, restored: Bool) -> TunnelEvent {
+        guard restored else { return .failed(.networkCleanup) }
+        guard let error = transferError, !(error is CancellationError) else { return .disconnected }
+        return failed(error, established: true)
     }
 
     static func failure(_ error: Error) -> Failure {
@@ -235,13 +247,11 @@ enum Tunnel {
             defer { close(channel) }
             guard try worker.change(.connecting, phase: .tunnel) else { throw CancellationError() }
             let device = try configure(channel, plan: plan)
-            let outcome: TunnelEvent
+            var transferError: Error?
             do {
                 try await transfer(worker, initial: session, plan: plan, device: device, channel: channel)
-                outcome = .disconnected
-            } catch is CancellationError { outcome = .disconnected } catch { outcome = failed(error) }
-            guard shutdownLink(channel, device: device) else { return .failed(.networkCleanup) }
-            return outcome
+            } catch { transferError = error }
+            return conclude(transferError: transferError, restored: shutdownLink(channel, device: device))
         } catch is CancellationError { return .disconnected } catch { return failed(error) }
     }
 }
