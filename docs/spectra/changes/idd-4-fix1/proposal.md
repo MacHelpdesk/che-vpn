@@ -28,6 +28,6 @@ The first change modified the two requirements whose Examples changed and left t
 
 - Affected specs: session-termination
 - Affected code:
-  - Modified: Sources/CheVPNLogin/Tunnel.swift, Sources/CheVPNLogin/Entry.swift, Sources/VPNCore/Session.swift, Sources/NativePulse/Wire.swift, Tests/LoginTests/LoginTests.swift, Tests/VPNCoreTests/APITests.swift
+  - Modified: Sources/CheVPNLogin/Tunnel.swift, Sources/CheVPNLogin/Entry.swift, Sources/VPNCore/Session.swift, Sources/NativePulse/Wire.swift, Tests/LoginTests/LoginTests.swift
   - New: none
   - Removed: none

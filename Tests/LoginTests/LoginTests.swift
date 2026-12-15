@@ -142,8 +142,8 @@ private func session(
     #expect(Tunnel.conclude(transferError: nil, restored: true) == .disconnected)
     #expect(Tunnel.conclude(transferError: CancellationError(), restored: true) == .disconnected)
     // When restoring the network settings fails, that failure is what is reported, whatever ended the transfer.
-    #expect(Tunnel.conclude(transferError: replaced, restored: false) == .failed(.networkCleanup))
-    #expect(Tunnel.conclude(transferError: nil, restored: false) == .failed(.networkCleanup))
+    #expect(Tunnel.conclude(transferError: replaced, restored: false) == .failed(.networkCleanup, established: true))
+    #expect(Tunnel.conclude(transferError: nil, restored: false) == .failed(.networkCleanup, established: true))
     // The two events differ: the dialog reads the flag, so it must not be dropped on the way.
     #expect(Tunnel.failed(replaced, established: true) != Tunnel.failed(replaced, established: false))
 }
@@ -161,7 +161,7 @@ private func session(
     #expect(Tunnel.gatewayErrorType(PulseError.sessionEnded(errorType: nil)) == nil)
     #expect(Tunnel.gatewayErrorType(PulseError.denied) == nil)
     // The event that reaches the dialog and the stored state carries both the code and the number.
-    #expect(Tunnel.failed(PulseError.sessionEnded(errorType: 6), established: false) == .failed(.sessionReplaced, gatewayErrorType: 6))
-    #expect(Tunnel.failed(PulseError.sessionEnded(errorType: nil), established: false) == .failed(.sessionEnded, gatewayErrorType: nil))
-    #expect(Tunnel.failed(PulseError.denied, established: false) == .failed(.gatewayDenied, gatewayErrorType: nil))
+    #expect(Tunnel.failed(PulseError.sessionEnded(errorType: 6), established: false) == .failed(.sessionReplaced, gatewayErrorType: 6, established: false))
+    #expect(Tunnel.failed(PulseError.sessionEnded(errorType: nil), established: false) == .failed(.sessionEnded, gatewayErrorType: nil, established: false))
+    #expect(Tunnel.failed(PulseError.denied, established: false) == .failed(.gatewayDenied, gatewayErrorType: nil, established: false))
 }

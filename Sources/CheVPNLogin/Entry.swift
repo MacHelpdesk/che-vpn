@@ -72,7 +72,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard Tunnel.check() else {
-            finish(.failed(.helperUnavailable))
+            finish(.failed(.helperUnavailable, established: false))
             return
         }
         guard (try? worker.shouldStop()) == false else {
@@ -185,7 +185,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         panel.delegate = self
         panel.contentMinSize = NSSize(width: 480, height: 440)
         guard let root = panel.contentView else {
-            finish(.failed(.signInFailed))
+            finish(.failed(.signInFailed, established: false))
             return
         }
         let icon = NSImageView(image: NSImage(systemSymbolName: "network", accessibilityDescription: "登入網站")!)
@@ -291,7 +291,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private func refresh() {
         guard !ending else { return }
         guard let state = try? worker.currentState() else {
-            finish(.failed(.transportError))
+            finish(.failed(.transportError, established: false))
             return
         }
         if !connecting && state == .disconnecting {
@@ -299,7 +299,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             return
         }
         if !connecting && loginStart.duration(to: .now) >= .seconds(600) {
-            finish(.failed(.timeout))
+            finish(.failed(.timeout, established: false))
             return
         }
         if state == .authenticationRequired, webView != nil,
@@ -431,9 +431,9 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
         if ns.domain == "WebKitErrorDomain" && ns.code == 102 { return }
         if ns.domain == NSURLErrorDomain && (-1206 ... -1200).contains(ns.code) {
-            finish(.failed(.certificateInvalid))
+            finish(.failed(.certificateInvalid, established: false))
         } else {
-            finish(.failed(.signInFailed))
+            finish(.failed(.signInFailed, established: false))
         }
     }
 

@@ -6,7 +6,8 @@ import VPNCore
 
 enum TunnelEvent: Equatable, Sendable {
     case disconnected
-    case failed(Failure, gatewayErrorType: UInt32? = nil, established: Bool = false)
+    /// `established` has no default: every place that builds a failure says whether the session had connected.
+    case failed(Failure, gatewayErrorType: UInt32? = nil, established: Bool)
 }
 
 enum FailureAlert {
@@ -42,7 +43,7 @@ enum Tunnel {
     /// What the tunnel reports once the data transfer has ended and the network settings were restored, or
     /// were not. An error of the data transfer belongs to a session that had been established.
     static func conclude(transferError: Error?, restored: Bool) -> TunnelEvent {
-        guard restored else { return .failed(.networkCleanup) }
+        guard restored else { return .failed(.networkCleanup, established: true) }
         guard let error = transferError, !(error is CancellationError) else { return .disconnected }
         return failed(error, established: true)
     }
