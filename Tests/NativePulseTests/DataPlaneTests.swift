@@ -158,26 +158,40 @@ private func relayFailure(endOfSession payload: Data) async throws -> PulseError
 }
 
 /// A stream whose sends start to fail on request, as when the gateway has closed the connection, while a
-/// chunk that was already on its way can still be read a little later.
+/// chunk that was already on its way can still be read a little later. It counts the sends that failed, so
+/// that a test can wait until the sender has really run into the closed connection.
 private actor ClosingStream: PulseStream {
     private var chunks: [Data]
     private var sendFailure: PulseError?
+    private(set) var failedSends = 0
     init(_ inputs: [Data]) { chunks = inputs }
     func read() async throws -> Data {
         while chunks.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         return chunks.removeFirst()
     }
-    func send(_ data: Data) async throws { if let sendFailure { throw sendFailure } }
+    func send(_ data: Data) async throws {
+        guard let sendFailure else { return }
+        failedSends += 1
+        throw sendFailure
+    }
     func failSends(with error: PulseError) { sendFailure = error }
     func arrive(_ chunk: Data) { chunks.append(chunk) }
     nonisolated func cancel() {}
 }
 
-/// Runs an authenticated session, makes its next send fail with `failure`, lets `late` arrive 100 ms later
-/// (nothing when nil), and returns what relay threw.
-private func relayFailure(
-    sendFailsWith failure: PulseError?, then late: Data?, type: UInt32 = 0x93
-) async throws -> PulseError? {
+/// What relay threw, and how long it took from the moment the first failure happened.
+private struct RelayOutcome {
+    let error: PulseError?
+    let elapsed: Duration
+}
+
+/// Runs an authenticated session and lets one side of relay fail.
+/// With `failure`, the next send fails with it; the clock starts once the stream has seen that send fail, and
+/// `late` (an end-of-session payload, or a payload of a frame of `type`) arrives `delay` later, nothing when nil.
+/// Without `failure`, the reader meets a closed connection `delay` into the run, and the clock starts there.
+private func relayOutcome(
+    sendFailsWith failure: PulseError?, then late: Data?, type: UInt32 = 0x93, after delay: Duration = .milliseconds(100)
+) async throws -> RelayOutcome {
     let cfg = Frame(vendor: 0xa4c, type: 1, sequence: 5, payload: configuration()).encoded
     let done = Frame(vendor: 0xa4c, type: 0x8f, sequence: 6, payload: Data([0, 0, 0, 0])).encoded
     let stream = ClosingStream([upgradeReply, versionReply, authIntro, initialInfo, issued, authSuccess, cfg, done])
@@ -197,41 +211,73 @@ private func relayFailure(
     _ = outbound.withUnsafeBytes { send(pair[1], $0.baseAddress, $0.count, 0) }
     let interface = pair[0]
     let channel = ctl[0]
-    let task = Task.detached { try await session.relay(device: interface, channel: channel, plan: plan) }
+    let clock = ContinuousClock()
+    let task = Task.detached { () -> (PulseError?, ContinuousClock.Instant) in
+        do {
+            try await session.relay(device: interface, channel: channel, plan: plan)
+            return (nil, clock.now)
+        } catch let error as PulseError {
+            return (error, clock.now)
+        } catch {
+            return (nil, clock.now)
+        }
+    }
     let limit = Task.detached {
         try await Task.sleep(for: .seconds(5))
         task.cancel()
     }
     defer { limit.cancel() }
+    var start = clock.now
+    if failure != nil {
+        // The order is not left to scheduling: the reader gets its chunk only after the send has failed.
+        var seen = false
+        for _ in 0..<600 where !seen {
+            seen = await stream.failedSends > 0
+            if !seen { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        try #require(seen, "the sender never reached the failing send")
+        start = clock.now
+    }
     if let late {
         // An empty chunk is how a stream reports that the connection was closed.
         let chunk = late.isEmpty ? late : Frame(vendor: 0xa4c, type: type, sequence: 7, payload: late).encoded
-        try await Task.sleep(for: .milliseconds(100))
+        try await Task.sleep(for: delay)
+        if failure == nil { start = clock.now }
         await stream.arrive(chunk)
     }
-    do {
-        try await task.value
-        return nil
-    } catch let error as PulseError {
-        return error
-    }
+    let (error, finished) = await task.value
+    return RelayOutcome(error: error, elapsed: finished - start)
 }
 
 // spectra-scenario: session-termination / The gateway sends an end-of-session frame and closes the connection
 // spectra-scenario: session-termination / The gateway sends an end-of-session frame and closes the connection / send failure followed by an end-of-session frame
 // spec-example: session-termination / send failure followed by an end-of-session frame
 @Test func endOfSessionFrameThatArrivedWinsOverASendFailure() async throws {
-    let rows: [(PulseError, String?, UInt32, PulseError)] = [
-        (.disconnected, "errorType=8 errorString=x\n", 0x93, .sessionEnded(errorType: 8)),
-        (.transport, "errorType=6 errorString=x\n", 0x93, .sessionEnded(errorType: 6)),
-        (.disconnected, nil, 0x93, .disconnected),
-        (.transport, nil, 0x93, .transport),
-        // The reader fails with another error while it is being waited for: the first error stays.
-        (.disconnected, "x", 0x55, .disconnected),
+    let grace = PulseSession.endNoticeGrace
+    #expect(grace == .milliseconds(500))
+    // (send failure, what arrives, frame type, when it arrives, expected error, whether the full wait is expected)
+    let rows: [(PulseError, String?, UInt32, Duration, PulseError, Bool)] = [
+        (.disconnected, "errorType=8 errorString=x\n", 0x93, .milliseconds(100), .sessionEnded(errorType: 8), false),
+        (.transport, "errorType=6 errorString=x\n", 0x93, .milliseconds(100), .sessionEnded(errorType: 6), false),
+        (.disconnected, nil, 0x93, .zero, .disconnected, true),
+        (.transport, nil, 0x93, .zero, .transport, true),
+        // The reader fails with another error while it is being waited for: the first error stays, at once.
+        (.disconnected, "x", 0x55, .milliseconds(100), .disconnected, false),
+        // The end-of-session frame arrives after the waiting time: it is too late to be used.
+        (.disconnected, "errorType=8 errorString=x\n", 0x93, .milliseconds(700), .disconnected, true),
     ]
-    for (failure, late, type, expected) in rows {
-        let thrown = try await relayFailure(sendFailsWith: failure, then: late.map { Data($0.utf8) }, type: type)
-        #expect(thrown == expected)
+    for (failure, late, type, delay, expected, waitsOut) in rows {
+        let outcome = try await relayOutcome(
+            sendFailsWith: failure, then: late.map { Data($0.utf8) }, type: type, after: delay)
+        #expect(outcome.error == expected)
+        if waitsOut {
+            // The wait is real and it ends: not before the waiting time, and not long after it.
+            #expect(outcome.elapsed >= grace - .milliseconds(50))
+            #expect(outcome.elapsed < grace + .milliseconds(1000))
+        } else {
+            // What the reader raised is used as soon as it is there, without waiting out the rest.
+            #expect(outcome.elapsed < grace - .milliseconds(50))
+        }
     }
 }
 
@@ -239,13 +285,12 @@ private func relayFailure(
 // spectra-scenario: session-termination / An error that is not a transport error of the sender / errors reported without waiting
 // spec-example: session-termination / errors reported without waiting
 @Test func otherErrorsAreReportedWithoutWaitingForTheReader() async throws {
-    let clock = ContinuousClock()
-    // The sender fails with an error that is not a transport error.
-    var start = clock.now
-    #expect(try await relayFailure(sendFailsWith: .configuration, then: nil) == .configuration)
-    #expect(clock.now - start < .milliseconds(400))
-    // The reader meets the closed connection itself (100 ms into the run): there is nothing to wait for.
-    start = clock.now
-    #expect(try await relayFailure(sendFailsWith: nil, then: Data()) == .disconnected)
-    #expect(clock.now - start < .milliseconds(500))
+    // The sender fails with an error that is not a transport error: measured from the failed send.
+    let sender = try await relayOutcome(sendFailsWith: .configuration, then: nil)
+    #expect(sender.error == .configuration)
+    #expect(sender.elapsed < .milliseconds(400))
+    // The reader meets the closed connection itself: measured from the moment the connection closed.
+    let reader = try await relayOutcome(sendFailsWith: nil, then: Data())
+    #expect(reader.error == .disconnected)
+    #expect(reader.elapsed < .milliseconds(400))
 }

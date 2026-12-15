@@ -57,9 +57,11 @@ private func readDevice(device: Int32, channel: Int32) async throws -> Data? {
     }
 }
 
-/// A transport error of the sending side of `relay`, told apart from the same error of the reader.
+/// A transport error of the sending side of `relay`, told apart from the same error of the reader, with
+/// the moment it happened: the reader's waiting time is counted from there, not from when it is noticed.
 private struct SenderDropped: Error {
     let error: PulseError
+    let at: ContinuousClock.Instant
 }
 
 extension PulseSession {
@@ -106,7 +108,7 @@ extension PulseSession {
                 do {
                     try await self.outgoing(device, channel: channel, address: plan.address)
                 } catch let error as PulseError where error == .disconnected || error == .transport {
-                    throw SenderDropped(error: error)
+                    throw SenderDropped(error: error, at: ContinuousClock.now)
                 }
             }
             defer {
@@ -121,11 +123,14 @@ extension PulseSession {
                 // the end of the session would be taken for a network drop. Give the reader a moment:
                 // only an end of session it raises replaces the transport error of the sender. When the
                 // reader itself meets the closed connection there is nothing to wait for.
-                group.addTask { try await Task.sleep(for: Self.endNoticeGrace) }
+                // The waiting time is a deadline counted from the failed send. The timer sleeps until it,
+                // and an end of session the reader raises after it is too late to be used.
+                let deadline = dropped.at + Self.endNoticeGrace
+                group.addTask { try await Task.sleep(until: deadline, clock: .continuous) }
                 do {
                     _ = try await group.next()
                 } catch let later as PulseError {
-                    if case .sessionEnded = later { throw later }
+                    if case .sessionEnded = later, ContinuousClock.now <= deadline { throw later }
                 } catch {}
                 throw dropped.error
             }
