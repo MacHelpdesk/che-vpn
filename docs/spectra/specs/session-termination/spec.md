@@ -158,42 +158,57 @@ code:
 ---
 ### Requirement: The failure dialog says an ended session has ended
 
-For the failure codes `sessionTimedOut`, `sessionReplaced` and `sessionEnded`, the failure dialog title SHALL state that the connection has ended. For every other failure code the title SHALL state that the connection could not be completed.
+For the failure codes `sessionTimedOut`, `sessionReplaced` and `sessionEnded`, the failure dialog title SHALL state that the connection has ended when the session had been established, that is, when the failure was raised while data was being transferred or while the session was being resumed. When one of these codes is raised before the session was established, and for every other failure code, the title SHALL state that the connection could not be completed. A failure raised by the data transfer SHALL be recorded as one of an established session, and a failure raised by any earlier step SHALL NOT.
 
 #### Scenario: The failure dialog is shown
 
 - **WHEN** the failure dialog is prepared for a failure code
-- **THEN** its title is chosen by whether the code is one of the three ended-session codes
+- **THEN** its title is chosen by whether the code is one of the three ended-session codes and whether the session had been established
 
 ##### Example: dialog title by failure code
 
-| Failure code | Title |
-| ------------ | ----- |
-| `sessionTimedOut` | Che VPN 連線已結束 |
-| `sessionReplaced` | Che VPN 連線已結束 |
-| `sessionEnded` | Che VPN 連線已結束 |
-| `gatewayDenied` | Che VPN 無法完成連線 |
-| `timeout` | Che VPN 無法完成連線 |
+| Failure code | Session established | Title |
+| ------------ | ------------------- | ----- |
+| `sessionTimedOut` | yes | Che VPN 連線已結束 |
+| `sessionReplaced` | yes | Che VPN 連線已結束 |
+| `sessionEnded` | yes | Che VPN 連線已結束 |
+| `sessionTimedOut` | no | Che VPN 無法完成連線 |
+| `sessionReplaced` | no | Che VPN 無法完成連線 |
+| `sessionEnded` | no | Che VPN 無法完成連線 |
+| `gatewayDenied` | no | Che VPN 無法完成連線 |
+| `timeout` | yes | Che VPN 無法完成連線 |
+
+#### Scenario: A failure is recorded with whether the session was established
+
+- **WHEN** an error is turned into the event that ends the tunnel
+- **THEN** the event records the session as established only when the caller says the error was raised by the data transfer
+
+##### Example: established flag of the tunnel event
+
+| Error | Raised by | Failure code | Error type | Established |
+| ----- | --------- | ------------ | ---------- | ----------- |
+| session ended, error type 6 | the data transfer | `sessionReplaced` | 6 | yes |
+| session ended, error type 6 | an earlier step | `sessionReplaced` | 6 | no |
+| sign-in refusal | an earlier step | `gatewayDenied` | none | no |
+
 
 <!-- @trace
-source: idd-3-gateway-ended-session
-updated: 2026-12-14
+source: idd-4-first-setup-end-of-session
+updated: 2026-12-15
 code:
   - README.md
   - Sources/CheVPNLogin/Entry.swift
   - Sources/CheVPNLogin/Tunnel.swift
-  - Sources/NativePulse/DataPlane.swift
-  - Sources/NativePulse/Wire.swift
-  - Sources/VPNCore/API.swift
-  - Sources/VPNCore/Session.swift
+  - Sources/NativePulse/Authentication.swift
+  - Sources/NativePulse/Configuration.swift
   - Tests/LoginTests/LoginTests.swift
-  - Tests/NativePulseTests/DataPlaneTests.swift
+  - Tests/NativePulseTests/RecoveryTests.swift
 -->
 
 ---
 ### Requirement: A session ended while it is being resumed is classified as ended
 
-When Che VPN resumes a session that was already established and the gateway answers the request for the network plan with a Juniper frame of type 0x93, the session-ended error SHALL be raised with the error type parsed as for the data plane, and the sign-in refusal error SHALL NOT be raised. When any step of the resumption is refused by the gateway (an HTTP 401 or 403 on the upgrade request, or a refusal during the EAP exchange that presents the stored session grant), the session-ended error SHALL be raised with no error type, and the sign-in refusal error SHALL NOT be raised. When a step of the resumption is answered with a fresh sign-in challenge, so that the additional-authentication error would be raised, the session-ended error SHALL be raised with no error type as well, and the stored session grant SHALL NOT be sent again. A device check requested while resuming SHALL keep its own error. When the network plan is requested for a session that has not been established yet, a 0x93 frame SHALL keep raising the sign-in refusal error, and a refusal during a first connection SHALL keep raising the sign-in refusal error. A fresh challenge during a first sign-in SHALL keep raising the additional-authentication error.
+When Che VPN resumes a session that was already established and the gateway answers the request for the network plan with a Juniper frame of type 0x93, the session-ended error SHALL be raised with the error type parsed as for the data plane, and the sign-in refusal error SHALL NOT be raised. When any step of the resumption is refused by the gateway (an HTTP 401 or 403 on the upgrade request, or a refusal during the EAP exchange that presents the stored session grant), the session-ended error SHALL be raised with no error type, and the sign-in refusal error SHALL NOT be raised. When a step of the resumption is answered with a fresh sign-in challenge, so that the additional-authentication error would be raised, the session-ended error SHALL be raised with no error type as well, and the stored session grant SHALL NOT be sent again. A device check requested while resuming SHALL keep its own error. When the network plan is requested for a session that has not been established yet, a 0x93 frame SHALL raise the session-ended error with the error type parsed in the same way, and SHALL NOT raise the sign-in refusal error. A refusal during a first connection SHALL keep raising the sign-in refusal error. A fresh challenge during a first sign-in SHALL keep raising the additional-authentication error.
 
 #### Scenario: The gateway ends a session during resumption
 
@@ -206,7 +221,8 @@ When Che VPN resumes a session that was already established and the gateway answ
 | ----- | ------- | ------------ |
 | resuming an established session | `errorType=8 errorString=x\n` | session ended, error type 8 |
 | resuming an established session | `garbage` | session ended, no error type |
-| first tunnel setup | `errorType=8 errorString=x\n` | sign-in refusal |
+| first tunnel setup | `errorType=8 errorString=x\n` | session ended, error type 8 |
+| first tunnel setup | `garbage` | session ended, no error type |
 
 #### Scenario: The gateway refuses a resumption
 
@@ -238,13 +254,16 @@ When Che VPN resumes a session that was already established and the gateway answ
 
 
 <!-- @trace
-source: idd-3-fix3
+source: idd-4-first-setup-end-of-session
 updated: 2026-12-15
 code:
   - README.md
+  - Sources/CheVPNLogin/Entry.swift
+  - Sources/CheVPNLogin/Tunnel.swift
   - Sources/NativePulse/Authentication.swift
+  - Sources/NativePulse/Configuration.swift
+  - Tests/LoginTests/LoginTests.swift
   - Tests/NativePulseTests/RecoveryTests.swift
-  - Tests/VPNCoreTests/APITests.swift
 -->
 
 ---
