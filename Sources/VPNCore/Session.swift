@@ -6,7 +6,8 @@ package enum Failure: String, Error, Codable, Sendable {
     case gatewayDenied, loginExpired, pulseNegotiation, hostCheckRequired, unsupportedGateway, gatewayRedirect,
         protocolMismatch
     case tunnelRejected, configurationFailed, certificateInvalid, helperUnavailable, loginCancelled
-    /// The gateway ended a session that was already established.
+    /// The gateway ended the session: while data was being transferred, while the session was being resumed,
+    /// or during the first tunnel setup after a successful sign-in.
     case sessionTimedOut, sessionReplaced, sessionEnded
     /// A code the state file holds that this version does not know: another version of Che VPN wrote it
     /// (a newer one while this process was still running, or the one installed before a downgrade).
@@ -67,11 +68,14 @@ struct Status: Codable, Sendable {
     let phase: Phase
     let transport: VPNProtocol
     let nextAction: NextAction
-    /// The number the gateway gave when it ended an established session. Absent when none was read.
+    /// The number the gateway gave when it ended the session. Absent when none was read.
     var gatewayErrorType: UInt32? = nil
+    /// The ended-session code of a session the gateway ended before its network clean-up failed.
+    var endedBy: Failure? = nil
 
     private enum CodingKeys: String, CodingKey {
         case id, slot, state, failure, phase, transport
+        case endedBy = "ended_by"
         case nextAction = "next_action"
         case gatewayErrorType = "gateway_error_type"
     }
@@ -104,6 +108,14 @@ struct Session: Codable, Sendable {
     var transport: VPNProtocol?
     /// The number the gateway gave when it ended this session. Never the text it sent with it.
     var gatewayErrorType: UInt32?
+    /// With the failure `networkCleanup`: the code of the gateway's end of session that came before the
+    /// clean-up failed, as text, like `failureCode`. Absent in every other case.
+    var endedCode: String?
+    /// The stored code when it is one of the three ended-session codes; nothing else is reported.
+    var endedBy: Failure? {
+        guard let code = endedCode.flatMap(Failure.init(rawValue:)), Store.endedSession(code) else { return nil }
+        return code
+    }
 
     /// The memberwise initializer, written out so that callers keep passing a `Failure` and not its text.
     init(
@@ -126,6 +138,7 @@ struct Session: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, run, created, attached, state, phase, transport, gatewayErrorType
         case failureCode = "failure"
+        case endedCode = "endedBy"
     }
 }
 
@@ -139,7 +152,8 @@ extension Store {
         } catch VPNError.busy { return true }
     }
 
-    /// The number a gateway gives belongs to an ended session only: no other failure may carry or report one.
+    /// The number a gateway gives belongs to an ended session: a failure carries or reports one only when it
+    /// is an ended session, or the network clean-up that failed after the gateway had ended the session.
     static func endedSession(_ failure: Failure?) -> Bool {
         failure == .sessionTimedOut || failure == .sessionReplaced || failure == .sessionEnded
     }
@@ -158,12 +172,15 @@ extension Store {
             let current = session?.id == entry.id ? session : nil
             let state = current?.state ?? .disconnected
             let phase = current?.phase ?? (state == .disconnected ? .idle : .unknown)
+            let failed = state == .failed
+            let endedBy = failed && current?.failure == .networkCleanup ? current?.endedBy : nil
             return Status(
                 id: entry.id, slot: offset + 1, state: state,
                 failure: current?.failure, phase: phase, transport: current?.transport ?? entry.transport,
                 nextAction: .forStatus(state, phase: phase, failure: current?.failure),
-                gatewayErrorType: state == .failed && Self.endedSession(current?.failure)
-                    ? current?.gatewayErrorType : nil)
+                gatewayErrorType: failed && (Self.endedSession(current?.failure) || endedBy != nil)
+                    ? current?.gatewayErrorType : nil,
+                endedBy: endedBy)
         }
     }
 
@@ -293,7 +310,8 @@ package struct Worker: Sendable {
 
     @discardableResult
     package func change(
-        _ state: VPNState, failure: Failure? = nil, phase: Phase? = nil, gatewayErrorType: UInt32? = nil
+        _ state: VPNState, failure: Failure? = nil, phase: Phase? = nil, gatewayErrorType: UInt32? = nil,
+        endedBy: Failure? = nil
     ) throws -> Bool {
         let changed = try store.update { value in
             guard let current = value.session, current.run == run,
@@ -304,8 +322,11 @@ package struct Worker: Sendable {
             }
             value.session?.state = state
             value.session?.failure = failure
-            // The number belongs to an ended session only: no other failure may carry one.
-            let ended = Store.endedSession(failure)
+            // The ended-by code is kept only with a failed network clean-up, and only an ended-session code.
+            let cleanUp = state == .failed && failure == .networkCleanup && Store.endedSession(endedBy)
+            value.session?.endedCode = cleanUp ? endedBy?.rawValue : nil
+            // The number belongs to an ended session: the failure itself, or the one before the clean-up.
+            let ended = Store.endedSession(failure) || cleanUp
             value.session?.gatewayErrorType = state == .failed && ended ? gatewayErrorType : nil
             switch state {
             case .connected: value.session?.phase = .online

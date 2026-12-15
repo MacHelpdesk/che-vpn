@@ -107,3 +107,38 @@ import Testing
         }
     }
 }
+
+// spectra-scenario: session-termination / The status of a failed clean-up is produced
+// spectra-scenario: session-termination / The failure dialog of a failed clean-up is shown / replies that explain a failed clean-up
+@Test func statusOfAFailedCleanUpNamesTheEndedSession() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = Store(directory: dir)
+    let item = try store.add("https://vpn.example.org/portal")
+    let api = API(store: store, launch: { _ in })
+    let args: [String: Value] = ["profile_id": .string(item.id)]
+    _ = await api.call("vpn_connect", args)
+    let run = try #require(try store.read().session?.run)
+    try store.attach(run).change(.failed, failure: .networkCleanup, gatewayErrorType: 8, endedBy: .sessionTimedOut)
+    let response = await api.call("vpn_status", args)
+    let reply = try #require(response.structuredContent?.objectValue)
+    let profile = try #require(reply["profiles"]?.arrayValue?.first?.objectValue)
+    #expect(profile["failure"] == .string("networkCleanup"))
+    #expect(profile["ended_by"] == .string("sessionTimedOut"))
+    #expect(profile["gateway_error_type"] == .int(8))
+    #expect(profile["next_action"] == .string("review_failure"))
+    // The reply text: the clean-up that needs attention, then why the session had ended.
+    let both = Failure.networkCleanup.message + "\n\n在這之前，閘道已經結束這次連線：工作階段已逾時。"
+    #expect(reply["message"] == .string(both))
+    // spec-example: session-termination / replies that explain a failed clean-up
+    // Every reply that explains the failed status begins with the same text.
+    for (tool, code) in [
+        ("vpn_status", "failed"), ("vpn_wait", "failed"), ("vpn_connect", "retry_required"),
+        ("vpn_disconnect", "unchanged"),
+    ] {
+        let other = try #require((await api.call(tool, args)).structuredContent?.objectValue)
+        #expect(other["code"] == .string(code))
+        let text = other["message"]?.stringValue ?? ""
+        #expect(text.hasPrefix(both) == (code != "unchanged"), "\(tool): \(text)")
+    }
+}

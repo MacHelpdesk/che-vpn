@@ -172,7 +172,7 @@ extension PulseSession {
             _ = try await replacement.negotiate()
             try await replacement.startAuthentication()
             try await replacement.finishAuthentication(browserGrant: grant)
-            let renewed = try await replacement.receivePlan(resuming: true)
+            let renewed = try await replacement.receivePlan()
             guard renewed == plan else { throw PulseError.configuration }
             resumedGrant = nil
             return replacement

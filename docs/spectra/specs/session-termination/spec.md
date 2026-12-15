@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Session termination covers how Che VPN classifies and reports an established VPN session that the gateway ends, so that the person and an AI caller are told to sign in again and are not sent to investigate compatibility.
+Session termination covers how Che VPN classifies and reports a VPN session that the gateway ends, whether the session was established, was being resumed, or was still being set up for the first time after a successful sign-in, so that the person and an AI caller are told to sign in again and are not sent to investigate compatibility.
 
 ## Requirements
 
@@ -64,11 +64,11 @@ tests:
 ---
 ### Requirement: Ended sessions map to their own failure codes and next actions
 
-The session-ended error SHALL map to a failure code by error type: 8 to `sessionTimedOut`, 6 to `sessionReplaced`, and every other value or an absent error type to `sessionEnded`. The next action for a failed session SHALL be `retry` for `sessionTimedOut` and `sessionEnded`, and `review_failure` for `sessionReplaced`. Each of the three codes SHALL have a message that differs from the message of `gatewayDenied`.
+The session-ended error SHALL map to a failure code by error type: 8 to `sessionTimedOut`, 6 to `sessionReplaced`, and every other value or an absent error type to `sessionEnded`. The mapping SHALL be the same whether the error was raised for an established session, while that session was being resumed, or during a first tunnel setup. The next action for a failed session SHALL be `retry` for `sessionTimedOut` and `sessionEnded`, and `review_failure` for `sessionReplaced`. Each of the three codes SHALL have a message that differs from the message of `gatewayDenied`.
 
 #### Scenario: An ended session is reported
 
-- **WHEN** an established session fails with the session-ended error
+- **WHEN** a session fails with the session-ended error, whether or not it had been established
 - **THEN** the stored failure code and the next action follow the mapping for its error type
 
 ##### Example: failure codes and next actions for ended sessions
@@ -83,18 +83,14 @@ The session-ended error SHALL map to a failure code by error type: 8 to `session
 
 
 <!-- @trace
-source: idd-3-gateway-ended-session
-updated: 2026-12-14
+source: idd-4-fix1
+updated: 2026-12-15
 code:
-  - README.md
   - Sources/CheVPNLogin/Entry.swift
   - Sources/CheVPNLogin/Tunnel.swift
-  - Sources/NativePulse/DataPlane.swift
   - Sources/NativePulse/Wire.swift
-  - Sources/VPNCore/API.swift
   - Sources/VPNCore/Session.swift
   - Tests/LoginTests/LoginTests.swift
-  - Tests/NativePulseTests/DataPlaneTests.swift
 -->
 
 ---
@@ -158,47 +154,62 @@ code:
 ---
 ### Requirement: The failure dialog says an ended session has ended
 
-For the failure codes `sessionTimedOut`, `sessionReplaced` and `sessionEnded`, the failure dialog title SHALL state that the connection has ended. For every other failure code the title SHALL state that the connection could not be completed.
+For the failure codes `sessionTimedOut`, `sessionReplaced` and `sessionEnded`, the failure dialog title SHALL state that the connection has ended when the session had been established, that is, when the failure was raised while data was being transferred or while the session was being resumed. When one of these codes is raised before the session was established, and for every other failure code, the title SHALL state that the connection could not be completed. A failure raised by the data transfer SHALL be recorded as one of an established session, and a failure raised by any earlier step SHALL NOT.
 
 #### Scenario: The failure dialog is shown
 
 - **WHEN** the failure dialog is prepared for a failure code
-- **THEN** its title is chosen by whether the code is one of the three ended-session codes
+- **THEN** its title is chosen by whether the code is one of the three ended-session codes and whether the session had been established
 
 ##### Example: dialog title by failure code
 
-| Failure code | Title |
-| ------------ | ----- |
-| `sessionTimedOut` | Che VPN 連線已結束 |
-| `sessionReplaced` | Che VPN 連線已結束 |
-| `sessionEnded` | Che VPN 連線已結束 |
-| `gatewayDenied` | Che VPN 無法完成連線 |
-| `timeout` | Che VPN 無法完成連線 |
+| Failure code | Session established | Title |
+| ------------ | ------------------- | ----- |
+| `sessionTimedOut` | yes | Che VPN 連線已結束 |
+| `sessionReplaced` | yes | Che VPN 連線已結束 |
+| `sessionEnded` | yes | Che VPN 連線已結束 |
+| `sessionTimedOut` | no | Che VPN 無法完成連線 |
+| `sessionReplaced` | no | Che VPN 無法完成連線 |
+| `sessionEnded` | no | Che VPN 無法完成連線 |
+| `gatewayDenied` | no | Che VPN 無法完成連線 |
+| `timeout` | yes | Che VPN 無法完成連線 |
+
+#### Scenario: A failure is recorded with whether the session was established
+
+- **WHEN** an error is turned into the event that ends the tunnel
+- **THEN** the event records the session as established only when the caller says the error was raised by the data transfer
+
+##### Example: established flag of the tunnel event
+
+| Error | Raised by | Failure code | Error type | Established |
+| ----- | --------- | ------------ | ---------- | ----------- |
+| session ended, error type 6 | the data transfer | `sessionReplaced` | 6 | yes |
+| session ended, error type 6 | an earlier step | `sessionReplaced` | 6 | no |
+| sign-in refusal | an earlier step | `gatewayDenied` | none | no |
+
 
 <!-- @trace
-source: idd-3-gateway-ended-session
-updated: 2026-12-14
+source: idd-4-first-setup-end-of-session
+updated: 2026-12-15
 code:
   - README.md
   - Sources/CheVPNLogin/Entry.swift
   - Sources/CheVPNLogin/Tunnel.swift
-  - Sources/NativePulse/DataPlane.swift
-  - Sources/NativePulse/Wire.swift
-  - Sources/VPNCore/API.swift
-  - Sources/VPNCore/Session.swift
+  - Sources/NativePulse/Authentication.swift
+  - Sources/NativePulse/Configuration.swift
   - Tests/LoginTests/LoginTests.swift
-  - Tests/NativePulseTests/DataPlaneTests.swift
+  - Tests/NativePulseTests/RecoveryTests.swift
 -->
 
 ---
 ### Requirement: A session ended while it is being resumed is classified as ended
 
-When Che VPN resumes a session that was already established and the gateway answers the request for the network plan with a Juniper frame of type 0x93, the session-ended error SHALL be raised with the error type parsed as for the data plane, and the sign-in refusal error SHALL NOT be raised. When any step of the resumption is refused by the gateway (an HTTP 401 or 403 on the upgrade request, or a refusal during the EAP exchange that presents the stored session grant), the session-ended error SHALL be raised with no error type, and the sign-in refusal error SHALL NOT be raised. When a step of the resumption is answered with a fresh sign-in challenge, so that the additional-authentication error would be raised, the session-ended error SHALL be raised with no error type as well, and the stored session grant SHALL NOT be sent again. A device check requested while resuming SHALL keep its own error. When the network plan is requested for a session that has not been established yet, a 0x93 frame SHALL keep raising the sign-in refusal error, and a refusal during a first connection SHALL keep raising the sign-in refusal error. A fresh challenge during a first sign-in SHALL keep raising the additional-authentication error.
+When Che VPN resumes a session that was already established and the gateway answers the request for the network plan with a Juniper frame of type 0x93, the session-ended error SHALL be raised with the error type parsed as for the data plane, and the sign-in refusal error SHALL NOT be raised. When any step of the resumption is refused by the gateway (an HTTP 401 or 403 on the upgrade request, or a refusal during the EAP exchange that presents the stored session grant), the session-ended error SHALL be raised with no error type, and the sign-in refusal error SHALL NOT be raised. When a step of the resumption is answered with a fresh sign-in challenge, so that the additional-authentication error would be raised, the session-ended error SHALL be raised with no error type as well, and the stored session grant SHALL NOT be sent again. A device check requested while resuming SHALL keep its own error. When the network plan is requested for a session that has not been established yet, a 0x93 frame SHALL raise the session-ended error with the error type parsed in the same way, and SHALL NOT raise the sign-in refusal error. A refusal during a first connection SHALL keep raising the sign-in refusal error. A fresh challenge during a first sign-in SHALL keep raising the additional-authentication error.
 
 #### Scenario: The gateway ends a session during resumption
 
-- **WHEN** the plan request of a resumption is answered with a 0x93 frame
-- **THEN** the resumption fails with the session-ended error carrying the parsed error type
+- **WHEN** the plan request of a resumption or of a first tunnel setup is answered with a 0x93 frame
+- **THEN** the request fails with the session-ended error carrying the parsed error type
 
 ##### Example: 0x93 while resuming and while first connecting
 
@@ -206,7 +217,8 @@ When Che VPN resumes a session that was already established and the gateway answ
 | ----- | ------- | ------------ |
 | resuming an established session | `errorType=8 errorString=x\n` | session ended, error type 8 |
 | resuming an established session | `garbage` | session ended, no error type |
-| first tunnel setup | `errorType=8 errorString=x\n` | sign-in refusal |
+| first tunnel setup | `errorType=8 errorString=x\n` | session ended, error type 8 |
+| first tunnel setup | `garbage` | session ended, no error type |
 
 #### Scenario: The gateway refuses a resumption
 
@@ -238,19 +250,20 @@ When Che VPN resumes a session that was already established and the gateway answ
 
 
 <!-- @trace
-source: idd-3-fix3
+source: idd-4-fix1
 updated: 2026-12-15
 code:
-  - README.md
-  - Sources/NativePulse/Authentication.swift
-  - Tests/NativePulseTests/RecoveryTests.swift
-  - Tests/VPNCoreTests/APITests.swift
+  - Sources/CheVPNLogin/Entry.swift
+  - Sources/CheVPNLogin/Tunnel.swift
+  - Sources/NativePulse/Wire.swift
+  - Sources/VPNCore/Session.swift
+  - Tests/LoginTests/LoginTests.swift
 -->
 
 ---
 ### Requirement: The gateway error type is kept with the failure
 
-When an established session fails with the session-ended error, the numeric error type SHALL be stored with the failure in the session state and SHALL appear in the status of that connection as `gateway_error_type`. When no error type was read, or the failure is not an ended session, the status SHALL have no `gateway_error_type` field. The diagnostic line of the failure dialog SHALL show the error type in parentheses after the failure code when one is stored.
+When a session fails with the session-ended error, whether it had been established or the error was raised during a first tunnel setup, the numeric error type SHALL be stored with the failure in the session state and SHALL appear in the status of that connection as `gateway_error_type`. When the failure is `networkCleanup` and the stored state carries the reason the gateway ended the session, the error type SHALL be stored and SHALL appear in the same way. When no error type was read, or the failure is neither an ended session nor such a `networkCleanup`, the status SHALL have no `gateway_error_type` field. The diagnostic line of the failure dialog SHALL show the error type in parentheses when one is stored, after the code of the ended session: the failure code, or the ended-by code when the failure is `networkCleanup`.
 
 #### Scenario: A failed session is reported with its error type
 
@@ -275,24 +288,98 @@ When an established session fails with the session-ended error, the numeric erro
 | `sessionEnded` | none | pulse | `sessionEnded · pulse` |
 | `gatewayDenied` | none | auto | `gatewayDenied · auto` |
 
-<!-- @trace
-source: idd-3-fix1
-updated: 2026-12-14
-code:
-  - README.md
-  - Sources/CheVPNLogin/Entry.swift
-  - Sources/CheVPNLogin/Tunnel.swift
-  - Sources/NativePulse/Authentication.swift
-  - Sources/NativePulse/Configuration.swift
-  - Sources/NativePulse/DataPlane.swift
-  - Sources/VPNCore/Session.swift
-  - Tests/LoginTests/LoginTests.swift
-  - Tests/NativePulseTests/DataPlaneTests.swift
-  - Tests/NativePulseTests/RecoveryTests.swift
-  - Tests/VPNCoreTests/SessionTests.swift
-tests:
-  - scripts/test_mcp.py
--->
+---
+### Requirement: A failed network clean-up keeps the reason the gateway ended the session
+
+When the data transfer of an established session ended with the session-ended error and the network settings were then not restored, the failure code SHALL be `networkCleanup`, and the tunnel event SHALL additionally carry the ended-session code the error type maps to (`sessionTimedOut`, `sessionReplaced` or `sessionEnded`) and the error type when one was read. When the transfer ended in any other way and the settings were not restored, the event SHALL carry neither. When the settings were restored, the event SHALL be the same as before this requirement.
+
+The stored session SHALL keep that code only when the failure is `networkCleanup` and the code is one of the three ended-session codes. The status of the connection SHALL then have the field `ended_by` with that code; in every other case the status SHALL have no `ended_by` field. `next_action` SHALL be the one of `networkCleanup`.
+
+The text that explains such a failure SHALL be the message of `networkCleanup`, an empty line, and one sentence for the ended-by code that says the gateway had ended the session before and why. That sentence SHALL NOT tell the person to reconnect: the clean-up is what the person acts on. The failure dialog SHALL show this text, and its diagnostic line SHALL name both codes, with the error type in parentheses after the ended-by code when one was read. Every reply of the MCP tools that explains the failed status SHALL begin with the same text: the reply of `vpn_status` and of `vpn_wait` for the failed connection, and the reply that refuses `vpn_connect` because of the failure (`vpn_reconnect` is not refused: it starts a new connection, whose status no longer holds the failure).
+
+One function SHALL turn a tunnel event into what is stored (failure code, ended-by code, error type) and what the dialog shows (title, text, diagnostic line), and the code that ends the tunnel SHALL use its result for both.
+
+Known limitation: a process started before the upgrade that introduced the stored field drops it when it writes the state file back.
+
+#### Scenario: The gateway ends a session and the network settings are not restored
+
+- **WHEN** the data transfer ends and the network clean-up reports whether the settings were restored
+- **THEN** the tunnel event is the one the Example gives for that transfer error and clean-up result
+
+##### Example: tunnel event after the data transfer
+
+| Transfer error | Settings restored | Failure | Ended by | Error type |
+| -------------- | ----------------- | ------- | -------- | ---------- |
+| session ended, error type 6 | no | `networkCleanup` | `sessionReplaced` | 6 |
+| session ended, error type 8 | no | `networkCleanup` | `sessionTimedOut` | 8 |
+| session ended, no error type | no | `networkCleanup` | `sessionEnded` | none |
+| none | no | `networkCleanup` | none | none |
+| transport failure | no | `networkCleanup` | none | none |
+| session ended, error type 6 | yes | `sessionReplaced` | none | 6 |
+
+#### Scenario: The status of a failed clean-up is produced
+
+- **WHEN** a failure is recorded with an ended-by code and an error type, and the status of the connection is produced
+- **THEN** the status has the fields the Example gives
+
+##### Example: status fields for a failed clean-up
+
+| Recorded failure | Ended-by code passed | Error type passed | `ended_by` | `gateway_error_type` | `next_action` |
+| ---------------- | -------------------- | ----------------- | ---------- | -------------------- | ------------- |
+| `networkCleanup` | `sessionTimedOut` | 8 | `sessionTimedOut` | 8 | `review_failure` |
+| `networkCleanup` | `sessionEnded` | none | `sessionEnded` | field absent | `review_failure` |
+| `networkCleanup` | none | 9 | field absent | field absent | `review_failure` |
+| `networkCleanup` | `gatewayDenied` | 9 | field absent | field absent | `review_failure` |
+| `gatewayDenied` | `sessionTimedOut` | 8 | field absent | field absent | `check_policy` |
+| `sessionTimedOut` | `sessionTimedOut` | 8 | field absent | 8 | `retry` |
+
+#### Scenario: The failure dialog of a failed clean-up is shown
+
+- **WHEN** the failure dialog is produced for a failure with an ended-by code
+- **THEN** its diagnostic line is the one the Example gives, and its text is the message of the failure, an empty line, and the sentence the Example gives for the ended-by code
+
+##### Example: diagnostic line with an ended-by code
+
+| Failure code | Ended by | Error type | Protocol | Diagnostic line |
+| ------------ | -------- | ---------- | -------- | --------------- |
+| `networkCleanup` | `sessionTimedOut` | 8 | pulse | `networkCleanup · sessionTimedOut (8) · pulse` |
+| `networkCleanup` | `sessionEnded` | none | pulse | `networkCleanup · sessionEnded · pulse` |
+| `networkCleanup` | none | none | auto | `networkCleanup · auto` |
+
+##### Example: sentence for the ended-by code
+
+| Ended-by code | Sentence after the message of `networkCleanup` and an empty line |
+| ------------- | ---------------------------------------------------------------- |
+| `sessionTimedOut` | 在這之前，閘道已經結束這次連線：工作階段已逾時。 |
+| `sessionReplaced` | 在這之前，閘道已經結束這次連線：同一個帳號在別處建立了新的連線。 |
+| `sessionEnded` | 在這之前，閘道已經結束這次連線。 |
+| `gatewayDenied` | no sentence: the text is the message of `networkCleanup` alone |
+
+##### Example: replies that explain a failed clean-up
+
+A connection whose stored failure is `networkCleanup` with the ended-by code `sessionTimedOut` and the error type 8.
+
+| Tool called | Reply code | Reply text begins with the two-part text |
+| ----------- | ---------- | ---------------------------------------- |
+| `vpn_status` | `failed` | yes |
+| `vpn_wait` | `failed` | yes |
+| `vpn_connect` | `retry_required` | yes |
+| `vpn_disconnect` | `unchanged` | no |
+
+#### Scenario: A tunnel event becomes the stored failure and the dialog
+
+- **WHEN** the tunnel ends with an event
+- **THEN** the report made from the event has the values the Example gives, and a disconnected event has no report
+
+##### Example: report of a tunnel event
+
+| Event | Protocol | Failure | Ended by | Error type | Title | Diagnostic line |
+| ----- | -------- | ------- | -------- | ---------- | ----- | --------------- |
+| failed `networkCleanup`, error type 8, established, ended by `sessionTimedOut` | pulse | `networkCleanup` | `sessionTimedOut` | 8 | Che VPN 無法完成連線 | `networkCleanup · sessionTimedOut (8) · pulse` |
+| failed `sessionReplaced`, error type 6, established | pulse | `sessionReplaced` | none | 6 | Che VPN 連線已結束 | `sessionReplaced (6) · pulse` |
+| failed `sessionReplaced`, error type 6, not established | pulse | `sessionReplaced` | none | 6 | Che VPN 無法完成連線 | `sessionReplaced (6) · pulse` |
+| failed `gatewayDenied`, not established | auto | `gatewayDenied` | none | none | Che VPN 無法完成連線 | `gatewayDenied · auto` |
+| disconnected | pulse | no report | | | | |
 
 ---
 ### Requirement: An end-of-session frame that has arrived wins over a transport error of the sender
