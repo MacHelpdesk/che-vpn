@@ -384,13 +384,13 @@ A connection whose stored failure is `networkCleanup` with the ended-by code `se
 ---
 ### Requirement: An end-of-session frame that has arrived wins over a transport error of the sender
 
-While data is being transferred, when the sending side fails with a transport error (the connection was closed or the transport failed) before the reader has finished, Che VPN SHALL wait for the reader. The wait SHALL end when the reader finishes, when the waiting time has passed since the moment the sending side caught the error, or when the transfer is cancelled, whichever comes first. The waiting time is 500 milliseconds unless the caller of the transfer gives another.
+While data is being transferred, when the sending side fails with a transport error (the connection was closed or the transport failed) before the reader has finished, Che VPN SHALL wait for the reader. The wait SHALL end when the reader finishes, when the waiting time has passed since the moment the sending side caught the error, or when the transfer is cancelled, whichever comes first. The waiting time is 500 milliseconds unless the caller of the transfer gives another. When the caller asks for it, the transfer SHALL tell the caller that the wait has started.
 
 The reader SHALL record an end-of-session frame it reads before it raises the session-ended error. When the wait is over and an end-of-session frame was recorded, the transfer SHALL fail with the session-ended error and its parsed error type, whichever of the reader and the timer finished first; no moments are compared. Otherwise the transfer SHALL fail with the transport error of the sender.
 
 An error of the sender that is not one of those two transport errors SHALL be reported at once, and so SHALL an error of the reader that comes before any error of the sender: when the reader itself meets the closed connection, there is nothing to wait for.
 
-Known limitations: nothing in this requirement has been tested against a real gateway, so whether the network layer still delivers a frame that had arrived once a send has failed is not known. When the connection is reset in a way that discards the frame, the reader cannot read it and the transport error is reported. A send failure that the stream reports as a timeout or as a certificate error is not one of the two transport errors and is reported at once (issue #18). The moment the sending side catches its error is later than the moment the send failed in the transport by the time the task takes to resume; no test tells the two apart.
+Known limitations: nothing in this requirement has been tested against a real gateway, so whether the network layer still delivers a frame that had arrived once a send has failed is not known. When the connection is reset in a way that discards the frame, the reader cannot read it and the transport error is reported. A send failure that the stream reports as a timeout or as a certificate error is not one of the two transport errors and is reported at once (issue #18). The moment the sending side catches its error is later than the moment the send failed in the transport by the time the task takes to resume; no test tells the two apart. When the reader fails with another error just before the sender but the failure of the sender is seen first, the transport error of the sender is reported, at once. A session runs one transfer: the recorded frame is not cleared, and a resumed connection uses a new session.
 
 #### Scenario: The gateway sends an end-of-session frame and closes the connection
 
@@ -399,7 +399,7 @@ Known limitations: nothing in this requirement has been tested against a real ga
 
 ##### Example: send failure followed by an end-of-session frame
 
-The transfer runs with a waiting time of 1000 ms. Times are counted from the failed send.
+The transfer runs with a waiting time of 1000 ms unless a row says otherwise. Frames arrive, and the transfer is cancelled, the stated time after the transfer has said that it is waiting.
 
 | Send fails with | Arrives afterwards | The transfer fails with |
 | --------------- | ------------------ | ----------------------- |
@@ -407,9 +407,10 @@ The transfer runs with a waiting time of 1000 ms. Times are counted from the fai
 | transport failure | `errorType=6 errorString=x\n` after 100 ms | session ended, error type 6 |
 | connection closed | nothing | connection closed |
 | transport failure | nothing | transport failure |
-| connection closed | a frame of an unsupported type after 100 ms | connection closed |
-| connection closed | `errorType=8 errorString=x\n` after 1300 ms | connection closed |
-| connection closed | nothing; the transfer is cancelled after 100 ms | connection closed, less than 700 ms after the failed send |
+| transport failure | a frame of an unsupported type after 100 ms | transport failure |
+| transport failure | `errorType=8 errorString=x\n` after 2000 ms | transport failure |
+| transport failure | nothing; the transfer is cancelled after 100 ms | transport failure, less than 700 ms after the failed send |
+| transport failure | nothing; no waiting time is given | transport failure, no earlier than 500 ms after the failed send |
 
 #### Scenario: An error that is not a transport error of the sender
 
