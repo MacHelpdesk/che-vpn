@@ -54,12 +54,17 @@ private final class Home {
     }
 
     /// A release archive with stand-ins for the three programs. `change` edits the directory before it is packed.
-    func archive(_ version: String, change: (URL) throws -> Void = { _ in }) throws -> URL {
+    func archive(_ version: String, app: String? = nil, change: (URL) throws -> Void = { _ in }) throws -> URL {
         let package = url.appendingPathComponent("package")
         try write(Self.program(version), to: package.appendingPathComponent("che-vpn"))
         for name in ["che-vpn-login", "che-vpn-tunnel"] {
             try write("#!/bin/sh\n", to: package.appendingPathComponent("Che VPN.app/Contents/MacOS/\(name)"))
         }
+        try write(
+            """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>\(app ?? version)</string></dict></plist>
+            """, to: package.appendingPathComponent("Che VPN.app/Contents/Info.plist"))
         try change(package)
         let file = url.appendingPathComponent("release.zip")
         let zip = Process()
@@ -135,7 +140,7 @@ func theLauncherStartsAVersionThatIsNewEnough(installed: String?, downloads: Boo
 // spec-example: claude-code-plugin / refused releases
 @Test(arguments: [
     "download fails", "not an archive", "extra file", "link inside", "path out of the directory", "program missing",
-    "another version inside", "not signed by the publisher", "not notarized",
+    "another version inside", "application of another version", "not signed by the publisher", "not notarized",
 ])
 func aReleaseThatFailsACheckIsNotInstalled(_ flaw: String) throws {
     let home = try Home()
@@ -143,7 +148,10 @@ func aReleaseThatFailsACheckIsNotInstalled(_ flaw: String) throws {
     let before = home.installed
     let login = "Che VPN.app/Contents/MacOS/che-vpn-login"
     var stubs = accepts
-    let archive = try home.archive(flaw == "another version inside" ? "0.3.9" : "0.4.0") { package in
+    let archive = try home.archive(
+        flaw == "another version inside" ? "0.3.9" : "0.4.0",
+        app: flaw == "application of another version" ? "0.3.9" : nil
+    ) { package in
         let files = FileManager.default
         switch flaw {
         case "extra file": try home.write("x", to: package.appendingPathComponent("install.sh"))
@@ -180,33 +188,52 @@ func aReleaseThatFailsACheckIsNotInstalled(_ flaw: String) throws {
 }
 
 // spec-example: claude-code-plugin / the directory of the release exists already
-@Test(arguments: [true, false]) func anExistingDirectoryIsCheckedBeforeItIsUsed(sound: Bool) throws {
+@Test(arguments: ["sound", "not signed", "program of another version", "application of another version", "others can write"])
+func anExistingDirectoryIsCheckedBeforeItIsUsed(_ state: String) throws {
     let home = try Home()
     let archive = try home.archive("0.4.0")
     #expect(try home.run(delivers(archive) + accepts).status == 0)
     let build = URL(fileURLWithPath: try FileManager.default.destinationOfSymbolicLink(atPath: home.active.path))
     try FileManager.default.removeItem(at: home.active)
     try FileManager.default.removeItem(at: home.command)
-    let mark = build.appendingPathComponent("mark")
-    if !sound { try home.write("changed", to: mark) }
+    let plist = build.appendingPathComponent("Che VPN.app/Contents/Info.plist")
+    switch state {
+    case "not signed": try home.write("changed", to: build.appendingPathComponent("mark"))
+    case "program of another version":
+        try home.write(Home.program("0.3.9"), to: build.appendingPathComponent("che-vpn"))
+    case "application of another version":
+        let text = try String(contentsOf: plist, encoding: .utf8)
+        try home.write(text.replacingOccurrences(of: "0.4.0", with: "0.3.9"), to: plist)
+    case "others can write":
+        try FileManager.default.setAttributes([.posixPermissions: 0o666], ofItemAtPath: plist.path)
+    default: break
+    }
     let result = try home.run(delivers(archive) + "verify() { [ ! -e \"$1/mark\" ]; }; ")
+    let sound = state == "sound"
     #expect(result.status == (sound ? 0 : 1))
     #expect(result.output == (sound ? "SERVING 0.4.0\n" : ""))
     #expect(FileManager.default.fileExists(atPath: home.active.path) == sound)
-    #expect(FileManager.default.fileExists(atPath: mark.path) == !sound)
+    #expect(FileManager.default.fileExists(atPath: plist.path))
 }
 
-// spec-example: claude-code-plugin / a set-user-id program in the release
-@Test func anInstalledProgramHasNoSpecialPermissions() throws {
+// spec-example: claude-code-plugin / permissions of the installed files
+@Test(arguments: [(0o4755, 0o755), (0o777, 0o755), (0o666, 0o644), (0o700, 0o755)])
+func installedFilesCanBeChangedOnlyByTheirOwner(packed: Int, installed: Int) throws {
     let home = try Home()
     let tunnel = "Che VPN.app/Contents/MacOS/che-vpn-tunnel"
-    let archive = try home.archive("0.4.0") {
-        try FileManager.default.setAttributes(
-            [.posixPermissions: 0o4755], ofItemAtPath: $0.appendingPathComponent(tunnel).path)
+    let archive = try home.archive("0.4.0") { package in
+        for item in [tunnel, "Che VPN.app/Contents/MacOS"] where item == tunnel || packed == 0o777 {
+            try FileManager.default.setAttributes(
+                [.posixPermissions: packed], ofItemAtPath: package.appendingPathComponent(item).path)
+        }
     }
     #expect(try home.run(delivers(archive) + accepts).status == 0)
-    let path = home.active.resolvingSymlinksInPath().appendingPathComponent(tunnel).path
-    #expect(try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int == 0o755)
+    let root = home.active.resolvingSymlinksInPath()
+    func mode(_ item: String) throws -> Int? {
+        try FileManager.default.attributesOfItem(atPath: root.appendingPathComponent(item).path)[.posixPermissions] as? Int
+    }
+    #expect(try mode(tunnel) == installed)
+    for directory in ["", "Che VPN.app", "Che VPN.app/Contents/MacOS"] { #expect(try mode(directory) == 0o755) }
 }
 
 // spec-example: claude-code-plugin / identity of the programs

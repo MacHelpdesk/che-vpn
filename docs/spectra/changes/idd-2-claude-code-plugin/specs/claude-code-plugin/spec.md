@@ -60,7 +60,7 @@ The launcher SHALL read the version of the program at `~/.local/bin/che-vpn`. Wh
 
 ### Requirement: A release is installed only after every check
 
-Before it installs a release the launcher SHALL check that the archive contains only the program `che-vpn` and the application `Che VPN.app`, without links and without names that lead out of the directory; that the three programs are present; that each carries a Developer ID signature of the publisher's team `6W377FS7BS` under its own identifier; that the program and the application are notarized; and that the program reports the version that was asked for. The download SHALL use HTTPS only. When a check fails, the launcher SHALL end with exit status 1, SHALL start no program, an older installed one included, SHALL leave the installation as it was, SHALL remove what it downloaded, and SHALL say what failed and where the manual installation is described. There SHALL be no setting that skips a check.
+Before it installs a release the launcher SHALL check that the archive contains only the program `che-vpn` and the application `Che VPN.app`, without links and without names that lead out of the directory; that the three programs are present; that each carries a Developer ID signature of the publisher's team `6W377FS7BS` under its own identifier; that the program and the application are notarized; and that both the program and the application are of the version that was asked for, because an older part can carry a good signature too. Nobody but the owner SHALL be able to change an installed file: the permissions in the archive are covered by no signature and SHALL NOT be kept. The download SHALL use HTTPS only. When a check fails, the launcher SHALL end with exit status 1, SHALL start no program, an older installed one included, SHALL leave the installation as it was, SHALL remove what it downloaded, and SHALL say what failed and where the manual installation is described. There SHALL be no setting that skips a check.
 
 No executable check: that the release of the publisher passes these checks needs a signed and notarized release, which the third part of issue #2 creates; that the address of the download is the HTTPS address of this repository and that no setting skips a check is reviewed by reading plugin/scripts/serve.sh.
 
@@ -79,7 +79,8 @@ No executable check: that the release of the publisher passes these checks needs
 | a program is a link |
 | a name leads out of the directory |
 | a program is missing |
-| another version is inside |
+| the program is of another version |
+| the application is of another version |
 | not signed by the publisher |
 | signed, but not notarized |
 
@@ -96,20 +97,23 @@ No executable check: that the release of the publisher passes these checks needs
 | `Che VPN.app` | `org.psychquant.che-vpn.login` | `6W377FS7BS` | yes |
 | `che-vpn-tunnel` inside the application | `org.psychquant.che-vpn.tunnel` | `6W377FS7BS` | with the application |
 
-#### Scenario: A program in the release asks for special permissions
+#### Scenario: The archive carries permissions of its own
 
-- **WHEN** a program in the archive has the set-user-id bit
-- **THEN** the installed program does not have it
+- **WHEN** a file in the archive has the permissions of the Example
+- **THEN** the installed file and every directory have permissions that let only the owner write
 
-##### Example: a set-user-id program in the release
+##### Example: permissions of the installed files
 
-| Permissions in the archive | Permissions after the installation |
-| -------------------------- | ---------------------------------- |
-| 4755 | 755 |
+| File in the archive | Installed file | Directories |
+| ------------------- | -------------- | ----------- |
+| 4755 | 755 | 755 |
+| 777, its directory too | 755 | 755 |
+| 666 | 644 | 755 |
+| 700 | 755 | 755 |
 
 ### Requirement: The launcher replaces only what Che VPN installed
 
-The launcher SHALL use the layout of `make install`: a directory `che-vpn-build-` followed by sixteen hexadecimal digits in `~/.local/libexec`, the link `~/.local/libexec/che-vpn` to it, and the link `~/.local/bin/che-vpn` to the program. It SHALL replace these two links only when they are missing or point to such an installation, and SHALL decide this before it downloads anything. A directory of the same name that exists already SHALL pass the signature checks before it is used.
+The launcher SHALL use the layout of `make install`: a directory `che-vpn-build-` followed by sixteen hexadecimal digits in `~/.local/libexec`, the link `~/.local/libexec/che-vpn` to it, and the link `~/.local/bin/che-vpn` to the program. It SHALL replace these two links only when they are missing or point to such an installation, and SHALL decide this before it downloads anything. A directory of the same name that exists already SHALL pass the same checks of signatures and versions before it is used, and SHALL be refused when another account owns or can write anything in it.
 
 #### Scenario: Something else is in the place of a link
 
@@ -128,11 +132,14 @@ The launcher SHALL use the layout of `make install`: a directory `che-vpn-build-
 #### Scenario: The directory of the release is there already
 
 - **WHEN** the release was unpacked before and the links are missing
-- **THEN** the directory is used only when it passes the signature checks
+- **THEN** the directory is used only when it passes the checks
 
 ##### Example: the directory of the release exists already
 
 | Directory | Result |
 | --------- | ------ |
 | passes the checks | the links are made and the program is started |
-| does not pass | exit status 1, no links, the directory is left for the person to look at |
+| not signed by the publisher | exit status 1, no links, the directory is left for the person to look at |
+| the program is of another version | the same |
+| the application is of another version | the same |
+| other accounts can write a file in it | the same |

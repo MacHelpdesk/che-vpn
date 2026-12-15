@@ -56,7 +56,8 @@ download() { # version file
         --output "$2" "https://github.com/$REPO/releases/download/v$1/che-vpn-$1-macos.zip" >&2
 }
 
-# Only the two expected items, and nothing that points elsewhere. unzip drops a set-user-id bit unless asked to keep it.
+# Only the two expected items, and nothing that points elsewhere. The permissions are set here: those in the archive
+# are not covered by any signature, and one of these programs is later run with administrator rights.
 unpack() { # file directory
     local names
     names="$(zipinfo -1 "$1" 2>/dev/null)" || return 1
@@ -64,6 +65,7 @@ unpack() { # file directory
     if grep -qvE '^(che-vpn|Che VPN\.app/.*)$' <<<"$names"; then return 1; fi
     unzip -q "$1" -d "$2" >&2 || return 1
     [ -z "$(find "$2" ! -type f ! -type d)" ] || return 1
+    chmod -R u=rwX,go=rX "$2" || return 1
     [ -f "$2/che-vpn" ] && [ -f "$2/Che VPN.app/Contents/MacOS/che-vpn-login" ] &&
         [ -f "$2/Che VPN.app/Contents/MacOS/che-vpn-tunnel" ]
 }
@@ -85,6 +87,21 @@ verify() { # directory
     signed_as "$1/che-vpn" org.psychquant.che-vpn.cli && signed_as "$app" org.psychquant.che-vpn.login &&
         signed_as "$app/Contents/MacOS/che-vpn-tunnel" org.psychquant.che-vpn.tunnel &&
         notarized "$1/che-vpn" && notarized "$app"
+}
+
+application_version() { # directory
+    plutil -extract CFBundleShortVersionString raw -o - "$1/Che VPN.app/Contents/Info.plist" 2>/dev/null
+}
+
+# Everything a directory has to pass before it is used: signatures first, then that both parts are the version asked
+# for (an older part can carry a good signature too), and that nobody else can change it.
+accept() { # directory version
+    verify "$1" || { say "沒有通過簽章或公證檢查。"; return 1; }
+    [ "$(program_version "$1/che-vpn")" = "$2" ] && [ "$(application_version "$1")" = "$2" ] || {
+        say "內容不是 $2 版。"
+        return 1
+    }
+    [ -z "$(find "$1" \( ! -user "$(id -u)" -o -perm +022 \))" ] || { say "其他帳號可以改寫裡面的檔案。"; return 1; }
 }
 
 # A link made by an installation of Che VPN, or nothing at all. Anything else belongs to someone else.
@@ -117,12 +134,11 @@ install_release() { # version
     say "正在下載 Che VPN $1…"
     download "$1" "$archive" || fail "下載 Che VPN $1 失敗。請確認網路，以及這個版本已經發布。"
     mkdir "$WORK/package" && unpack "$archive" "$WORK/package" || fail "下載的檔案內容不符，已刪除。"
-    verify "$WORK/package" || fail "下載的檔案沒有通過簽章或公證檢查，已刪除。"
-    [ "$(program_version "$WORK/package/che-vpn")" = "$1" ] || fail "下載的程式不是 $1 版，已刪除。"
+    accept "$WORK/package" "$1" || fail "下載的檔案不能使用，已刪除。"
     digest="$(shasum -a 256 "$archive" | cut -c1-16)"
     destination="$BASE/che-vpn-build-$digest"
     if [ -e "$destination" ]; then
-        verify "$destination" || fail "$destination 已存在，而且沒有通過簽章檢查。請移除後再試。"
+        accept "$destination" "$1" || fail "$destination 已存在，而且不能使用。請移除後再試。"
     else
         mv "$WORK/package" "$destination" || fail "無法放到安裝目錄。"
     fi
