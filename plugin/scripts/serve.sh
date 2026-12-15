@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/bash -p
 # Starts Che VPN as an MCP server for Claude Code. Installs the release that belongs to this plugin first when
 # the installed version is missing or older.
 #
@@ -6,21 +6,28 @@
 # What is installed here is later run with administrator rights, so nothing that fails a check is kept or
 # started, and an older installed version is never used instead.
 # There is no switch to skip a check. The tests load this file and replace single functions.
+#
+# Runs with -p: bash then takes no functions and no start file from the environment. Either could stand in for
+# codesign, and a script cannot undo a start file that has been read before its first line.
 set -uo pipefail
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 # Personal defaults of the tools used below. They could change what a check sees.
-unset GREP_OPTIONS GREP_COLOR UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT BASH_ENV ENV CDPATH
+unset GREP_OPTIONS GREP_COLOR UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT CDPATH
 
 REPO="PsychQuant/che-vpn"
 TEAM="6W377FS7BS"
 PLUGIN="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BASE="${HOME:-}/.local/libexec"
+# Without doubled slashes, as make install writes the path into its links. Empty when there is no home directory.
+PERSON="$(cd "${HOME:-/nonexistent}" 2>/dev/null && pwd)"
+PERSON="/${PERSON#"${PERSON%%[!/]*}"}"
+BASE="$PERSON/.local/libexec"
 ACTIVE="$BASE/che-vpn"
-CLI="${HOME:-}/.local/bin/che-vpn"
+CLI="$PERSON/.local/bin/che-vpn"
 DIGITS='[0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
 WORK=""
 DOWNLOAD=""
+HOLDER=""
 
 say() { printf 'che-vpn: %s\n' "$1" >&2; }
 fail() {
@@ -30,6 +37,7 @@ fail() {
 }
 cleanup() {
     [ -z "$DOWNLOAD" ] || kill "$DOWNLOAD" 2>/dev/null
+    [ -z "$HOLDER" ] || kill "$HOLDER" 2>/dev/null
     [ -z "$WORK" ] || rm -rf "$WORK"
 }
 # Left by a launcher that was killed and could not clean up. Its process number is in the name.
@@ -69,23 +77,25 @@ older() {
 }
 
 download() { # version file
+    # Always runs as a process of its own. exec: the signal that ends it then reaches curl itself.
     # -q comes first: the settings file of the person is not read.
-    curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 300 \
+    exec curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 300 \
         --output "$2" "https://github.com/$REPO/releases/download/v$1/che-vpn-$1-macos.zip" >&2
 }
 
 # Only the two expected items, and nothing that points elsewhere. The permissions are set here: those in the archive
 # are not covered by any signature, and one of these programs is later run with administrator rights.
 unpack() { # file directory
-    local names
+    local names others programs
+    programs="$2/Che VPN.app/Contents/MacOS"
     names="$(zipinfo -1 "$1" 2>/dev/null)" || return 1
     if grep -qE '^/|(^|/)\.\.(/|$)' <<<"$names"; then return 1; fi
     if grep -qvE '^(che-vpn|Che VPN\.app/.*)$' <<<"$names"; then return 1; fi
-    unzip -q "$1" -d "$2" >&2 || return 1
-    [ -z "$(find "$2" ! -type f ! -type d)" ] || return 1
-    chmod -R u=rwX,go=rX "$2" || return 1
-    [ -f "$2/che-vpn" ] && [ -f "$2/Che VPN.app/Contents/MacOS/che-vpn-login" ] &&
-        [ -f "$2/Che VPN.app/Contents/MacOS/che-vpn-tunnel" ]
+    unzip -q "$1" -d "$2" >&2 && chmod -R u+rwX "$2" || return 1
+    others="$(find "$2" ! -type f ! -type d)" && [ -z "$others" ] || return 1
+    [ -f "$2/che-vpn" ] && [ -f "$programs/che-vpn-login" ] && [ -f "$programs/che-vpn-tunnel" ] || return 1
+    find "$2" -type d -exec chmod 755 {} + && find "$2" -type f -exec chmod 644 {} + &&
+        chmod 755 "$2/che-vpn" "$programs/che-vpn-login" "$programs/che-vpn-tunnel"
 }
 
 requirement() { # identifier
@@ -111,78 +121,119 @@ application_version() { # directory
     plutil -extract CFBundleShortVersionString raw -o - "$1/Che VPN.app/Contents/Info.plist" 2>/dev/null
 }
 
-# Everything a directory has to pass before it is used: signatures first, then that both parts are the version asked
-# for (an older part can carry a good signature too), and that nobody else can change it.
+# True when nobody else owns or can write the item, or anything in it.
+private_to_person() { # path [find option...]
+    local path="$1" others
+    shift
+    others="$(find "$path" "$@" \( ! -user "$(id -u)" -o -perm +022 \))" && [ -z "$others" ]
+}
+
+# Everything a directory has to pass before it is used. Nothing in it is run before it is known that nobody else can
+# change it and that the publisher signed it. Both parts have to be the version asked for: an older part can carry a
+# good signature too.
 accept() { # directory version
     [ -d "$1" ] && [ ! -L "$1" ] || { say "安裝目錄是連結。"; return 1; }
+    private_to_person "$1" || { say "其他帳號可以改寫裡面的檔案。"; return 1; }
     verify "$1" || { say "沒有通過簽章或公證檢查。"; return 1; }
     [ "$(program_version "$1/che-vpn")" = "$2" ] && [ "$(application_version "$1")" = "$2" ] || {
         say "內容不是 $2 版。"
         return 1
     }
-    [ -z "$(find "$1" \( ! -user "$(id -u)" -o -perm +022 \))" ] || { say "其他帳號可以改寫裡面的檔案。"; return 1; }
 }
 
-# A link made by an installation of Che VPN, or nothing at all. Anything else belongs to someone else.
-replaceable() { # link pattern
-    if [ -L "$1" ]; then
+# The two links of an installation. Each may be missing; anything else in its place belongs to someone else.
+links_are_ours() {
+    if [ -L "$ACTIVE" ]; then
         # shellcheck disable=SC2053
-        [[ "$(readlink "$1")" == $2 ]]
+        [[ "$(readlink "$ACTIVE")" == "$BASE"/che-vpn-build-$DIGITS$DIGITS$DIGITS$DIGITS ]]
     else
-        [ ! -e "$1" ]
-    fi
+        [ ! -e "$ACTIVE" ]
+    fi || fail "$ACTIVE 不是 Che VPN 建立的連結，沒有覆寫。"
+    if [ -L "$CLI" ]; then [ "$(readlink "$CLI")" = "$ACTIVE/che-vpn" ]; else [ ! -e "$CLI" ]; fi ||
+        fail "$CLI 不是 Che VPN 建立的連結，沒有覆寫。"
 }
 link() { # target link
-    local pending
-    pending="$WORK/link"
-    ln -s "$1" "$pending" && mv -fh "$pending" "$2" || {
-        rm -f "$pending"
+    rm -f "$WORK/link"
+    ln -s "$1" "$WORK/link" && mv -fh "$WORK/link" "$2"
+}
+
+# One launcher at a time changes the installation. The lock belongs to a process that ends when this launcher does,
+# however it ends, because it reads from a pipe that only this launcher keeps open.
+lock() {
+    local tries
+    mkfifo "$WORK/hold" && exec 4<>"$WORK/hold" || return 1
+    lockf -s -k -t 60 "$BASE/.che-vpn-install.lock" /bin/sh -c ': >"$0/held"; exec cat "$0/hold" >/dev/null' "$WORK" \
+        3>&- 4>&- &
+    HOLDER=$!
+    for ((tries = 0; tries < 700; tries++)); do
+        [ ! -e "$WORK/held" ] || return 0
+        kill -0 "$HOLDER" 2>/dev/null || break
+        sleep 0.1
+    done
+    return 1
+}
+
+# Makes the directory the active version. The link of the command comes first: it leads through the other link, so
+# that replacing that one link is the moment at which everything changes.
+publish() { # directory
+    local made=""
+    if [ ! -L "$CLI" ]; then
+        link "$ACTIVE/che-vpn" "$CLI" || return 1
+        made=yes
+    fi
+    [ -z "$1" ] || link "$1" "$ACTIVE" || {
+        [ -z "$made" ] || rm -f "$CLI"
         return 1
     }
 }
 
 install_release() { # version
     local archive digest destination present
-    replaceable "$ACTIVE" "$BASE/che-vpn-build-$DIGITS$DIGITS$DIGITS$DIGITS" ||
-        fail "$ACTIVE 不是 Che VPN 建立的連結，沒有覆寫。"
-    replaceable "$CLI" "$ACTIVE/che-vpn" || fail "$CLI 不是 Che VPN 建立的連結，沒有覆寫。"
+    umask 022
     mkdir -p "$BASE" "$(dirname "$CLI")" || fail "無法建立安裝目錄。"
+    private_to_person "$BASE" -maxdepth 0 || fail "其他帳號可以改寫 $BASE，沒有安裝。"
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM PIPE
     remove_leftovers
     WORK="$(mktemp -d "$BASE/.che-vpn-download.$$.XXXXXX")" || fail "無法建立暫存目錄。"
-    archive="$WORK/release.zip"
-    say "正在下載 Che VPN $1…"
-    # In the background, so that a signal ends the wait at once and not when the download is over.
-    # It does not keep the output for the server open, should this launcher be killed.
-    download "$1" "$archive" 3>&- &
-    DOWNLOAD=$!
-    wait "$DOWNLOAD" || fail "下載 Che VPN $1 失敗。請確認網路，以及這個版本已經發布。"
-    DOWNLOAD=""
-    mkdir "$WORK/package" && unpack "$archive" "$WORK/package" || fail "下載的檔案內容不符，已刪除。"
-    accept "$WORK/package" "$1" || fail "下載的檔案不能使用，已刪除。"
-    digest="$(shasum -a 256 "$archive" | cut -c1-16)"
-    [[ "$digest" =~ ^[0-9a-f]{16}$ ]] || fail "無法計算檔案的摘要。"
-    destination="$BASE/che-vpn-build-$digest"
+    present="$(program_version "$ACTIVE/che-vpn")"
+    if [ -z "$present" ] || older "$present" "$1"; then
+        archive="$WORK/release.zip"
+        say "正在下載 Che VPN $1…"
+        # In the background, so that a signal ends the wait at once and not when the download is over.
+        # It does not keep the output for the server open, should this launcher be killed.
+        download "$1" "$archive" 3>&- &
+        DOWNLOAD=$!
+        wait "$DOWNLOAD" || fail "下載 Che VPN $1 失敗。請確認網路，以及這個版本已經發布。"
+        DOWNLOAD=""
+        mkdir "$WORK/package" && unpack "$archive" "$WORK/package" || fail "下載的檔案內容不符，已刪除。"
+        accept "$WORK/package" "$1" || fail "下載的檔案不能使用，已刪除。"
+        digest="$(shasum -a 256 "$archive" | cut -c1-16)"
+        [[ "$digest" =~ ^[0-9a-f]{16}$ ]] || fail "無法計算檔案的摘要。"
+        destination="$BASE/che-vpn-build-$digest"
+    fi
+
+    lock || fail "另一個啟動程式正在安裝，等不到它完成。"
+    links_are_ours
+    # Another launcher may have installed this version or a newer one meanwhile. That one stays.
+    present="$(program_version "$ACTIVE/che-vpn")"
+    if [ -n "$present" ] && ! older "$present" "$1"; then
+        publish "" || fail "無法更新連結。"
+        return
+    fi
     if [ ! -e "$destination" ] && [ ! -L "$destination" ]; then
         mv "$WORK/package" "$destination" || fail "無法放到安裝目錄。"
-        # Another launcher was faster with the same release: mv then put this copy inside its directory.
-        [ ! -e "$destination/package" ] || rm -rf "$destination/package"
     fi
     accept "$destination" "$1" || fail "$destination 已存在，而且不能使用。請移除後再試。"
-    # Another launcher may have installed a newer version meanwhile. It stays.
-    present="$(program_version "$CLI")"
-    if [ -z "$present" ] || older "$present" "$1"; then
-        link "$destination" "$ACTIVE" && link "$ACTIVE/che-vpn" "$CLI" || fail "無法更新連結。"
-        say "已安裝 Che VPN $1。使用中的連線不受影響，下次連線才使用新版。"
-    fi
+    publish "$destination" || fail "無法更新連結，沒有改變使用中的版本。"
+    say "已安裝 Che VPN $1。使用中的連線不受影響，下次連線才使用新版。"
 }
 
 main() {
-    local wanted installed system
+    local wanted installed system mask
     # Standard output is kept for the server: anything a tool below should print goes to standard error.
     exec 3>&1 1>&2
-    [ -n "${HOME:-}" ] || fail "沒有設定家目錄。"
+    [ "$PERSON" != / ] || fail "沒有設定家目錄。"
     [ "$(user_id)" != 0 ] || fail "請不要以系統管理員身分執行。"
     system="$(system_version 2>/dev/null)"
     [[ "$system" =~ ^([0-9]+)(\.|$) ]] && ((BASH_REMATCH[1] >= 14)) || fail "需要 macOS 14 以上。"
@@ -190,7 +241,11 @@ main() {
     [[ "$wanted" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "讀不到 plugin 的版本。"
     installed="$(program_version "$CLI")"
     if [ -z "$installed" ] || older "$installed" "$wanted"; then
+        links_are_ours
+        mask="$(umask)"
         install_release "$wanted"
+        umask "$mask"
+        exec 4>&-
         cleanup
         trap - EXIT HUP INT TERM PIPE
         installed="$(program_version "$CLI")"
