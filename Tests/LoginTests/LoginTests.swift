@@ -253,6 +253,14 @@ private func session(
     #expect(replaced.title == "Che VPN 連線已結束")
     #expect(replaced.diagnostic == "sessionReplaced (6) · pulse")
     #expect(replaced.text == Failure.sessionReplaced.message)
+    // The same code before the session was established: the title says so, the rest is the same.
+    let early = try #require(
+        FailureAlert.report(.failed(.sessionReplaced, gatewayErrorType: 6, established: false), transport: .pulse))
+    #expect(early.title == "Che VPN 無法完成連線")
+    #expect(early.failure == .sessionReplaced)
+    #expect(early.endedBy == nil)
+    #expect(early.gatewayErrorType == 6)
+    #expect(early.diagnostic == "sessionReplaced (6) · pulse")
     let refused = try #require(
         FailureAlert.report(.failed(.gatewayDenied, established: false), transport: .auto))
     #expect(refused.failure == .gatewayDenied)

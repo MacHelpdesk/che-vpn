@@ -88,6 +88,7 @@ A connection whose stored failure is `networkCleanup` with the ended-by code `se
 | ----- | -------- | ------- | -------- | ---------- | ----- | --------------- |
 | failed `networkCleanup`, error type 8, established, ended by `sessionTimedOut` | pulse | `networkCleanup` | `sessionTimedOut` | 8 | Che VPN 無法完成連線 | `networkCleanup · sessionTimedOut (8) · pulse` |
 | failed `sessionReplaced`, error type 6, established | pulse | `sessionReplaced` | none | 6 | Che VPN 連線已結束 | `sessionReplaced (6) · pulse` |
+| failed `sessionReplaced`, error type 6, not established | pulse | `sessionReplaced` | none | 6 | Che VPN 無法完成連線 | `sessionReplaced (6) · pulse` |
 | failed `gatewayDenied`, not established | auto | `gatewayDenied` | none | none | Che VPN 無法完成連線 | `gatewayDenied · auto` |
 | disconnected | pulse | no report | | | | |
 
