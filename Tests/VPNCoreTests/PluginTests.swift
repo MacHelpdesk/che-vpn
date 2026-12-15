@@ -77,7 +77,11 @@ private final class Home {
         return file
     }
 
-    func run(_ stubs: String = "", wanted: String = "0.4.0") throws -> Outcome {
+    /// `during` gets the process while it runs.
+    func run(
+        _ stubs: String = "", wanted: String = "0.4.0", environment: [String: String] = [:],
+        during: (Process) throws -> Void = { _ in }
+    ) throws -> Outcome {
         let process = Process()
         let output = Pipe()
         let messages = url.appendingPathComponent("messages")
@@ -90,11 +94,12 @@ private final class Home {
                 + "download() { return 22; }; \(stubs)\nmain",
             "test", launcher.path,
         ]
-        process.environment = ["HOME": url.path, "TMPDIR": url.path]
+        process.environment = environment.merging(["HOME": url.path, "TMPDIR": url.path]) { $1 }
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = try FileHandle(forWritingTo: messages)
         try process.run()
+        try during(process)
         let data = try output.fileHandleForReading.readToEnd() ?? Data()
         process.waitUntilExit()
         return Outcome(
@@ -109,7 +114,8 @@ private final class Home {
 }
 
 private func delivers(_ archive: URL) -> String { "download() { echo \"$1\" >>\"$HOME/asked\"; cp '\(archive.path)' \"$2\"; }; " }
-private let accepts = "verify() { :; }; "
+// It also prints something: a tool that does so must not reach the output for the server.
+private let accepts = "verify() { echo noise; }; "
 
 // spec-example: claude-code-plugin / which program is started
 @Test(arguments: [
@@ -188,7 +194,7 @@ func aReleaseThatFailsACheckIsNotInstalled(_ flaw: String) throws {
 }
 
 // spec-example: claude-code-plugin / the directory of the release exists already
-@Test(arguments: ["sound", "not signed", "program of another version", "application of another version", "others can write"])
+@Test(arguments: ["sound", "not signed", "program of another version", "application of another version", "others can write", "a link"])
 func anExistingDirectoryIsCheckedBeforeItIsUsed(_ state: String) throws {
     let home = try Home()
     let archive = try home.archive("0.4.0")
@@ -206,6 +212,10 @@ func anExistingDirectoryIsCheckedBeforeItIsUsed(_ state: String) throws {
         try home.write(text.replacingOccurrences(of: "0.4.0", with: "0.3.9"), to: plist)
     case "others can write":
         try FileManager.default.setAttributes([.posixPermissions: 0o666], ofItemAtPath: plist.path)
+    case "a link":
+        let elsewhere = home.url.appendingPathComponent("elsewhere")
+        try FileManager.default.moveItem(at: build, to: elsewhere)
+        try FileManager.default.createSymbolicLink(atPath: build.path, withDestinationPath: elsewhere.path)
     default: break
     }
     let result = try home.run(delivers(archive) + "verify() { [ ! -e \"$1/mark\" ]; }; ")
@@ -260,7 +270,7 @@ func installedFilesCanBeChangedOnlyByTheirOwner(packed: Int, installed: Int) thr
 }
 
 // spec-example: claude-code-plugin / files that belong to someone else
-@Test(arguments: ["command is a file", "command links elsewhere", "active is a directory", "active links elsewhere"])
+@Test(arguments: ["command is a file", "command links elsewhere", "active is a directory", "active links elsewhere", "active links past a build directory"])
 func theLauncherDoesNotReplaceWhatItDidNotCreate(_ obstacle: String) throws {
     let home = try Home()
     let files = FileManager.default
@@ -272,6 +282,9 @@ func theLauncherDoesNotReplaceWhatItDidNotCreate(_ obstacle: String) throws {
     switch obstacle {
     case "command is a file": try home.write("mine", to: place)
     case "active is a directory": try files.createDirectory(at: place, withIntermediateDirectories: true)
+    case "active links past a build directory":
+        try files.createSymbolicLink(
+            atPath: place.path, withDestinationPath: home.libexec.path + "/che-vpn-build-0000000000000000/../../mine")
     default: try files.createSymbolicLink(atPath: place.path, withDestinationPath: mine.path)
     }
     let before = try files.attributesOfItem(atPath: place.path)[.systemFileNumber] as? Int
@@ -305,10 +318,84 @@ func theLauncherStopsBeforeDoingAnything(stub: String, message: String) throws {
     let manifest = try object(".claude-plugin/plugin.json")
     #expect(manifest["name"] as? String == "che-vpn")
     #expect(manifest["version"] as? String == Command.version)
-    let server = try #require((try object(".mcp.json")["mcpServers"] as? [String: [String: Any]])?["vpn"])
+    let servers = try #require(try object(".mcp.json")["mcpServers"] as? [String: [String: Any]])
+    #expect(Array(servers.keys) == ["vpn"])
+    let server = try #require(servers["vpn"])
     #expect(server["command"] as? String == "/bin/bash")
     #expect(server["args"] as? [String] == ["${CLAUDE_PLUGIN_ROOT}/scripts/serve.sh"])
     #expect(server["env"] == nil)
     #expect(FileManager.default.fileExists(atPath: launcher.path))
     #expect(!FileManager.default.fileExists(atPath: plugin.appendingPathComponent("bin").path))
+}
+
+// spec-example: claude-code-plugin / settings of the person that change the tools
+@Test(arguments: [
+    ["GREP_OPTIONS": "-x"], ["GREP_OPTIONS": "-v"], ["UNZIP": "-:"], ["UNZIPOPT": "-:"], ["ZIPINFO": "-h"],
+    ["GREP_OPTIONS": "-x", "UNZIP": "-:"],
+])
+func settingsInTheEnvironmentDoNotChangeTheChecks(_ environment: [String: String]) throws {
+    let good = try Home()
+    let accepted = try good.run(delivers(try good.archive("0.4.0")) + accepts, environment: environment)
+    #expect(accepted.status == 0 && accepted.output == "SERVING 0.4.0\n", "\(accepted.messages)")
+
+    let bad = try Home()
+    let archive = try bad.archive("0.4.0") {
+        try bad.write("x", to: $0.appendingPathComponent("Che VPN.app/xx/xx/outside"))
+    }
+    var bytes = try Data(contentsOf: archive)
+    while let range = bytes.range(of: Data("/xx".utf8)) { bytes.replaceSubrange(range, with: Data("/..".utf8)) }
+    try bytes.write(to: archive)
+    let refused = try bad.run(delivers(archive) + accepts, environment: environment)
+    #expect(refused.status == 1 && refused.output.isEmpty)
+    #expect(bad.installed.isEmpty)
+}
+
+// spec-example: claude-code-plugin / an installation is interrupted
+@Test(arguments: [SIGTERM, SIGINT, SIGHUP, SIGKILL])
+func anInterruptedInstallationLeavesNothingForGood(_ signal: Int32) throws {
+    let home = try Home()
+    try home.install("0.3.2")
+    let before = home.installed
+    let started = home.url.appendingPathComponent("started")
+    let clock = ContinuousClock()
+    let begin = clock.now
+    let slow = "download() { touch \"$HOME/started\"; exec sleep 20 >/dev/null 2>&1; }; "
+    let result = try home.run(slow) { process in
+        while !FileManager.default.fileExists(atPath: started.path), clock.now - begin < .seconds(10) { usleep(20_000) }
+        kill(process.processIdentifier, signal)
+    }
+    #expect(clock.now - begin < .seconds(10))
+    #expect(result.status != 0 && result.output.isEmpty)
+    if signal != SIGKILL { #expect(home.installed == before) }
+    // What could not be removed then is removed by the next installation; a directory in use is kept.
+    let inUse = ".che-vpn-download.\(ProcessInfo.processInfo.processIdentifier).used"
+    try FileManager.default.createDirectory(
+        at: home.libexec.appendingPathComponent(inUse), withIntermediateDirectories: true)
+    #expect(try home.run(delivers(try home.archive("0.4.0")) + accepts).status == 0)
+    #expect(home.installed.filter { $0.hasPrefix(".") } == [inUse])
+}
+
+// spec-example: claude-code-plugin / two launchers install at the same time
+@Test(arguments: ["the same version", "a newer version"])
+func twoLaunchersLeaveOneSoundInstallation(_ other: String) throws {
+    let home = try Home()
+    let archive = try home.archive("0.4.0")
+    // The other launcher finishes at the worst moment: when this one puts its directory in place.
+    var stubs = delivers(archive) + accepts
+    if other == "the same version" {
+        stubs += "mv() { if [ \"${1#-}\" = \"$1\" ] && [ ! -e \"$2\" ]; then cp -R \"$1\" \"$2\"; fi; command mv \"$@\"; }; "
+    } else {
+        let build = home.libexec.path + "/che-vpn-build-1111111111111111"
+        try home.write(Home.program("0.5.0"), to: home.url.appendingPathComponent("newer"))
+        stubs += """
+            mv() { command mv "$@"; if [ ! -e '\(build)' ]; then mkdir '\(build)'; cp "$HOME/newer" '\(build)/che-vpn'; \
+            ln -s '\(build)' "$ACTIVE"; ln -s "$ACTIVE/che-vpn" "$CLI"; fi; };
+            """
+    }
+    let result = try home.run(stubs)
+    let version = other == "the same version" ? "0.4.0" : "0.5.0"
+    #expect(result.status == 0 && result.output == "SERVING \(version)\n", "\(result.messages)")
+    let directory = home.active.resolvingSymlinksInPath().path
+    #expect(!(try FileManager.default.contentsOfDirectory(atPath: directory)).contains("package"))
+    #expect(!home.installed.contains { $0.hasPrefix(".") })
 }

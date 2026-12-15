@@ -11,6 +11,10 @@
 - [x] 1.9 Test for the Example "the directory of the release exists already": marker `spec-example: claude-code-plugin / the directory of the release exists already`. Verified by the test failing when the check of the directory is removed. Requirement: The launcher replaces only what Che VPN installed.
 - [x] 1.10 [after: 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9] plugin/scripts/serve.sh behaves as the Examples state. Verified by tasks 1.3 to 1.9 passing. Requirement: The launcher starts a program that is new enough; A release is installed only after every check; The launcher replaces only what Che VPN installed.
 
+- [x] 1.11 Test for the Example "settings of the person that change the tools": marker `spec-example: claude-code-plugin / settings of the person that change the tools`. Verified by the test failing when the settings are not removed. Requirement: A release is installed only after every check.
+- [x] 1.12 Test for the Example "an installation is interrupted": the launcher gets each signal during a slow download; marker `spec-example: claude-code-plugin / an installation is interrupted`. Verified by the test failing when the clean-up is removed. Requirement: A release is installed only after every check.
+- [x] 1.13 Test for the Example "two launchers install at the same time": marker `spec-example: claude-code-plugin / two launchers install at the same time`. Verified by the test failing when the second copy is not removed or a newer version is replaced. Requirement: The launcher replaces only what Che VPN installed.
+
 ## 2. Documents
 
 - [x] 2.1 [after: 1.10] README.md describes the use with Claude Code beside Codex and says that the release and the marketplace entry are not available yet; docs/security.md states what is checked and that an installed program is not checked again; CHANGELOG.md has the entry. Verified by content review against the spec. Requirement: A release is installed only after every check.

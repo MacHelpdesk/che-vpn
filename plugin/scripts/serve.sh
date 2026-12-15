@@ -9,6 +9,8 @@
 set -uo pipefail
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
+# Personal defaults of the tools used below. They could change what a check sees.
+unset GREP_OPTIONS GREP_COLOR UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT BASH_ENV ENV CDPATH
 
 REPO="PsychQuant/che-vpn"
 TEAM="6W377FS7BS"
@@ -16,7 +18,9 @@ PLUGIN="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASE="${HOME:-}/.local/libexec"
 ACTIVE="$BASE/che-vpn"
 CLI="${HOME:-}/.local/bin/che-vpn"
+DIGITS='[0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
 WORK=""
+DOWNLOAD=""
 
 say() { printf 'che-vpn: %s\n' "$1" >&2; }
 fail() {
@@ -24,7 +28,20 @@ fail() {
     say "沒有啟動任何版本。手動安裝的方式見 https://github.com/$REPO#安裝與第一次使用"
     exit 1
 }
-cleanup() { [ -n "$WORK" ] && rm -rf "$WORK"; }
+cleanup() {
+    [ -z "$DOWNLOAD" ] || kill "$DOWNLOAD" 2>/dev/null
+    [ -z "$WORK" ] || rm -rf "$WORK"
+}
+# Left by a launcher that was killed and could not clean up. Its process number is in the name.
+remove_leftovers() {
+    local directory owner
+    for directory in "$BASE"/.che-vpn-download.*; do
+        owner="${directory##*/.che-vpn-download.}"
+        owner="${owner%%.*}"
+        [[ "$owner" =~ ^[0-9]+$ ]] && [ -d "$directory" ] && [ ! -L "$directory" ] || continue
+        kill -0 "$owner" 2>/dev/null || rm -rf "$directory"
+    done
+}
 
 system_version() { sw_vers -productVersion; }
 user_id() { id -u; }
@@ -52,7 +69,8 @@ older() {
 }
 
 download() { # version file
-    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 300 \
+    # -q comes first: the settings file of the person is not read.
+    curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 300 \
         --output "$2" "https://github.com/$REPO/releases/download/v$1/che-vpn-$1-macos.zip" >&2
 }
 
@@ -96,6 +114,7 @@ application_version() { # directory
 # Everything a directory has to pass before it is used: signatures first, then that both parts are the version asked
 # for (an older part can carry a good signature too), and that nobody else can change it.
 accept() { # directory version
+    [ -d "$1" ] && [ ! -L "$1" ] || { say "安裝目錄是連結。"; return 1; }
     verify "$1" || { say "沒有通過簽章或公證檢查。"; return 1; }
     [ "$(program_version "$1/che-vpn")" = "$2" ] && [ "$(application_version "$1")" = "$2" ] || {
         say "內容不是 $2 版。"
@@ -115,7 +134,7 @@ replaceable() { # link pattern
 }
 link() { # target link
     local pending
-    pending="$(dirname "$2")/.che-vpn-link-$$"
+    pending="$WORK/link"
     ln -s "$1" "$pending" && mv -fh "$pending" "$2" || {
         rm -f "$pending"
         return 1
@@ -123,31 +142,46 @@ link() { # target link
 }
 
 install_release() { # version
-    local archive digest destination
-    replaceable "$ACTIVE" "$BASE/che-vpn-build-*" || fail "$ACTIVE 不是 Che VPN 建立的連結，沒有覆寫。"
+    local archive digest destination present
+    replaceable "$ACTIVE" "$BASE/che-vpn-build-$DIGITS$DIGITS$DIGITS$DIGITS" ||
+        fail "$ACTIVE 不是 Che VPN 建立的連結，沒有覆寫。"
     replaceable "$CLI" "$ACTIVE/che-vpn" || fail "$CLI 不是 Che VPN 建立的連結，沒有覆寫。"
     mkdir -p "$BASE" "$(dirname "$CLI")" || fail "無法建立安裝目錄。"
-    WORK="$(mktemp -d "$BASE/.che-vpn-download.XXXXXX")" || fail "無法建立暫存目錄。"
     trap cleanup EXIT
-    trap 'exit 1' HUP INT TERM
+    trap 'exit 1' HUP INT TERM PIPE
+    remove_leftovers
+    WORK="$(mktemp -d "$BASE/.che-vpn-download.$$.XXXXXX")" || fail "無法建立暫存目錄。"
     archive="$WORK/release.zip"
     say "正在下載 Che VPN $1…"
-    download "$1" "$archive" || fail "下載 Che VPN $1 失敗。請確認網路，以及這個版本已經發布。"
+    # In the background, so that a signal ends the wait at once and not when the download is over.
+    # It does not keep the output for the server open, should this launcher be killed.
+    download "$1" "$archive" 3>&- &
+    DOWNLOAD=$!
+    wait "$DOWNLOAD" || fail "下載 Che VPN $1 失敗。請確認網路，以及這個版本已經發布。"
+    DOWNLOAD=""
     mkdir "$WORK/package" && unpack "$archive" "$WORK/package" || fail "下載的檔案內容不符，已刪除。"
     accept "$WORK/package" "$1" || fail "下載的檔案不能使用，已刪除。"
     digest="$(shasum -a 256 "$archive" | cut -c1-16)"
+    [[ "$digest" =~ ^[0-9a-f]{16}$ ]] || fail "無法計算檔案的摘要。"
     destination="$BASE/che-vpn-build-$digest"
-    if [ -e "$destination" ]; then
-        accept "$destination" "$1" || fail "$destination 已存在，而且不能使用。請移除後再試。"
-    else
+    if [ ! -e "$destination" ] && [ ! -L "$destination" ]; then
         mv "$WORK/package" "$destination" || fail "無法放到安裝目錄。"
+        # Another launcher was faster with the same release: mv then put this copy inside its directory.
+        [ ! -e "$destination/package" ] || rm -rf "$destination/package"
     fi
-    link "$destination" "$ACTIVE" && link "$ACTIVE/che-vpn" "$CLI" || fail "無法更新連結。"
-    say "已安裝 Che VPN $1。使用中的連線不受影響，下次連線才使用新版。"
+    accept "$destination" "$1" || fail "$destination 已存在，而且不能使用。請移除後再試。"
+    # Another launcher may have installed a newer version meanwhile. It stays.
+    present="$(program_version "$CLI")"
+    if [ -z "$present" ] || older "$present" "$1"; then
+        link "$destination" "$ACTIVE" && link "$ACTIVE/che-vpn" "$CLI" || fail "無法更新連結。"
+        say "已安裝 Che VPN $1。使用中的連線不受影響，下次連線才使用新版。"
+    fi
 }
 
 main() {
     local wanted installed system
+    # Standard output is kept for the server: anything a tool below should print goes to standard error.
+    exec 3>&1 1>&2
     [ -n "${HOME:-}" ] || fail "沒有設定家目錄。"
     [ "$(user_id)" != 0 ] || fail "請不要以系統管理員身分執行。"
     system="$(system_version 2>/dev/null)"
@@ -158,10 +192,11 @@ main() {
     if [ -z "$installed" ] || older "$installed" "$wanted"; then
         install_release "$wanted"
         cleanup
-        trap - EXIT HUP INT TERM
-        [ "$(program_version "$CLI")" = "$wanted" ] || fail "安裝後的程式無法執行。"
+        trap - EXIT HUP INT TERM PIPE
+        installed="$(program_version "$CLI")"
+        [ -n "$installed" ] && ! older "$installed" "$wanted" || fail "安裝後的程式無法執行。"
     fi
-    exec "$CLI" serve
+    exec "$CLI" serve 1>&3 3>&-
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then main; fi
