@@ -88,7 +88,7 @@ No executable check: that the open dialog closes when its time is over, the text
 #### Scenario: The add program reports an outcome
 
 - **WHEN** `vpn_add` is called and the login program reports an outcome
-- **THEN** the reply has the code, the error flag and the connections of the Example, and its text contains no address
+- **THEN** the reply has the code, the error flag and the connections of the Example, its text contains no address, the text of `add_pending` and `unavailable` names `vpn_list`, and the text of `unavailable` does not say that the settings are unchanged
 
 ##### Example: replies of vpn_add
 
@@ -188,7 +188,7 @@ No executable check: that the open dialog closes when its time is over, the text
 ---
 ### Requirement: The sign-in preference tools do what the terminal commands do
 
-`vpn_preference` SHALL report the preference of a connection as `ask`, `remember` or `private` in the field `preference` of the reply and SHALL change nothing. `vpn_remember` SHALL switch the preference to `remember`. `vpn_forget` SHALL, when the connection remembers its sign-in, clear the website data of that connection through the login program and then switch the preference to `private`; when it does not, it SHALL only switch the preference to `private`. `vpn_remove` SHALL do what `vpn_forget` does when the connection remembers its sign-in, and then remove the connection. A connection that is neither disconnected nor failed SHALL be reported as `busy` by `vpn_remember`, `vpn_forget` and `vpn_remove`, and nothing SHALL change. An identifier that is not configured SHALL be reported as `notFound`. From the check that the connection is not in use until the preference is written or the connection is removed, `vpn_forget` and `vpn_remove` on a connection that remembers its sign-in SHALL keep that connection from starting: a request to connect in that time SHALL be reported as `busy`. They SHALL themselves be reported as `busy` while a version check or another such change is running. When clearing the website data fails, the action SHALL stop with `unavailable` and the preference and the connection SHALL stay as they were.
+`vpn_preference` SHALL report the preference of a connection as `ask`, `remember` or `private` in the field `preference` of the reply and SHALL change nothing. `vpn_remember` SHALL switch the preference to `remember`. `vpn_forget` SHALL, when the connection remembers its sign-in, clear the website data of that connection through the login program and then switch the preference to `private`; when it does not, it SHALL only switch the preference to `private`. `vpn_remove` SHALL do what `vpn_forget` does when the connection remembers its sign-in, and then remove the connection. A connection that is neither disconnected nor failed SHALL be reported as `busy` by `vpn_remember`, `vpn_forget` and `vpn_remove`, and nothing SHALL change. An identifier that is not configured SHALL be reported as `notFound`. From the check that the connection is not in use until the preference is written or the connection is removed, `vpn_forget` and `vpn_remove` SHALL keep every connection from starting and from being checked: a request to connect or to check any connection in that time SHALL be reported as `busy`. Whether website data has to be cleared SHALL be decided from the preference read inside that time. The change of the settings SHALL be a single write, so that a preference changed by another program in that time cannot stop it half-way. They SHALL themselves be reported as `busy` while a version check or another such change is running. A change that was written SHALL be reported as done even when the status of the connection can no longer be read for the reply. When clearing the website data fails, the action SHALL stop with `unavailable` and the preference and the connection SHALL stay as they were.
 
 #### Scenario: The preference of a connection is read and changed
 
@@ -231,22 +231,36 @@ No executable check: that the open dialog closes when its time is over, the text
 
 ##### Example: a connection starts while website data is being cleared
 
-| Call | Request to connect during the clearing | Reply code | Afterwards |
-| ---- | -------------------------------------- | ---------- | ---------- |
-| `vpn_forget` | `busy` | `forgotten` | preference `private`; a new request to connect starts |
-| `vpn_remove` | `busy` | `removed` | the connection is gone |
+| Call | Request to connect this connection during the clearing | Request to connect another one | Reply code | Afterwards |
+| ---- | ------------------------------------------------------ | ------------------------------ | ---------- | ---------- |
+| `vpn_forget` | `busy` | `busy` | `forgotten` | preference `private`; a new request to connect starts |
+| `vpn_remove` | `busy` | `busy` | `removed` | the connection is gone; a request to connect the other one starts |
 
 #### Scenario: A version check is running
 
-- **WHEN** `vpn_forget` or `vpn_remove` is called on a connection that remembers its sign-in while a version check runs
+- **WHEN** `vpn_forget` or `vpn_remove` is called while a version check runs
 - **THEN** the call is refused, nothing is changed, and the same call works after the check
 
 ##### Example: a management tool during a version check
 
-| Call | Reply code during the check | Afterwards |
-| ---- | --------------------------- | ---------- |
-| `vpn_forget` | `busy` | website data not cleared, preference `remember`; the same call after the check succeeds |
-| `vpn_remove` | `busy` | website data not cleared, preference `remember`; the same call after the check succeeds |
+| Call | Preference | Reply code during the check | Afterwards |
+| ---- | ---------- | --------------------------- | ---------- |
+| `vpn_forget` | `remember` | `busy` | website data not cleared, preference `remember`; the same call after the check succeeds and clears |
+| `vpn_remove` | `remember` | `busy` | website data not cleared, preference `remember`; the same call after the check succeeds and clears |
+| `vpn_forget` | `ask` | `busy` | preference `ask`; the same call after the check succeeds and clears nothing |
+| `vpn_remove` | `ask` | `busy` | preference `ask`; the same call after the check succeeds and clears nothing |
+
+#### Scenario: Another program switches remembering on while website data is being cleared
+
+- **WHEN** the preference is set to `remember` by another program after the clearing has begun and before the settings are written
+- **THEN** the change is completed as requested
+
+##### Example: remembering is switched on while website data is being cleared
+
+| Call | Reply code | Afterwards |
+| ---- | ---------- | ---------- |
+| `vpn_forget` | `forgotten` | preference `private` |
+| `vpn_remove` | `removed` | the connection is gone |
 
 ---
 ### Requirement: The protocol tool reads or chooses the tunnel protocol
@@ -306,3 +320,21 @@ The terminal commands `preference`, `remember`, `forget`, `remove` and `protocol
 | Connections | Reply code | Error | The message names |
 | ----------- | ---------- | ----- | ----------------- |
 | none | `profiles` | no | `vpn_add` and `che-vpn add` |
+
+---
+### Requirement: The server tells a client what only the person decides
+
+The guidance the MCP server sends when a client connects SHALL name `vpn_add`, `vpn_remove`, `vpn_forget`, `vpn_remember` and `vpn_protocol` as tools for an explicit request of the person, and SHALL tell the client neither to ask for the address of a VPN entry nor to fill it in.
+
+#### Scenario: A client connects
+
+- **WHEN** the guidance of the server is read
+- **THEN** it contains what the Example lists
+
+##### Example: guidance for a client
+
+| The guidance contains |
+| --------------------- |
+| the names `vpn_add`, `vpn_remove`, `vpn_forget`, `vpn_remember`, `vpn_protocol` |
+| that these changes need the explicit request of the person |
+| that the address must not be asked for or filled in |
