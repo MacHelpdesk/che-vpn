@@ -89,6 +89,10 @@ extension PulseSession {
         }
     }
 
+    /// How long the reader may still finish after a transport error. Data that has already arrived is read
+    /// at once; the time only lets the reader get its turn. A real network drop is reported this much later.
+    package static let endNoticeGrace: Duration = .milliseconds(500)
+
     package func relay(device: Int32, channel: Int32, plan: TunnelPlan) async throws {
         guard case .complete = authentication else { throw PulseError.loginRequired }
         try await withThrowingTaskGroup(of: Void.self) { group in
@@ -98,7 +102,21 @@ extension PulseSession {
                 group.cancelAll()
                 close()
             }
-            _ = try await group.next()
+            do {
+                _ = try await group.next()
+            } catch let first as PulseError where first == .disconnected || first == .transport {
+                // A gateway that ends the session sends a 0x93 frame and may close the connection at once.
+                // The sender can then fail before the reader has read the frame that already arrived, and
+                // the end of the session would be taken for a network drop. Give the other task a moment:
+                // only an end of session it raises replaces the transport error that came first.
+                group.addTask { try await Task.sleep(for: Self.endNoticeGrace) }
+                do {
+                    _ = try await group.next()
+                } catch let later as PulseError {
+                    if case .sessionEnded = later { throw later }
+                } catch {}
+                throw first
+            }
         }
     }
 }

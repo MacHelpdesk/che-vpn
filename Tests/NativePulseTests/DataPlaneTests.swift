@@ -156,3 +156,75 @@ private func relayFailure(endOfSession payload: Data) async throws -> PulseError
         #expect(parsed == expected, "after errorType=: \(text.debugDescription)")
     }
 }
+
+/// A stream whose sends start to fail on request, as when the gateway has closed the connection, while a
+/// chunk that was already on its way can still be read a little later.
+private actor ClosingStream: PulseStream {
+    private var chunks: [Data]
+    private var sendFailure: PulseError?
+    init(_ inputs: [Data]) { chunks = inputs }
+    func read() async throws -> Data {
+        while chunks.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        return chunks.removeFirst()
+    }
+    func send(_ data: Data) async throws { if let sendFailure { throw sendFailure } }
+    func failSends(with error: PulseError) { sendFailure = error }
+    func arrive(_ chunk: Data) { chunks.append(chunk) }
+    nonisolated func cancel() {}
+}
+
+/// Runs an authenticated session, makes its next send fail with `failure`, lets `late` arrive 100 ms later
+/// (nothing when nil), and returns what relay threw.
+private func relayFailure(sendFailsWith failure: PulseError, then late: String?) async throws -> PulseError? {
+    let cfg = Frame(vendor: 0xa4c, type: 1, sequence: 5, payload: configuration()).encoded
+    let done = Frame(vendor: 0xa4c, type: 0x8f, sequence: 6, payload: Data([0, 0, 0, 0])).encoded
+    let stream = ClosingStream([upgradeReply, versionReply, authIntro, initialInfo, issued, authSuccess, cfg, done])
+    let session = PulseSession(gateway: try fixtureGateway(), stream: stream)
+    _ = try await session.negotiate()
+    try await session.startAuthentication()
+    try await session.finishAuthentication(browserGrant: loginFixture)
+    let plan = try await session.receivePlan()
+    var pair: [Int32] = [-1, -1]
+    var ctl: [Int32] = [-1, -1]
+    try #require(socketpair(AF_UNIX, SOCK_DGRAM, 0, &pair) == 0)
+    try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ctl) == 0)
+    defer { for fd in pair + ctl { close(fd) } }
+    await stream.failSends(with: failure)
+    // One packet from this computer makes the sender run into the closed connection.
+    let outbound = family + sampleDatagram
+    _ = outbound.withUnsafeBytes { send(pair[1], $0.baseAddress, $0.count, 0) }
+    let interface = pair[0]
+    let channel = ctl[0]
+    let task = Task.detached { try await session.relay(device: interface, channel: channel, plan: plan) }
+    let limit = Task.detached {
+        try await Task.sleep(for: .seconds(5))
+        task.cancel()
+    }
+    defer { limit.cancel() }
+    if let late {
+        let ended = Frame(vendor: 0xa4c, type: 0x93, sequence: 7, payload: Data(late.utf8)).encoded
+        try await Task.sleep(for: .milliseconds(100))
+        await stream.arrive(ended)
+    }
+    do {
+        try await task.value
+        return nil
+    } catch let error as PulseError {
+        return error
+    }
+}
+
+// spectra-scenario: session-termination / The gateway sends an end-of-session frame and closes the connection
+// spectra-scenario: session-termination / The gateway sends an end-of-session frame and closes the connection / send failure followed by an end-of-session frame
+// spec-example: session-termination / send failure followed by an end-of-session frame
+@Test func endOfSessionFrameThatArrivedWinsOverASendFailure() async throws {
+    let rows: [(PulseError, String?, PulseError)] = [
+        (.disconnected, "errorType=8 errorString=x\n", .sessionEnded(errorType: 8)),
+        (.transport, "errorType=6 errorString=x\n", .sessionEnded(errorType: 6)),
+        (.disconnected, nil, .disconnected),
+        (.transport, nil, .transport),
+    ]
+    for (failure, late, expected) in rows {
+        #expect(try await relayFailure(sendFailsWith: failure, then: late) == expected)
+    }
+}
