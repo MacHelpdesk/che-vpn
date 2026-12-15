@@ -34,7 +34,8 @@ enum Tunnel {
     }
 
     /// `established` is true only for an error raised by the data transfer: the session had been connected.
-    static func failed(_ error: Error, established: Bool = false) -> TunnelEvent {
+    /// It has no default, so that a caller cannot leave it out by accident and get the wrong dialog title.
+    static func failed(_ error: Error, established: Bool) -> TunnelEvent {
         .failed(failure(error), gatewayErrorType: gatewayErrorType(error), established: established)
     }
 
@@ -252,6 +253,9 @@ enum Tunnel {
                 try await transfer(worker, initial: session, plan: plan, device: device, channel: channel)
             } catch { transferError = error }
             return conclude(transferError: transferError, restored: shutdownLink(channel, device: device))
-        } catch is CancellationError { return .disconnected } catch { return failed(error) }
+        } catch is CancellationError { return .disconnected } catch {
+            // Signing in, the plan request and the network set-up all come before the session is established.
+            return failed(error, established: false)
+        }
     }
 }

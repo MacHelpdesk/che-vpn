@@ -126,7 +126,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 session = fresh
                 presentLogin(remember: remember)
             } catch is CancellationError { finish(.disconnected) } catch {
-                finish(Tunnel.failed(error))
+                finish(Tunnel.failed(error, established: false))
             }
         }
     }
