@@ -46,6 +46,9 @@ package actor PulseSession {
     }
     var authentication = Authentication.initial
     var resumedGrant: Data?
+    /// The end of the session the reader of the data transfer has read, set before it raises the error:
+    /// what the transfer reports when its sending side failed first. A session runs one transfer.
+    var endNotice: PulseError?
 
     init(gateway: Gateway, stream: any PulseStream) {
         self.gateway = gateway

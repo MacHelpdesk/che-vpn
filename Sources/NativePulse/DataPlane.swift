@@ -57,6 +57,13 @@ private func readDevice(device: Int32, channel: Int32) async throws -> Data? {
     }
 }
 
+/// A transport error of the sending side of `relay`, told apart from the same error of the reader, with
+/// the moment the sending side caught it: the waiting time for the reader is counted from there.
+private struct SenderDropped: Error {
+    let error: PulseError
+    let at: ContinuousClock.Instant
+}
+
 extension PulseSession {
     private func incoming(_ fd: Int32, _ address: UInt32) async throws {
         while !Task.isCancelled {
@@ -68,7 +75,11 @@ extension PulseSession {
                 let written = data.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, MSG_DONTWAIT) }
                 if written < 0 && (errno == EAGAIN || errno == ENOBUFS || errno == EINTR) { continue }
                 guard written == data.count else { throw PulseError.configuration }
-            case 0x93: throw PulseError.sessionEnded(errorType: SessionEnd.errorType(frame.payload))
+            case 0x93:
+                // Recorded before it is raised: relay looks here when its sending side failed first.
+                let ended = PulseError.sessionEnded(errorType: SessionEnd.errorType(frame.payload))
+                endNotice = ended
+                throw ended
             case 0x96: continue
             case 1:
                 // An optional ESP rekey does not change the TLS-only link.
@@ -89,16 +100,46 @@ extension PulseSession {
         }
     }
 
-    package func relay(device: Int32, channel: Int32, plan: TunnelPlan) async throws {
+    /// How long the reader may still read an end-of-session frame after a transport error of the sender.
+    /// Data that has already arrived is read at once; the time only lets the reader get its turn. When
+    /// the reader fails too, as it usually does when the network really dropped, nothing is waited for.
+    package static let endNoticeGrace: Duration = .milliseconds(500)
+
+    package func relay(
+        device: Int32, channel: Int32, plan: TunnelPlan, grace: Duration = PulseSession.endNoticeGrace,
+        waiting: (@Sendable () -> Void)? = nil
+    ) async throws {
         guard case .complete = authentication else { throw PulseError.loginRequired }
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { try await self.incoming(device, plan.address) }
-            group.addTask { try await self.outgoing(device, channel: channel, address: plan.address) }
+            group.addTask {
+                do {
+                    try await self.outgoing(device, channel: channel, address: plan.address)
+                } catch let error as PulseError where error == .disconnected || error == .transport {
+                    throw SenderDropped(error: error, at: ContinuousClock.now)
+                }
+            }
             defer {
                 group.cancelAll()
                 close()
             }
-            _ = try await group.next()
+            do {
+                _ = try await group.next()
+            } catch let dropped as SenderDropped {
+                // A gateway that ends the session sends a 0x93 frame and may close the connection at once.
+                // The sender can then fail before the reader has read the frame that already arrived, and
+                // the end of the session would be taken for a network drop. Wait for the reader, at most
+                // the waiting time from the moment the sending side caught its error. The wait ends when
+                // the reader finishes, the time is over, or the transfer is cancelled.
+                group.addTask { try await Task.sleep(until: dropped.at + grace, clock: .continuous) }
+                // Tells the caller that the wait is on. Nothing depends on it here; a test uses it to let a
+                // frame arrive only once relay is waiting.
+                waiting?()
+                do { _ = try await group.next() } catch {}
+                // The reader records an end-of-session frame before it raises the error, so what it has
+                // read counts whichever child finished first, and no moments are compared.
+                throw endNotice ?? dropped.error
+            }
         }
     }
 }
