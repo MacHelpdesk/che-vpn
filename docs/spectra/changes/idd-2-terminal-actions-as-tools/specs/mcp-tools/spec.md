@@ -73,7 +73,7 @@ The six tools added for managing connections SHALL carry the hints of the Exampl
 
 The 45 seconds are below the 60 seconds after which Codex gives up on a tool call by default (https://developers.openai.com/codex/config-reference, `mcp_servers.<id>.tool_timeout_sec`, read 2026-12-15), so a client is answered before it stops waiting.
 
-The dialog SHALL say that a VPN entry is being added, SHALL accept an address only under the rules of the terminal command `add`, SHALL say why an address was not accepted and ask again, and SHALL close by itself 120 seconds after it opened. Only one add dialog SHALL be open at a time: the program holds the lock file `add.lock` in the settings directory while its dialog is open, and a second program that cannot take the lock SHALL end at once and report that another dialog is open.
+The dialog SHALL accept the paste shortcut, SHALL say that a VPN entry is being added, SHALL accept an address only under the rules of the terminal command `add`, SHALL say why an address was not accepted and ask again, and SHALL close by itself 120 seconds after it opened. Only one add dialog SHALL be open at a time: the program holds the lock file `add.lock` in the settings directory while its dialog is open, and a second program that cannot take the lock SHALL end at once and report that another dialog is open.
 
 An outcome SHALL be read from the exit status only when the program ended by itself; a program ended by a signal SHALL be reported as `unavailable`.
 

@@ -58,7 +58,7 @@ struct Registry: Codable, Sendable {
 }
 
 /// Advisory locks are per-open-file. A crashed worker automatically loses its lease.
-final class Lease: Sendable {
+package final class Lease: Sendable {
     private let fd: Int32
     init(_ file: URL, wait: Bool = true) throws {
         let handle = open(file.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o600)
@@ -75,7 +75,7 @@ final class Lease: Sendable {
         }
         fd = handle
     }
-    func release() { _ = flock(fd, LOCK_UN) }
+    package func release() { _ = flock(fd, LOCK_UN) }
     deinit { close(fd) }
 }
 
@@ -154,13 +154,16 @@ package struct Store: Sendable {
         }
     }
 
-    func add(_ text: String) throws -> Endpoint {
+    func add(_ text: String) throws -> Endpoint { try insert(text).0 }
+
+    /// Adds the address, or finds the connection that already has it. The flag says which.
+    func insert(_ text: String) throws -> (Endpoint, Bool) {
         let candidate = try Endpoint(text)
         return try update { value in
-            if let old = value.endpoints.first(where: { $0.url == candidate.url }) { return old }
+            if let old = value.endpoints.first(where: { $0.url == candidate.url }) { return (old, false) }
             guard value.endpoints.count < 64 else { throw VPNError.invalidArguments }
             value.endpoints.append(candidate)
-            return candidate
+            return (candidate, true)
         }
     }
 

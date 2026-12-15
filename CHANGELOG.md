@@ -4,6 +4,10 @@
 
 ## 未發布
 
+### 新增
+
+- 終端機獨有的六個動作可以透過 MCP 使用：`vpn_add`、`vpn_remove`、`vpn_forget`、`vpn_remember`、`vpn_preference`、`vpn_protocol`。`vpn_add` 不收引數，開啟本機視窗由本人貼上網址，網址不經過 AI。終端機指令的用法與輸出不變。(#2)
+
 ### 變更
 
 - 登入成功後、第一次建立通道時收到閘道的結束通知，改為讀出通知裡的數字並回報 `sessionTimedOut`、`sessionReplaced` 或 `sessionEnded`，不再回報 `gatewayDenied`；`next_action` 因此從 `check_policy` 變成 `retry`（`sessionReplaced` 是 `review_failure`）。通知裡有數字時，狀態帶 `gateway_error_type`。這時連線還沒有建立過，視窗標題維持「Che VPN 無法完成連線」。(#4)

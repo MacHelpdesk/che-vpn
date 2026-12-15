@@ -84,16 +84,27 @@ struct Reply: Codable, Sendable {
     let profiles: [Status]
     let error: Bool
     let check: CheckReport?
+    /// The sign-in preference, in the replies of the tools that read or change it.
+    let preference: String?
+    /// The tunnel protocol, in the replies of vpn_protocol.
+    let protocolMode: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case code, message, profiles, error, check, preference
+        case protocolMode = "protocol"
+    }
 
     init(
         _ code: String, _ message: String, _ profiles: [Status] = [], error: Bool = false,
-        check: CheckReport? = nil
+        check: CheckReport? = nil, preference: String? = nil, protocolMode: String? = nil
     ) {
         self.code = code
         self.message = message
         self.profiles = profiles
         self.error = error
         self.check = check
+        self.preference = preference
+        self.protocolMode = protocolMode
     }
 
     func result() -> CallTool.Result {
@@ -118,6 +129,12 @@ enum Operation: String, CaseIterable {
     case reconnect = "vpn_reconnect"
     case disconnect = "vpn_disconnect"
     case wait = "vpn_wait"
+    case add = "vpn_add"
+    case remove = "vpn_remove"
+    case forget = "vpn_forget"
+    case remember = "vpn_remember"
+    case preference = "vpn_preference"
+    case protocolMode = "vpn_protocol"
 
     var summary: String {
         switch self {
@@ -130,16 +147,27 @@ enum Operation: String, CaseIterable {
         case .reconnect: "依使用者要求重試失敗或中斷的連線。保留仍有效的連線，不自動重試登入。"
         case .disconnect: "依使用者要求中斷指定 VPN，可能影響傳輸中的工作。只控制 che-vpn 建立的通道。"
         case .wait: "有限時間等待指定 VPN 達到目標狀態，不會點擊、重送或發起連線。"
+        case .add: "僅在本人要求新增 VPN 連線時呼叫。開啟本機視窗，由本人貼上 HTTPS 登入網址。工具不接收網址，請勿向本人索取網址。最多等待 45 秒，視窗還開著時請用 vpn_list 查看結果，不要重複呼叫。"
+        case .remove: "僅在本人明確要求時移除指定的連線設定，並清除它記住的網站登入。無法復原，鑰匙圈項目不會刪除。連線使用中時會拒絕。"
+        case .forget: "僅在本人明確要求時清除指定連線記住的網站登入，並停用記住登入。之後每次連線都要重新登入。"
+        case .remember: "僅在本人明確要求記住登入時呼叫。之後網站的登入狀態會留在這台電腦上，請勿自行決定啟用。"
+        case .preference: "查詢指定連線的登入偏好：ask（首次登入時詢問）、remember（記住）或 private（不記住）。不變更任何設定。"
+        case .protocolMode: "查詢指定連線的通道協定；帶 mode（auto 或 pulse）時，依本人要求改用該協定。連線使用中時會拒絕。"
         }
     }
 
     var tool: Tool {
-        let readOnly = self == .list || self == .status || self == .wait || self == .keychainStatus
         var props: [String: Value] = [:]
-        if self != .list {
+        if self != .list && self != .add {
             props["profile_id"] = [
                 "type": "string", "pattern": "^vpn_[a-f0-9]{16}$",
                 "description": "vpn_list 回傳的 id，不接受網址、帳密或編號。",
+            ]
+        }
+        if self == .protocolMode {
+            props["mode"] = [
+                "type": "string", "enum": ["auto", "pulse"],
+                "description": "要改用的通道協定。省略時只查詢，不變更。",
             ]
         }
         if self == .wait {
@@ -150,14 +178,29 @@ enum Operation: String, CaseIterable {
         }
         let schema: Value = [
             "type": "object", "properties": .object(props), "additionalProperties": false,
-            "required": self == .list ? [] : ["profile_id"],
+            "required": props["profile_id"] == nil ? [] : ["profile_id"],
         ]
+        let hints = hints
         return Tool(
             name: rawValue, description: summary, inputSchema: schema,
             annotations: .init(
-                readOnlyHint: readOnly, destructiveHint: !readOnly && self != .check,
-                idempotentHint: self != .reconnect,
-                openWorldHint: !readOnly && self != .keychainSetup))
+                readOnlyHint: hints.readOnly, destructiveHint: hints.destructive,
+                idempotentHint: hints.idempotent, openWorldHint: hints.openWorld))
+    }
+
+    /// What each tool tells a client about itself. Written out per tool: no rule fits all fifteen.
+    var hints: (readOnly: Bool, destructive: Bool, idempotent: Bool, openWorld: Bool) {
+        switch self {
+        case .list, .status, .wait, .keychainStatus, .preference: (true, false, true, false)
+        case .keychainSetup: (false, true, true, false)
+        case .check: (false, false, true, true)
+        case .connect, .disconnect: (false, true, true, true)
+        case .reconnect: (false, true, false, true)
+        case .add: (false, false, false, false)
+        case .remove: (false, true, false, false)
+        case .forget: (false, true, true, false)
+        case .remember, .protocolMode: (false, false, true, false)
+        }
     }
 }
 
@@ -168,11 +211,19 @@ struct API: Sendable {
     typealias Preflight = @Sendable (Endpoint, @escaping @Sendable () -> Bool) async throws -> Void
     let preflight: Preflight
     let keychain: KeychainBroker
+    /// Clears the website data of one connection. Unavailable unless the caller provides it.
+    let clear: @Sendable (String) throws -> Void
+    /// Opens the add dialog on this computer. Unavailable unless the caller provides it.
+    let addEntry: @Sendable () async -> AddOutcome
     init(
         store: Store, launch: @escaping @Sendable (UUID) throws -> Void,
         keychain: KeychainBroker = KeychainBroker(),
-        preflight: @escaping Preflight = PulseCheck.installed
+        preflight: @escaping Preflight = PulseCheck.installed,
+        clear: @escaping @Sendable (String) throws -> Void = { _ in throw VPNError.unavailable },
+        addEntry: @escaping @Sendable () async -> AddOutcome = { .unavailable }
     ) {
+        self.clear = clear
+        self.addEntry = addEntry
         self.store = store
         self.launch = launch
         self.preflight = preflight
@@ -192,7 +243,11 @@ struct API: Sendable {
         if op == .list {
             guard args.isEmpty else { throw VPNError.invalidArguments }
             let profiles = try store.snapshot(store.read())
-            return Reply("profiles", profiles.isEmpty ? "請先在本機執行 che-vpn add。" : "che-vpn 連線清單。", profiles)
+            return Reply("profiles", profiles.isEmpty ? "尚未設定連線。本人要求新增時請用 vpn_add。" : "che-vpn 連線清單。", profiles)
+        }
+        if op == .add {
+            guard args.isEmpty else { throw VPNError.invalidArguments }
+            return try await add()
         }
         guard case .string(let id)? = args["profile_id"], id.utf8.count == 20,
             id.wholeMatch(of: /vpn_[a-f0-9]{16}/) != nil
@@ -215,7 +270,16 @@ struct API: Sendable {
                 try await Task.sleep(for: .milliseconds(350))
             }
         }
+        if op == .protocolMode {
+            guard Set(args.keys).isSubset(of: ["profile_id", "mode"]) else { throw VPNError.invalidArguments }
+            guard let raw = args["mode"] else { return try manage(op, id: id, mode: nil) }
+            guard case .string(let name) = raw, let mode = VPNProtocol(rawValue: name) else {
+                throw VPNError.invalidArguments
+            }
+            return try manage(op, id: id, mode: mode)
+        }
         guard args.count == 1 else { throw VPNError.invalidArguments }
+        if [.remove, .forget, .remember, .preference].contains(op) { return try manage(op, id: id, mode: nil) }
         if op == .status { return report(try store.status(id)) }
         if op == .keychainStatus || op == .keychainSetup {
             return try await credentialOperation(id, write: op == .keychainSetup)

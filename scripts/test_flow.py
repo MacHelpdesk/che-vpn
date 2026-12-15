@@ -44,12 +44,38 @@ printf 'che-vpn/check/1 %s\\n' "$(cat signal)"
 """)
     helper.chmod(0o700)
     login = root / "che-vpn-login"
+    # The --add branch stores a fixed address, but only after it has proved that it is inside the temporary home.
     login.write_text("""#!/bin/sh
-test "$#" = 2 && test "$1" = "--session" || exit 1
 cd "$(dirname "$0")"
+if test "$#" = 1 && test "$1" = "--add"; then
+  export CFFIXED_USER_HOME="$HOME"
+  test "$HOME" = "$PWD" && test -f isolated || exit 1
+  test "$(./che-vpn list | grep -o 'vpn_[a-f0-9]\\{16\\}' | sort -u)" = "$(sort -u isolated)" || exit 1
+  printf 'https://added.example.invalid/portal\\n' | ./che-vpn add
+  exit "$(cat add-status)"
+fi
+if test "$#" = 2 && test "$1" = "--forget"; then echo "forget $2" >>forgotten; exit 0; fi
+test "$#" = 2 && test "$1" = "--session" || exit 1
 echo login >>events
 """)
     login.chmod(0o700)
+
+    # spec-example: mcp-tools / terminal output of the management commands
+    managed = command("add", input_text="https://managed.example.invalid/\n")
+    assert managed.startswith("vpn_") and managed != profile
+    for arguments, expected in [
+            (["preference", managed], "ask"),
+            (["remember", managed], "這組連線已啟用記住登入，實際期限依登入網站規定。"),
+            (["preference", managed], "remember"),
+            (["forget", managed], "這組連線已停用記住登入。"),
+            (["protocol", managed], "auto"),
+            (["protocol", managed, "pulse"], "pulse"),
+            (["remove", managed], "已移除連線設定。")]:
+        assert command(*arguments) == expected, arguments
+    assert (root / "forgotten").read_text().split() == ["forget", managed]
+    gone = subprocess.run([cli, "preference", managed], env=env, text=True, capture_output=True, timeout=8)
+    assert gone.returncode == 1 and gone.stdout == "" and gone.stderr.strip()
+
     signal = root / "signal"
     events = root / "events"
     signal.write_text("P")
@@ -107,6 +133,28 @@ echo login >>events
             assert invoke("vpn_check", 10)["code"] == "busy"
             assert invoke("vpn_disconnect", 11)["profiles"][0]["state"] == "disconnected"
             assert invoke("vpn_status", 12)["code"] == "disconnected"
+
+            # spec-example: mcp-tools / vpn_add over stdio
+            def listing(number):
+                reply = send("tools/call", {"name":"vpn_list", "arguments":{}}, number)
+                return [entry["id"] for entry in reply["structuredContent"]["profiles"]]
+
+            def add(number):
+                return send("tools/call", {"name":"vpn_add", "arguments":{}}, number)["structuredContent"]
+
+            before = listing(13)
+            assert before == [profile]
+            (root / "isolated").write_text("\n".join(before) + "\n")
+            (root / "add-status").write_text("0")
+            added = add(14)
+            assert added["code"] == "added" and not added["error"], added
+            new = added["profiles"][0]["id"]
+            assert listing(15) == before + [new]
+            (root / "isolated").write_text("\n".join(before + [new]) + "\n")
+            (root / "add-status").write_text("3")
+            again = add(16)
+            assert again["code"] == "already_configured" and again["profiles"][0]["id"] == new
+            assert listing(17) == before + [new]
             server.stdin.close()
             assert server.wait(timeout=8) == 0
             assert events.read_text().splitlines() == ["check"]*4 + ["login"]
