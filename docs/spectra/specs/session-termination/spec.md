@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Session termination covers how Che VPN classifies and reports an established VPN session that the gateway ends, so that the person and an AI caller are told to sign in again and are not sent to investigate compatibility.
+Session termination covers how Che VPN classifies and reports a VPN session that the gateway ends, whether the session was established, was being resumed, or was still being set up for the first time after a successful sign-in, so that the person and an AI caller are told to sign in again and are not sent to investigate compatibility.
 
 ## Requirements
 
@@ -64,11 +64,11 @@ tests:
 ---
 ### Requirement: Ended sessions map to their own failure codes and next actions
 
-The session-ended error SHALL map to a failure code by error type: 8 to `sessionTimedOut`, 6 to `sessionReplaced`, and every other value or an absent error type to `sessionEnded`. The next action for a failed session SHALL be `retry` for `sessionTimedOut` and `sessionEnded`, and `review_failure` for `sessionReplaced`. Each of the three codes SHALL have a message that differs from the message of `gatewayDenied`.
+The session-ended error SHALL map to a failure code by error type: 8 to `sessionTimedOut`, 6 to `sessionReplaced`, and every other value or an absent error type to `sessionEnded`. The mapping SHALL be the same whether the error was raised for an established session, while that session was being resumed, or during a first tunnel setup. The next action for a failed session SHALL be `retry` for `sessionTimedOut` and `sessionEnded`, and `review_failure` for `sessionReplaced`. Each of the three codes SHALL have a message that differs from the message of `gatewayDenied`.
 
 #### Scenario: An ended session is reported
 
-- **WHEN** an established session fails with the session-ended error
+- **WHEN** a session fails with the session-ended error, whether or not it had been established
 - **THEN** the stored failure code and the next action follow the mapping for its error type
 
 ##### Example: failure codes and next actions for ended sessions
@@ -83,18 +83,14 @@ The session-ended error SHALL map to a failure code by error type: 8 to `session
 
 
 <!-- @trace
-source: idd-3-gateway-ended-session
-updated: 2026-12-14
+source: idd-4-fix1
+updated: 2026-12-15
 code:
-  - README.md
   - Sources/CheVPNLogin/Entry.swift
   - Sources/CheVPNLogin/Tunnel.swift
-  - Sources/NativePulse/DataPlane.swift
   - Sources/NativePulse/Wire.swift
-  - Sources/VPNCore/API.swift
   - Sources/VPNCore/Session.swift
   - Tests/LoginTests/LoginTests.swift
-  - Tests/NativePulseTests/DataPlaneTests.swift
 -->
 
 ---
@@ -212,8 +208,8 @@ When Che VPN resumes a session that was already established and the gateway answ
 
 #### Scenario: The gateway ends a session during resumption
 
-- **WHEN** the plan request of a resumption is answered with a 0x93 frame
-- **THEN** the resumption fails with the session-ended error carrying the parsed error type
+- **WHEN** the plan request of a resumption or of a first tunnel setup is answered with a 0x93 frame
+- **THEN** the request fails with the session-ended error carrying the parsed error type
 
 ##### Example: 0x93 while resuming and while first connecting
 
@@ -254,22 +250,20 @@ When Che VPN resumes a session that was already established and the gateway answ
 
 
 <!-- @trace
-source: idd-4-first-setup-end-of-session
+source: idd-4-fix1
 updated: 2026-12-15
 code:
-  - README.md
   - Sources/CheVPNLogin/Entry.swift
   - Sources/CheVPNLogin/Tunnel.swift
-  - Sources/NativePulse/Authentication.swift
-  - Sources/NativePulse/Configuration.swift
+  - Sources/NativePulse/Wire.swift
+  - Sources/VPNCore/Session.swift
   - Tests/LoginTests/LoginTests.swift
-  - Tests/NativePulseTests/RecoveryTests.swift
 -->
 
 ---
 ### Requirement: The gateway error type is kept with the failure
 
-When an established session fails with the session-ended error, the numeric error type SHALL be stored with the failure in the session state and SHALL appear in the status of that connection as `gateway_error_type`. When no error type was read, or the failure is not an ended session, the status SHALL have no `gateway_error_type` field. The diagnostic line of the failure dialog SHALL show the error type in parentheses after the failure code when one is stored.
+When a session fails with the session-ended error, whether it had been established or the error was raised during a first tunnel setup, the numeric error type SHALL be stored with the failure in the session state and SHALL appear in the status of that connection as `gateway_error_type`. When no error type was read, or the failure is not an ended session, the status SHALL have no `gateway_error_type` field. The diagnostic line of the failure dialog SHALL show the error type in parentheses after the failure code when one is stored.
 
 #### Scenario: A failed session is reported with its error type
 
@@ -295,20 +289,12 @@ When an established session fails with the session-ended error, the numeric erro
 | `gatewayDenied` | none | auto | `gatewayDenied · auto` |
 
 <!-- @trace
-source: idd-3-fix1
-updated: 2026-12-14
+source: idd-4-fix1
+updated: 2026-12-15
 code:
-  - README.md
   - Sources/CheVPNLogin/Entry.swift
   - Sources/CheVPNLogin/Tunnel.swift
-  - Sources/NativePulse/Authentication.swift
-  - Sources/NativePulse/Configuration.swift
-  - Sources/NativePulse/DataPlane.swift
+  - Sources/NativePulse/Wire.swift
   - Sources/VPNCore/Session.swift
   - Tests/LoginTests/LoginTests.swift
-  - Tests/NativePulseTests/DataPlaneTests.swift
-  - Tests/NativePulseTests/RecoveryTests.swift
-  - Tests/VPNCoreTests/SessionTests.swift
-tests:
-  - scripts/test_mcp.py
 -->
