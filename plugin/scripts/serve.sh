@@ -32,6 +32,7 @@ SEEN=""
 REAL=""
 TARGET=""
 MOVED=""
+CHECKED=""
 
 say() { printf 'che-vpn: %s\n' "$1" >&2; }
 fail() {
@@ -42,7 +43,11 @@ fail() {
 cleanup() {
     [ -z "$DOWNLOAD" ] || kill "$DOWNLOAD" 2>/dev/null
     # Put in place by this launcher, and not in use: a check or a link after that failed. Before the lock is given up.
-    if [ -n "$MOVED" ] && ! { read_link "$ACTIVE" && [ "$TARGET" = "$MOVED" ]; }; then rm -rf "$MOVED"; fi
+    # A link can have led there from the start, so that alone does not mean that the version is in use.
+    # Out of its place in one step: a part of it that stayed would stop the next start.
+    if [ -n "$MOVED" ] && ! { [ -n "$CHECKED" ] && linked "$ACTIVE" && [ "$TARGET" = "$MOVED" ]; }; then
+        mv "$MOVED" "$WORK/failed" 2>/dev/null || rm -rf "$MOVED"
+    fi
     if [ -n "$HOLDER" ]; then
         kill "$HOLDER" 2>/dev/null
         wait "$HOLDER" 2>/dev/null
@@ -162,7 +167,8 @@ no_rule_lets_others_write() { # path [find option...]
 # True when the disk of the item keeps owners. Where they are ignored, everything seems to belong to whoever looks.
 keeps_owners() { # path
     local device mounts
-    device="$(df -P "$1" | awk 'NR == 2 { print $1 }')" && [ -n "$device" ] && mounts="$(mount)" || return 1
+    # The name of the disk can have spaces, like "map auto_home". It ends where the four numbers begin.
+    device="$(df -P "$1" | awk 'NR == 2 { sub(/( +[0-9]+)( +[0-9]+)( +[0-9]+)( +[0-9]+%) +\/.*$/, ""); print }')" && [ -n "$device" ] && mounts="$(mount)" || return 1
     awk -v start="$device on " '
         index($0, start) == 1 { found = 1; if ($0 ~ /[(,] *noowners[,)]/) ignored = 1 }
         END { exit !(found && !ignored) }' <<<"$mounts"
@@ -259,6 +265,7 @@ installation_is_private() {
 }
 others_can_write() { # path
     say "其他帳號可以改寫 ${1} 或通往它的目錄，或裡面有連結，或所在的磁碟忽略擁有者，所以沒有使用。"
+    say "磁碟忽略擁有者時，請用 sudo diskutil enableOwnership 加上磁碟的位置。"
     fail "請用 chmod go-w（安裝的版本用 chmod -R go-w）拿掉群組與其他人的寫入權限，並移除 ls -le 列出的、允許別人寫入的規則。裡面有連結時請重新安裝。"
 }
 link() { # target link
@@ -273,7 +280,7 @@ lock() {
     local tries
     mkfifo "$WORK/hold" && exec 4<>"$WORK/hold" || return 1
     lockf -s -k -t 60 "$BASE/.che-vpn-install.lock" /bin/sh -c ': >"$0/held"; exec cat >/dev/null' "$WORK" \
-        <"$WORK/hold" 3>&- 4>&- &
+        <"$WORK/hold" 3>&- 4>&- 5<&- &
     HOLDER=$!
     for ((tries = 0; tries < 700; tries++)); do
         [ ! -e "$WORK/held" ] || return 0
@@ -311,7 +318,7 @@ install_release() { # version
         say "正在下載 Che VPN $1…"
         # In the background, so that a signal ends the wait at once and not when the download is over.
         # It does not keep the output for the server open, should this launcher be killed.
-        download "$1" "$archive" 3>&- &
+        download "$1" "$archive" 3>&- 5<&- &
         DOWNLOAD=$!
         wait "$DOWNLOAD"
         status=$?
@@ -338,6 +345,7 @@ install_release() { # version
         MOVED="$destination"
         mv "$WORK/package" "$destination" || fail "無法放到安裝目錄。"
         accept "$destination" "$1" 4>&- || fail "放到安裝目錄之後不能使用，已刪除。"
+        CHECKED=yes
     fi
     [ -n "$MOVED" ] || accept "$destination" "$1" 4>&- || fail "$destination 已存在，而且不能使用。請移除後再試。"
     publish "$destination" || fail "無法更新連結，沒有改變使用中的版本。"

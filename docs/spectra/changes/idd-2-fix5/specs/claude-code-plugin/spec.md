@@ -260,6 +260,7 @@ The change SHALL take effect in one step: when it fails, the version that was ac
 | nothing installed | the link that makes a version active cannot be replaced | none |
 | 0.3.2 installed | the checks, once the version is in its place | both as before, 0.3.2 active |
 | nothing installed | the checks, once the version is in its place | none |
+| only the links, which lead to the directory of this release | the checks, once the version is in its place | both as before, leading nowhere |
 
 #### Scenario: The path of the home directory is unusual
 
@@ -317,3 +318,19 @@ The change SHALL take effect in one step: when it fails, the version that was ac
 | Holds the lock | Waits | Afterwards |
 | -------------- | ----- | ---------- |
 | another program, until it ends | a launcher, ended with KILL | the next launcher installs and starts 0.4.0 |
+
+#### Scenario: The disk is of another kind
+
+- **WHEN** a directory on the way lies on the disk of the Example
+- **THEN** the launcher starts the installed program, or ends with exit status 1 and says how to make the disk keep owners
+
+##### Example: disks
+
+| Disk | Reported options | Started |
+| ---- | ---------------- | ------- |
+| the internal one | `apfs, local` | yes |
+| the place for homes from a server, `map auto_home` | `autofs` | yes |
+| a server, with a space in its name | `smbfs, nodev` | yes |
+| an external one | `hfs, local, noowners` | no |
+| an external one | `hfs, noowners, local` | no |
+| one that the system does not list | none | no |

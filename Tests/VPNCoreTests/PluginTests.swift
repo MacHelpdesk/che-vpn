@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 
@@ -679,25 +680,36 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
     }
 
     // spec-example: claude-code-plugin / the last step fails
-    @Test(arguments: [true, false], ["the link", "the second check"])
+    @Test(arguments: [true, false], ["the link", "the second check", "the second check, links left over"])
     func aFailureInTheLastStepLeavesTheOldVersion(installed: Bool, step: String) throws {
         let home = try Home()
         if installed { try home.install("0.3.2") }
-        let before = home.installed
+        let archive = try home.archive("0.4.0")
+        if step.contains("left over") {
+            // Somebody removed the directory of this very release by hand, and the links still lead there.
+            let sum = SHA256.hash(data: try Data(contentsOf: archive)).map { String(format: "%02x", $0) }.joined()
+            try? FileManager.default.removeItem(at: home.active)
+            try? FileManager.default.removeItem(at: home.command)
+            for directory in [home.libexec, home.command.deletingLastPathComponent()] {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            }
+            try FileManager.default.createSymbolicLink(
+                atPath: home.active.path, withDestinationPath: home.libexec.path + "/che-vpn-build-" + sum.prefix(16))
+            try FileManager.default.createSymbolicLink(
+                atPath: home.command.path, withDestinationPath: home.active.path + "/che-vpn")
+        }
+        let links = { [home.active, home.command].map { try? FileManager.default.destinationOfSymbolicLink(atPath: $0.path) } }
+        let (before, linked) = (home.installed, links())
         // The link that makes the new version active cannot be replaced.
         let link = "mv() { [ \"$1\" = -fh ] && [ \"$3\" = \"$ACTIVE\" ] && return 1; command mv \"$@\"; }; "
         // Or the checks pass for the download, and do not where it was moved to.
         let check = "verify() { [ ! -e \"$HOME/checked\" ] && touch \"$HOME/checked\"; }; "
         let result = try home.run(
-            delivers(try home.archive("0.4.0")) + accepts + (step == "the link" ? link : check))
+            delivers(archive) + accepts + (step == "the link" ? link : check))
         #expect(result.status == 1 && result.output.isEmpty)
         #expect(home.installed == before)
         #expect(!result.messages.contains("已存在"))
-        let command = try? FileManager.default.destinationOfSymbolicLink(atPath: home.command.path)
-        #expect((command != nil) == installed)
-        if installed {
-            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: home.active.path).hasSuffix("0000000000000000"))
-        }
+        #expect(links() == linked)
     }
 
     // spec-example: claude-code-plugin / home directories
@@ -883,6 +895,26 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("asked").path))
         #expect(home.installed == before)
         if installed == "not even .local" { #expect(!FileManager.default.fileExists(atPath: local.path)) }
+    }
+
+    // spec-example: claude-code-plugin / disks
+    @Test(arguments: [
+        ("/dev/disk3s5 900 400 500 45% /System/Volumes/Data", "/dev/disk3s5 on /System/Volumes/Data (apfs, local)", true),
+        ("map auto_home 0 0 0 100% /System/Volumes/Data/home", "map auto_home on /System/Volumes/Data/home (autofs)", true),
+        ("//person@server/all homes 9 4 5 45% /Volumes/h", "//person@server/all homes on /Volumes/h (smbfs, nodev)", true),
+        ("/dev/disk9s1 9 4 5 45% /Volumes/v", "/dev/disk9s1 on /Volumes/v (hfs, local, noowners)", false),
+        ("/dev/disk9s1 9 4 5 45% /Volumes/v", "/dev/disk9s1 on /Volumes/v (hfs, noowners, local)", false),
+        ("/dev/disk9s1 9 4 5 45% /Volumes/v", "/dev/disk9s10 on /Volumes/w (apfs, local)", false),
+    ])
+    func aDiskHasToKeepOwners(df: String, mount: String, accepted: Bool) throws {
+        let home = try Home()
+        try home.install("0.4.0")
+        let result = try home.run("df() { echo Filesystem; echo '\(df)'; }; mount() { echo '\(mount)'; }; ")
+        #expect((result.status == 0) == accepted && result.output == (accepted ? "SERVING 0.4.0\n" : ""), "\(result.messages)")
+        if !accepted { #expect(result.messages.contains("diskutil enableOwnership")) }
+        // And as macOS really reports them: the disk of this computer, and the place for homes from a server.
+        let real = try home.run("main() { keeps_owners / && keeps_owners \"$(cd /home && pwd -P)\"; }; ")
+        #expect(real.status == 0)
     }
 
     // spec-example: claude-code-plugin / a launcher is killed while it waits for the lock

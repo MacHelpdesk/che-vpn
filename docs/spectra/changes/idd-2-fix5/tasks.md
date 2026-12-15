@@ -4,6 +4,8 @@
 - [x] 1.2 The link with a line break is refused and the other program is not run; marker `spec-example: claude-code-plugin / files that belong to someone else`. Verified by the test failing when the link is read with `$(readlink)`. Requirement: The launcher replaces only what Che VPN installed.
 - [x] 1.3 The links that `make install` writes for a home directory with two slashes at the start are recognised; marker `spec-example: claude-code-plugin / home directories`. Verified by `make test`. Requirement: The launcher replaces only what Che VPN installed.
 - [x] 1.4 A version that fails in its place is removed and the older one stays; marker `spec-example: claude-code-plugin / the last step fails`. Verified by the test failing without the removal. Requirement: The launcher replaces only what Che VPN installed.
+- [x] 1.5 Links that lead to the directory of this release before it is there do not keep a version that failed; marker `spec-example: claude-code-plugin / the last step fails`. Verified by the test failing when the link alone decides. Requirement: The launcher replaces only what Che VPN installed.
+- [x] 1.6 Disks are told apart as macOS reports them, names with spaces included; marker `spec-example: claude-code-plugin / disks`. Verified by the test failing when only the first word of the name is read. Requirement: The launcher replaces only what Che VPN installed.
 
 ## 2. What the launcher reads
 
