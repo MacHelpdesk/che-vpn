@@ -6,8 +6,8 @@
 
 ### 變更
 
-- 登入成功後、第一次建立通道時收到閘道的結束通知，改為讀出通知裡的數字並回報 `sessionTimedOut`、`sessionReplaced` 或 `sessionEnded`，不再回報 `gatewayDenied`。狀態照樣帶 `gateway_error_type`。這時連線還沒有建立過，視窗標題維持「Che VPN 無法完成連線」。(#4)
-- 已連上的連線被閘道結束時，回報 `sessionTimedOut`、`sessionReplaced` 或 `sessionEnded`，不再回報 `gatewayDenied`；視窗標題是「Che VPN 連線已結束」。狀態多一個 `gateway_error_type` 欄位，視窗的診斷代碼也附上閘道給的數字。斷線後恢復時被閘道拒絕，回報 `sessionEnded`。(#3)
+- 登入成功後、第一次建立通道時收到閘道的結束通知，改為讀出通知裡的數字並回報 `sessionTimedOut`、`sessionReplaced` 或 `sessionEnded`，不再回報 `gatewayDenied`；`next_action` 因此從 `check_policy` 變成 `retry`（`sessionReplaced` 是 `review_failure`）。通知裡有數字時，狀態帶 `gateway_error_type`。這時連線還沒有建立過，視窗標題維持「Che VPN 無法完成連線」。(#4)
+- 已連上的連線被閘道結束時，回報 `sessionTimedOut`、`sessionReplaced` 或 `sessionEnded`，不再回報 `gatewayDenied`；視窗標題是「Che VPN 連線已結束」。通知裡有數字時，狀態多一個 `gateway_error_type` 欄位，視窗的診斷代碼也附上這個數字。斷線後恢復時被閘道拒絕，回報 `sessionEnded`。(#3)
 
 ### 文件
 

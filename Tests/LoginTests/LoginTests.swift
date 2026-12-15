@@ -135,6 +135,14 @@ private func session(
         Tunnel.failed(replaced, established: false)
             == .failed(.sessionReplaced, gatewayErrorType: 6, established: false))
     #expect(Tunnel.failed(PulseError.denied, established: false) == .failed(.gatewayDenied, gatewayErrorType: nil, established: false))
+    // A step before the data transfer (signing in, the plan request, the network set-up) is never established:
+    // this is the function runSession calls for those steps, so a wrong flag there fails here.
+    #expect(
+        Tunnel.abandon(setupError: replaced) == .failed(.sessionReplaced, gatewayErrorType: 6, established: false))
+    #expect(
+        Tunnel.abandon(setupError: PulseError.denied)
+            == .failed(.gatewayDenied, gatewayErrorType: nil, established: false))
+    #expect(Tunnel.abandon(setupError: CancellationError()) == .disconnected)
     // The data transfer is the one caller that says "established": its errors reach the dialog with the flag.
     #expect(
         Tunnel.conclude(transferError: replaced, restored: true)

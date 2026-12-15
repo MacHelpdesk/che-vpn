@@ -48,6 +48,13 @@ enum Tunnel {
         return failed(error, established: true)
     }
 
+    /// What the tunnel reports when a step before the data transfer fails: signing in, the plan request and
+    /// the network set-up all come before the session is established, whatever the error is.
+    static func abandon(setupError: Error) -> TunnelEvent {
+        if setupError is CancellationError { return .disconnected }
+        return failed(setupError, established: false)
+    }
+
     static func failure(_ error: Error) -> Failure {
         if let reason = error as? Failure { return reason }
         guard let problem = error as? PulseError else { return .transportError }
@@ -254,9 +261,6 @@ enum Tunnel {
                 try await transfer(worker, initial: session, plan: plan, device: device, channel: channel)
             } catch { transferError = error }
             return conclude(transferError: transferError, restored: shutdownLink(channel, device: device))
-        } catch is CancellationError { return .disconnected } catch {
-            // Signing in, the plan request and the network set-up all come before the session is established.
-            return failed(error, established: false)
-        }
+        } catch { return abandon(setupError: error) }
     }
 }
