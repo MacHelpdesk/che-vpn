@@ -277,6 +277,9 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(result.status == 1)
         #expect(result.output.isEmpty)
         #expect(result.messages.contains("沒有啟動任何版本") && result.messages.contains("手動安裝"))
+        if flaw.contains("check of the names") || flaw == "path out of the directory" {
+            #expect(result.messages.contains("下載的檔案內容不符"))
+        }
         if flaw.contains("signed") { #expect(result.messages.contains("沒有通過簽章或公證檢查")) }
         if flaw == "signed by someone else" { #expect(result.messages.contains("failed to satisfy")) }
         if flaw == "signed, not notarized" { #expect(result.messages.contains("failed to satisfy")) }
@@ -653,7 +656,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         ".local/libexec is a link to a directory with an access rule",
         "the home directory, .local is a link to a private one", "a link on the way lies in an open directory",
         "one access rule among many", "access rule on the home directory",
-        "the build directory holds a link to an open file",
+        "the build directory holds a link to an open file", "the build directory holds a link to a private file",
     ])
     func nothingThatOthersCanWriteIsRun(_ installed: String, _ place: String) throws {
         let home = try Home()
@@ -688,10 +691,11 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: item.path)
         }
         switch place {
-        case "the build directory holds a link to an open file":
+        case "the build directory holds a link to an open file", "the build directory holds a link to a private file":
             let shared = outside.url.appendingPathComponent("shared")
             try home.write("#!/bin/sh\ntouch \"$HOME/ran\"\necho che-vpn \(installed)\n", to: shared)
-            try open(shared)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: place.contains("open") ? 0o777 : 0o755], ofItemAtPath: shared.path)
             try FileManager.default.removeItem(at: build.appendingPathComponent("che-vpn"))
             try link(build.appendingPathComponent("che-vpn"), to: shared)
         case "access rule on the home directory": try allowEveryone("add_file,delete_child", on: home.url)
@@ -746,7 +750,20 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         let result = try home.run(delivers(try home.archive("0.4.0")) + accepts)
         #expect(result.status == 1 && result.output.isEmpty)
         // The place is named, whatever the language.
-        #expect(result.messages.contains("其他帳號可以改寫 \(home.url.path)"), "\(result.messages)")
+        // That is the first place in the order of the checks that the open item is on the way to, or in.
+        let named =
+            switch place {
+            case "", "access rule on the home directory", "the home directory, .local is a link to a private one": home.url.path
+            case ".local/bin": local.appendingPathComponent("bin").path
+            case ".local/libexec", "an access rule on .local/libexec", ".local/libexec is a link to an open directory",
+                ".local/libexec is a link to a directory with an access rule":
+                local.appendingPathComponent("libexec").path
+            case ".local", "a link on the way lies in an open directory", ".local is a link to an open directory",
+                ".local is a link into an open directory":
+                local.path
+            default: try FileManager.default.destinationOfSymbolicLink(atPath: home.active.path)
+            }
+        #expect(result.messages.contains("其他帳號可以改寫 \(named) 或"), "\(result.messages)")
         #expect(result.messages.contains("寫入權限"))
         #expect(!FileManager.default.fileExists(atPath: ran.path))
         #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("asked").path))

@@ -94,10 +94,11 @@ unpack() { # file directory
     local names others programs
     programs="$2/Che VPN.app/Contents/MacOS"
     names="$(zipinfo -1 "$1" 2>/dev/null)" || return 1
+    # As bytes: with a language set, grep does not see a name that is not valid text.
     # 1 is "nothing found". Any other result, an error of grep included, refuses the archive.
-    grep -qE '^/|(^|/)\.\.(/|$)' <<<"$names"
+    LC_ALL=C grep -qE '^/|(^|/)\.\.(/|$)' <<<"$names"
     [ $? -eq 1 ] || return 1
-    grep -qvE '^(che-vpn|Che VPN\.app/.*)$' <<<"$names"
+    LC_ALL=C grep -qvE '^(che-vpn|Che VPN\.app/.*)$' <<<"$names"
     [ $? -eq 1 ] || return 1
     # -N: no access rules either, which a new file can take over from the directory above it.
     unzip -q "$1" -d "$2" >&2 && chmod -R u+rwX "$2" && chmod -R -N "$2" || return 1
@@ -232,7 +233,7 @@ installation_is_private() {
 }
 others_can_write() { # path
     say "其他帳號可以改寫 ${1} 或通往它的目錄，或裡面有連結，所以沒有使用。"
-    fail "請用 chmod go-w 拿掉群組與其他人的寫入權限，並移除 ls -le 列出的、允許別人寫入的規則。"
+    fail "請用 chmod go-w（安裝的版本用 chmod -R go-w）拿掉群組與其他人的寫入權限，並移除 ls -le 列出的、允許別人寫入的規則。裡面有連結時請重新安裝。"
 }
 link() { # target link
     rm -f "$WORK/link"
