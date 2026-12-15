@@ -178,7 +178,7 @@ No executable check: that the release of the publisher passes these checks needs
 
 ### Requirement: The launcher replaces only what Che VPN installed
 
-The launcher SHALL use the layout of `make install`: a directory `che-vpn-build-` followed by sixteen hexadecimal digits in `~/.local/libexec`, the link `~/.local/libexec/che-vpn` to it, and the link `~/.local/bin/che-vpn` to the program. It SHALL replace these two links only when they are missing or point to such an installation, and SHALL decide this before it downloads anything and again before it changes anything. The links SHALL be recognised whatever characters the path of the home directory has. A directory of the same name that exists already SHALL pass the same checks of signatures and versions before it is used, and SHALL be refused when it is a link or when another account owns or can write anything in it; this SHALL be known before any program in it is run. The launcher SHALL install nothing when another account owns or can write `~/.local/libexec` itself.
+The launcher SHALL use the layout of `make install`: a directory `che-vpn-build-` followed by sixteen hexadecimal digits in `~/.local/libexec`, the link `~/.local/libexec/che-vpn` to it, and the link `~/.local/bin/che-vpn` to the program. It SHALL replace these two links only when they are missing or point to such an installation, and SHALL decide this before it downloads anything and again before it changes anything. The links SHALL be recognised whatever characters the path of the home directory has. A directory of the same name that exists already SHALL pass the same checks of signatures and versions before it is used, and SHALL be refused when it is a link or when another account owns or can write anything in it; this SHALL be known before any program in it is run. Before the launcher runs the installed program for the first time, be it only to ask for its version, and before it installs, it SHALL check that no other account owns or can write `~/.local`, `~/.local/bin`, `~/.local/libexec` or anything in the active build directory; otherwise it SHALL end with exit status 1, run nothing and install nothing. It SHALL NOT ask for a signature of an installed program, because one built with `make install` has none of the publisher.
 
 The change SHALL take effect in one step: when it fails, the version that was active before stays active, and no link is left that was not there before. Only one launcher at a time SHALL change the installation, and a version that another one installed meanwhile SHALL stay when it is the same or a newer one. The lock SHALL be free again when its launcher ends, however it ends; its empty file `~/.local/libexec/.che-vpn-install.lock` stays.
 
@@ -260,13 +260,17 @@ The change SHALL take effect in one step: when it fails, the version that was ac
 | with a space and the characters `[`, `]` and `*` |
 | given with doubled slashes and a slash at the end |
 
-#### Scenario: Other accounts can write the installation directory
+#### Scenario: Other accounts can write what would be run
 
-- **WHEN** `~/.local/libexec` has the permissions of the Example
-- **THEN** the launcher ends with exit status 1 and installs nothing
+- **WHEN** one of the places of the Example can be written by everyone, with version 0.3.2, version 0.4.0 or nothing installed
+- **THEN** the launcher of version 0.4.0 ends with exit status 1 without running the installed program, downloading or changing anything
 
-##### Example: others can write the installation directory
+##### Example: others can write what would be run
 
-| Permissions |
-| ----------- |
-| 777 |
+| Place |
+| ----- |
+| `~/.local` |
+| `~/.local/bin` |
+| `~/.local/libexec` |
+| the installed program |
+| another file in the active build directory |

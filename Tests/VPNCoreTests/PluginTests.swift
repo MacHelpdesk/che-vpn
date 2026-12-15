@@ -600,13 +600,37 @@ func twoLaunchersLeaveOneSoundInstallation(_ other: String) throws {
     #expect(result.status == 0 && result.output == "SERVING 0.4.0\n", "\(result.messages)")
 }
 
-// spec-example: claude-code-plugin / others can write the installation directory
-@Test func anInstallationDirectoryThatOthersCanWriteIsNotUsed() throws {
+// spec-example: claude-code-plugin / others can write what would be run
+@Test(arguments: ["0.3.2", "0.4.0", "none"], [
+    ".local", ".local/bin", ".local/libexec", "the installed program", "another file beside it",
+])
+func nothingThatOthersCanWriteIsRun(_ installed: String, _ place: String) throws {
     let home = try Home()
-    try FileManager.default.createDirectory(at: home.libexec, withIntermediateDirectories: true)
-    try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: home.libexec.path)
+    let ran = home.url.appendingPathComponent("ran")
+    if installed == "none" {
+        if place.hasPrefix("the") || place.hasPrefix("another") { return }
+        for directory in [home.libexec, home.command.deletingLastPathComponent()] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+    } else {
+        try home.install(installed)
+        let program = home.active.resolvingSymlinksInPath().appendingPathComponent("che-vpn")
+        try home.write("#!/bin/sh\ntouch \"$HOME/ran\"\necho che-vpn \(installed)\n", to: program)
+        try home.write("x", to: program.deletingLastPathComponent().appendingPathComponent("Che VPN.app/note"))
+    }
+    let build = home.active.resolvingSymlinksInPath()
+    let target =
+        switch place {
+        case "the installed program": build.appendingPathComponent("che-vpn")
+        case "another file beside it": build.appendingPathComponent("Che VPN.app/note")
+        default: home.url.appendingPathComponent(place)
+        }
+    try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: target.path)
+    let before = home.installed
     let result = try home.run(delivers(try home.archive("0.4.0")) + accepts)
     #expect(result.status == 1 && result.output.isEmpty)
     #expect(result.messages.contains("其他帳號"))
-    #expect(home.installed.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: ran.path))
+    #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("asked").path))
+    #expect(home.installed == before)
 }

@@ -152,6 +152,19 @@ links_are_ours() {
     if [ -L "$CLI" ]; then [ "$(readlink "$CLI")" = "$ACTIVE/che-vpn" ]; else [ ! -e "$CLI" ]; fi ||
         fail "$CLI 不是 Che VPN 建立的連結，沒有覆寫。"
 }
+# Nothing on the way to the installed program, and nothing beside it, can be changed by another account. Asked before
+# the program is run for the first time, be it only for its version. A signature is not asked for here: a program that
+# its user built with make install has none of the publisher.
+installation_is_private() {
+    local item
+    for item in "$PERSON/.local" "$BASE" "$(dirname "$CLI")"; do
+        [ ! -e "$item" ] || private_to_person "$item" -maxdepth 0 ||
+            fail "其他帳號可以改寫 $item，沒有使用裡面的程式。"
+    done
+    [ -L "$ACTIVE" ] && [ -e "$ACTIVE" ] || return 0
+    item="$(readlink "$ACTIVE")"
+    [ ! -L "$item" ] && private_to_person "$item" || fail "其他帳號可以改寫 $item，沒有使用裡面的程式。"
+}
 link() { # target link
     rm -f "$WORK/link"
     ln -s "$1" "$WORK/link" && mv -fh "$WORK/link" "$2"
@@ -191,7 +204,6 @@ install_release() { # version
     local archive digest destination present
     umask 022
     mkdir -p "$BASE" "$(dirname "$CLI")" || fail "無法建立安裝目錄。"
-    private_to_person "$BASE" -maxdepth 0 || fail "其他帳號可以改寫 $BASE，沒有安裝。"
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM PIPE
     remove_leftovers
@@ -215,6 +227,7 @@ install_release() { # version
 
     lock || fail "另一個啟動程式正在安裝，等不到它完成。"
     links_are_ours
+    installation_is_private
     # Another launcher may have installed this version or a newer one meanwhile. That one stays.
     present="$(program_version "$ACTIVE/che-vpn")"
     if [ -n "$present" ] && ! older "$present" "$1"; then
@@ -239,9 +252,10 @@ main() {
     [[ "$system" =~ ^([0-9]+)(\.|$) ]] && ((BASH_REMATCH[1] >= 14)) || fail "需要 macOS 14 以上。"
     wanted="$(wanted_version)"
     [[ "$wanted" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "讀不到 plugin 的版本。"
+    links_are_ours
+    installation_is_private
     installed="$(program_version "$CLI")"
     if [ -z "$installed" ] || older "$installed" "$wanted"; then
-        links_are_ours
         mask="$(umask)"
         install_release "$wanted"
         umask "$mask"
