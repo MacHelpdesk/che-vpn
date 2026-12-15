@@ -8,16 +8,10 @@ package enum Failure: String, Error, Codable, Sendable {
     case tunnelRejected, configurationFailed, certificateInvalid, helperUnavailable, loginCancelled
     /// The gateway ended a session that was already established.
     case sessionTimedOut, sessionReplaced, sessionEnded
-    /// A code the state file holds that this version does not know: a newer version wrote it while this
-    /// process was still running. Never written by this version for a failure of its own.
+    /// A code the state file holds that this version does not know: another version of Che VPN wrote it
+    /// (a newer one while this process was still running, or the one installed before a downgrade).
+    /// It is how such a code is reported, never what is stored: `Session.failureCode` keeps the text.
     case unrecognized
-
-    /// A code this version does not know must not make the whole state file unreadable: after an upgrade
-    /// an older process keeps running and shares the file with the newer one.
-    package init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        self = Failure(rawValue: raw) ?? .unrecognized
-    }
 }
 
 package enum Phase: String, Codable, Sendable {
@@ -95,12 +89,44 @@ struct Session: Codable, Sendable {
     let created: Date
     var attached = false
     var state: VPNState = .connecting
-    var failure: Failure?
+    /// The failure code exactly as the state file holds it, also when this version does not know it.
+    /// Keeping the text means that writing the file back never replaces a code another version recorded.
+    var failureCode: String?
+    /// The stored code as this version understands it: `unrecognized` for a code it does not know. A code
+    /// this version does not know must not make the whole state file unreadable, because after an upgrade
+    /// an older process keeps running and shares the file with the newer one.
+    var failure: Failure? {
+        get { failureCode.map { Failure(rawValue: $0) ?? .unrecognized } }
+        set { failureCode = newValue?.rawValue }
+    }
     // Legacy sessions lacked phase information. Never guess the stage of a previous failure.
     var phase: Phase?
     var transport: VPNProtocol?
     /// The number the gateway gave when it ended this session. Never the text it sent with it.
     var gatewayErrorType: UInt32?
+
+    /// The memberwise initializer, written out so that callers keep passing a `Failure` and not its text.
+    init(
+        id: String, run: UUID, created: Date, attached: Bool = false, state: VPNState = .connecting,
+        failure: Failure? = nil, phase: Phase? = nil, transport: VPNProtocol? = nil,
+        gatewayErrorType: UInt32? = nil
+    ) {
+        self.id = id
+        self.run = run
+        self.created = created
+        self.attached = attached
+        self.state = state
+        self.failureCode = failure?.rawValue
+        self.phase = phase
+        self.transport = transport
+        self.gatewayErrorType = gatewayErrorType
+    }
+
+    /// `failureCode` is stored under the key `failure`: the file format is unchanged.
+    private enum CodingKeys: String, CodingKey {
+        case id, run, created, attached, state, phase, transport, gatewayErrorType
+        case failureCode = "failure"
+    }
 }
 
 extension Store {

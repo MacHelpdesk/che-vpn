@@ -214,3 +214,35 @@ private func stateFile(
         #expect(list[1].failure == nil)
     }
 }
+
+// spectra-scenario: stored-state / The state file is written back by a version that does not know the code
+// spectra-scenario: stored-state / The state file is written back by a version that does not know the code / write-back keeps the stored code
+// spec-example: stored-state / write-back keeps the stored code
+@Test func writeBackKeepsAStoredFailureCodeThisVersionDoesNotKnow() throws {
+    try temporaryStore { store in
+        let item = try stateFile(store, failure: "codeFromANewerVersion", errorType: 8)
+        // Any update rewrites the whole file, also one that does not touch the session.
+        _ = try store.add("https://three.example.org")
+        let file = store.directory.appendingPathComponent("state.json")
+        let text = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+        #expect(text.contains("\"failure\":\"codeFromANewerVersion\""))
+        #expect(!text.contains("unrecognized"))
+        #expect(text.contains("\"gatewayErrorType\":8"))
+        #expect(try store.status(item.id).failure == .unrecognized)
+        #expect(try store.snapshot(store.read()).count == 2)
+    }
+}
+
+// spectra-scenario: stored-state / The state file holds a failure code this version does not know / status as it is sent
+// spec-example: stored-state / status as it is sent
+@Test func statusOfAnUnknownFailureCodeIsSentWithoutAGatewayErrorType() throws {
+    try temporaryStore { store in
+        let item = try stateFile(store, failure: "codeFromANewerVersion", errorType: 8)
+        let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(store.status(item.id)))
+        let fields = try #require(sent as? [String: Any])
+        #expect(fields["failure"] as? String == "unrecognized")
+        #expect(fields["next_action"] as? String == "review_failure")
+        #expect(fields["gateway_error_type"] == nil)
+        #expect(fields.keys.contains("gateway_error_type") == false)
+    }
+}
