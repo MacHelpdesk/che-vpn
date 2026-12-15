@@ -81,7 +81,9 @@ The dialog SHALL accept the paste shortcut, SHALL say that a VPN entry is being 
 
 An outcome SHALL be read from the exit status only when the program ended by itself; a program ended by a signal SHALL be reported as `unavailable`.
 
-No executable check: the text of the dialog, the question it asks again, its 120 seconds, its place in front of other windows and its holding of the lock are in a window of the login program and are reviewed by reading Sources/CheVPNLogin/AddEntry.swift. The decision the dialog makes and the outcomes it reports are covered by the Examples below.
+The program started for `vpn_add` SHALL use the settings directory of the process that started it. A reply `unavailable` SHALL NOT claim that the settings are unchanged, because the outcome of the program is then unknown.
+
+No executable check: that the open dialog closes when its time is over, the text of the dialog, the question it asks again, its place in front of other windows and that it keeps the lock for as long as it is open need a window of the login program and are reviewed by reading Sources/CheVPNLogin/AddEntry.swift. The lock itself, the length of both waits and the paste shortcut of the menu are covered by the Examples below. The decision the dialog makes and the outcomes it reports are covered by the Examples below.
 
 #### Scenario: The add program reports an outcome
 
@@ -138,6 +140,7 @@ No executable check: the text of the dialog, the question it asks again, its 120
 | exit status 6 | nothing | another dialog is open |
 | exit status 1 | nothing | unavailable |
 | exit status 0 | text that is not an identifier | unavailable |
+| exit status 0, while a child of the program still holds the output open | an identifier | added, that identifier, without waiting for the child |
 | ended by signal 2 | nothing | unavailable |
 | ended by signal 4 | nothing | unavailable |
 | still running when the wait is over | nothing | pending, and the program is left running |
@@ -155,10 +158,37 @@ No executable check: the text of the dialog, the question it asks again, its 120
 | `vpn_add` | `added` | one more than before, the new identifier among them |
 | `vpn_add` again, the stand-in exits with 3 | `already_configured` | unchanged |
 
+#### Scenario: A second add program starts while a dialog is open
+
+- **WHEN** a program asks for the lock of the add dialog
+- **THEN** it gets the lock only when no other program holds it
+
+##### Example: one add dialog at a time
+
+| Step | Action | Result |
+| ---- | ------ | ------ |
+| 1 | the first program asks for `add.lock` | it holds the lock |
+| 2 | a second program asks | no lock |
+| 3 | another tool changes the settings while the lock is held | the change is stored |
+| 4 | the first program lets go, and a program asks again | it holds the lock |
+
+#### Scenario: The limits of adding are fixed
+
+- **WHEN** the installed values are read
+- **THEN** they are the ones of the Example
+
+##### Example: fixed limits of adding
+
+| Value | Setting |
+| ----- | ------- |
+| longest wait of `vpn_add` for the program | 45 seconds |
+| time after which the dialog closes | 120 seconds |
+| shortcut of "paste" in the menu of the login program | Command-V |
+
 ---
 ### Requirement: The sign-in preference tools do what the terminal commands do
 
-`vpn_preference` SHALL report the preference of a connection as `ask`, `remember` or `private` in the field `preference` of the reply and SHALL change nothing. `vpn_remember` SHALL switch the preference to `remember`. `vpn_forget` SHALL, when the connection remembers its sign-in, clear the website data of that connection through the login program and then switch the preference to `private`; when it does not, it SHALL only switch the preference to `private`. `vpn_remove` SHALL do what `vpn_forget` does when the connection remembers its sign-in, and then remove the connection. A connection that is neither disconnected nor failed SHALL be reported as `busy` by `vpn_remember`, `vpn_forget` and `vpn_remove`, and nothing SHALL change. An identifier that is not configured SHALL be reported as `notFound`. When clearing the website data fails, the action SHALL stop with `unavailable` and the preference and the connection SHALL stay as they were.
+`vpn_preference` SHALL report the preference of a connection as `ask`, `remember` or `private` in the field `preference` of the reply and SHALL change nothing. `vpn_remember` SHALL switch the preference to `remember`. `vpn_forget` SHALL, when the connection remembers its sign-in, clear the website data of that connection through the login program and then switch the preference to `private`; when it does not, it SHALL only switch the preference to `private`. `vpn_remove` SHALL do what `vpn_forget` does when the connection remembers its sign-in, and then remove the connection. A connection that is neither disconnected nor failed SHALL be reported as `busy` by `vpn_remember`, `vpn_forget` and `vpn_remove`, and nothing SHALL change. An identifier that is not configured SHALL be reported as `notFound`. From the check that the connection is not in use until the preference is written or the connection is removed, `vpn_forget` and `vpn_remove` on a connection that remembers its sign-in SHALL keep that connection from starting: a request to connect in that time SHALL be reported as `busy`. They SHALL themselves be reported as `busy` while a version check or another such change is running. When clearing the website data fails, the action SHALL stop with `unavailable` and the preference and the connection SHALL stay as they were.
 
 #### Scenario: The preference of a connection is read and changed
 
@@ -193,6 +223,30 @@ No executable check: the text of the dialog, the question it asks again, its 120
 | no such identifier | `vpn_preference` | `notFound` | nothing changed |
 | the connection remembers its sign-in and clearing fails | `vpn_remove` | `unavailable` | the connection is still listed, preference `remember` |
 | the connection remembers its sign-in | `vpn_remove` | `removed` | data cleared, the connection is gone |
+
+#### Scenario: Another program asks to connect while website data is being cleared
+
+- **WHEN** a request to connect arrives after the busy check of `vpn_forget` or `vpn_remove` and before the settings are written
+- **THEN** the request is refused and the change is completed
+
+##### Example: a connection starts while website data is being cleared
+
+| Call | Request to connect during the clearing | Reply code | Afterwards |
+| ---- | -------------------------------------- | ---------- | ---------- |
+| `vpn_forget` | `busy` | `forgotten` | preference `private`; a new request to connect starts |
+| `vpn_remove` | `busy` | `removed` | the connection is gone |
+
+#### Scenario: A version check is running
+
+- **WHEN** `vpn_forget` or `vpn_remove` is called on a connection that remembers its sign-in while a version check runs
+- **THEN** the call is refused, nothing is changed, and the same call works after the check
+
+##### Example: a management tool during a version check
+
+| Call | Reply code during the check | Afterwards |
+| ---- | --------------------------- | ---------- |
+| `vpn_forget` | `busy` | website data not cleared, preference `remember`; the same call after the check succeeds |
+| `vpn_remove` | `busy` | website data not cleared, preference `remember`; the same call after the check succeeds |
 
 ---
 ### Requirement: The protocol tool reads or chooses the tunnel protocol
@@ -236,3 +290,19 @@ The terminal commands `preference`, `remember`, `forget`, `remove` and `protocol
 | `protocol ID pulse` | `pulse` | 0 |
 | `remove ID` | 已移除連線設定。 | 0 |
 | `preference ID` after the removal | nothing | 1 |
+
+---
+### Requirement: An empty list says how to add a connection
+
+`vpn_list` without any configured connection SHALL be answered with the code `profiles`, no connections and no error, and its message SHALL name both the tool `vpn_add` and the terminal command `che-vpn add`. The terminal command `list` prints the same reply.
+
+#### Scenario: The list is read before a connection is configured
+
+- **WHEN** `vpn_list` is called on empty settings
+- **THEN** the reply is the one of the Example
+
+##### Example: list without connections
+
+| Connections | Reply code | Error | The message names |
+| ----------- | ---------- | ----- | ----------------- |
+| none | `profiles` | no | `vpn_add` and `che-vpn add` |
