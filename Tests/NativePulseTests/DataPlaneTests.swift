@@ -209,7 +209,10 @@ private func relayOutcome(
     var pair: [Int32] = [-1, -1]
     var ctl: [Int32] = [-1, -1]
     try #require(socketpair(AF_UNIX, SOCK_DGRAM, 0, &pair) == 0)
-    try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ctl) == 0)
+    guard socketpair(AF_UNIX, SOCK_STREAM, 0, &ctl) == 0 else {
+        for fd in pair { close(fd) }
+        throw PulseError.configuration
+    }
     let descriptors = pair + ctl
     if let failure { await stream.failSends(with: failure) }
     // One packet from this computer makes the sender run into the closed connection.
@@ -321,23 +324,4 @@ private func relayOutcome(
     let reader = try await relayOutcome(sendFailsWith: nil, then: Data())
     #expect(reader.error == .disconnected)
     #expect(reader.elapsed < .milliseconds(700))
-}
-
-// spectra-scenario: session-termination / The reader raises the end of the session around the deadline
-// spectra-scenario: session-termination / The reader raises the end of the session around the deadline / decision after a send failure
-// spec-example: session-termination / decision after a send failure
-@Test func decisionAfterASendFailureComparesTheReaderMomentWithTheDeadline() {
-    let failedAt = ContinuousClock.now
-    let deadline = failedAt + .milliseconds(500)
-    let ended = PulseError.sessionEnded(errorType: 8)
-    func decide(_ send: PulseError, _ reader: PulseError?, after: Duration) -> PulseError {
-        PulseSession.afterSendFailure(send, deadline: deadline, reader: reader.map { ($0, failedAt + after) })
-    }
-    #expect(decide(.transport, ended, after: .milliseconds(100)) == ended)
-    #expect(decide(.transport, ended, after: .milliseconds(500)) == ended)
-    #expect(decide(.transport, ended, after: .milliseconds(501)) == .transport)
-    #expect(decide(.disconnected, ended, after: .milliseconds(2000)) == .disconnected)
-    // The reader raised another error, or nothing: the error of the sender stays.
-    #expect(decide(.transport, .malformedFrame, after: .milliseconds(100)) == .transport)
-    #expect(decide(.disconnected, nil, after: .zero) == .disconnected)
 }

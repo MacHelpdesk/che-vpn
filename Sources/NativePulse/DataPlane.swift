@@ -58,7 +58,7 @@ private func readDevice(device: Int32, channel: Int32) async throws -> Data? {
 }
 
 /// A transport error of the sending side of `relay`, told apart from the same error of the reader, with
-/// the moment the sending side caught it: the reader's waiting time is counted from there.
+/// the moment the sending side caught it: the waiting time for the reader is counted from there.
 private struct SenderDropped: Error {
     let error: PulseError
     let at: ContinuousClock.Instant
@@ -75,7 +75,11 @@ extension PulseSession {
                 let written = data.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, MSG_DONTWAIT) }
                 if written < 0 && (errno == EAGAIN || errno == ENOBUFS || errno == EINTR) { continue }
                 guard written == data.count else { throw PulseError.configuration }
-            case 0x93: throw PulseError.sessionEnded(errorType: SessionEnd.errorType(frame.payload))
+            case 0x93:
+                // Recorded before it is raised: relay looks here when its sending side failed first.
+                let ended = PulseError.sessionEnded(errorType: SessionEnd.errorType(frame.payload))
+                endNotice = ended
+                throw ended
             case 0x96: continue
             case 1:
                 // An optional ESP rekey does not change the TLS-only link.
@@ -96,34 +100,17 @@ extension PulseSession {
         }
     }
 
-    /// How long the reader may still raise the end of the session after a transport error of the sender.
+    /// How long the reader may still read an end-of-session frame after a transport error of the sender.
     /// Data that has already arrived is read at once; the time only lets the reader get its turn. When
     /// the reader fails too, as it usually does when the network really dropped, nothing is waited for.
     package static let endNoticeGrace: Duration = .milliseconds(500)
-
-    /// Which error the transfer reports once its sending side has failed with a transport error. The end
-    /// of the session wins when the reader raised it no later than the deadline. The moment is recorded
-    /// where the reader raises it, so the answer does not depend on when the result is picked up.
-    package static func afterSendFailure(
-        _ sendError: PulseError, deadline: ContinuousClock.Instant,
-        reader: (error: PulseError, at: ContinuousClock.Instant)?
-    ) -> PulseError {
-        guard let reader, case .sessionEnded = reader.error, reader.at <= deadline else { return sendError }
-        return reader.error
-    }
 
     package func relay(
         device: Int32, channel: Int32, plan: TunnelPlan, grace: Duration = PulseSession.endNoticeGrace
     ) async throws {
         guard case .complete = authentication else { throw PulseError.loginRequired }
         try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                do {
-                    try await self.incoming(device, plan.address)
-                } catch let error as PulseError {
-                    throw ReaderFailed(error: error, at: ContinuousClock.now)
-                }
-            }
+            group.addTask { try await self.incoming(device, plan.address) }
             group.addTask {
                 do {
                     try await self.outgoing(device, channel: channel, address: plan.address)
@@ -137,34 +124,20 @@ extension PulseSession {
             }
             do {
                 _ = try await group.next()
-            } catch let failed as ReaderFailed {
-                // The reader failed first: its error is the result, and nothing is waited for.
-                throw failed.error
             } catch let dropped as SenderDropped {
                 // A gateway that ends the session sends a 0x93 frame and may close the connection at once.
                 // The sender can then fail before the reader has read the frame that already arrived, and
-                // the end of the session would be taken for a network drop. Give the reader a moment:
-                // only an end of session it raises in time replaces the transport error of the sender.
-                // The deadline is counted once, from the moment the sending side caught its error, and is
-                // used for the timer and for the decision. A cancelled transfer does not wait for it.
-                let deadline = dropped.at + grace
-                group.addTask { try await Task.sleep(until: deadline, clock: .continuous) }
-                var reader: (error: PulseError, at: ContinuousClock.Instant)?
-                do {
-                    _ = try await group.next()
-                } catch let failed as ReaderFailed {
-                    reader = (failed.error, failed.at)
-                } catch {}
-                throw Self.afterSendFailure(dropped.error, deadline: deadline, reader: reader)
+                // the end of the session would be taken for a network drop. Wait for the reader, at most
+                // the waiting time from the moment the sending side caught its error. The wait ends when
+                // the reader finishes, the time is over, or the transfer is cancelled.
+                group.addTask { try await Task.sleep(until: dropped.at + grace, clock: .continuous) }
+                do { _ = try await group.next() } catch {}
+                // The reader records an end-of-session frame before it raises the error, so what it has
+                // read counts whichever child finished first, and no moments are compared.
+                throw endNotice ?? dropped.error
             }
         }
     }
-}
-
-/// An error of the reading side of `relay`, with the moment it was raised.
-private struct ReaderFailed: Error {
-    let error: PulseError
-    let at: ContinuousClock.Instant
 }
 
 /// The gateway ends a session, established or still being set up, with a Juniper frame of type 0x93 whose
