@@ -8,6 +8,16 @@ package enum Failure: String, Error, Codable, Sendable {
     case tunnelRejected, configurationFailed, certificateInvalid, helperUnavailable, loginCancelled
     /// The gateway ended a session that was already established.
     case sessionTimedOut, sessionReplaced, sessionEnded
+    /// A code the state file holds that this version does not know: a newer version wrote it while this
+    /// process was still running. Never written by this version for a failure of its own.
+    case unrecognized
+
+    /// A code this version does not know must not make the whole state file unreadable: after an upgrade
+    /// an older process keeps running and shares the file with the newer one.
+    package init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Failure(rawValue: raw) ?? .unrecognized
+    }
 }
 
 package enum Phase: String, Codable, Sendable {
@@ -103,6 +113,11 @@ extension Store {
         } catch VPNError.busy { return true }
     }
 
+    /// The number a gateway gives belongs to an ended session only: no other failure may carry or report one.
+    static func endedSession(_ failure: Failure?) -> Bool {
+        failure == .sessionTimedOut || failure == .sessionReplaced || failure == .sessionEnded
+    }
+
     func snapshot(_ value: Registry, now: Date = Date()) throws -> [Status] {
         var session = value.session
         if let active = session, active.state != .failed && active.state != .disconnected {
@@ -121,7 +136,8 @@ extension Store {
                 id: entry.id, slot: offset + 1, state: state,
                 failure: current?.failure, phase: phase, transport: current?.transport ?? entry.transport,
                 nextAction: .forStatus(state, phase: phase, failure: current?.failure),
-                gatewayErrorType: state == .failed ? current?.gatewayErrorType : nil)
+                gatewayErrorType: state == .failed && Self.endedSession(current?.failure)
+                    ? current?.gatewayErrorType : nil)
         }
     }
 
@@ -263,7 +279,7 @@ package struct Worker: Sendable {
             value.session?.state = state
             value.session?.failure = failure
             // The number belongs to an ended session only: no other failure may carry one.
-            let ended = failure == .sessionTimedOut || failure == .sessionReplaced || failure == .sessionEnded
+            let ended = Store.endedSession(failure)
             value.session?.gatewayErrorType = state == .failed && ended ? gatewayErrorType : nil
             switch state {
             case .connected: value.session?.phase = .online

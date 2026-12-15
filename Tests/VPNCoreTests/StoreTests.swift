@@ -156,3 +156,61 @@ func temporaryStore(_ body: (Store) throws -> Void) throws {
         #expect(throws: VPNError.invalidStorage) { try store.read() }
     }
 }
+
+/// Writes a state file whose failed session carries `code` as its failure code. The text is patched after
+/// encoding, because a code this version does not know cannot be produced by the encoder.
+private func stateFile(
+    _ store: Store, failure code: String, errorType: UInt32?, second: Bool = false
+) throws -> Endpoint {
+    let item = try store.add("https://one.example.org")
+    if second { _ = try store.add("https://two.example.org") }
+    var session = Session(id: item.id, run: UUID(), created: Date(), state: .failed)
+    session.failure = .gatewayDenied
+    session.gatewayErrorType = errorType
+    let registry = Registry(endpoints: try store.read().endpoints, session: session)
+    let text = String(decoding: try JSONEncoder().encode(registry), as: UTF8.self)
+        .replacingOccurrences(of: "\"failure\":\"gatewayDenied\"", with: "\"failure\":\"\(code)\"")
+    #expect(text.contains("\"failure\":\"\(code)\""))
+    try Data(text.utf8).write(to: store.directory.appendingPathComponent("state.json"))
+    return item
+}
+
+// spectra-scenario: stored-state / The state file holds a failure code this version does not know
+// spectra-scenario: stored-state / The state file holds a failure code this version does not know / reading a stored failure code
+// spec-example: stored-state / reading a stored failure code
+@Test func unknownStoredFailureCodeIsReadAsAGenericFailure() throws {
+    let rows: [(String, UInt32?, Failure, NextAction, UInt32?)] = [
+        ("codeFromANewerVersion", nil, .unrecognized, .review, nil),
+        ("codeFromANewerVersion", 8, .unrecognized, .review, nil),
+        ("sessionTimedOut", 8, .sessionTimedOut, .retry, 8),
+        ("gatewayDenied", nil, .gatewayDenied, .checkPolicy, nil),
+    ]
+    for (stored, errorType, failure, action, reported) in rows {
+        try temporaryStore { store in
+            let item = try stateFile(store, failure: stored, errorType: errorType)
+            let status = try store.status(item.id)
+            #expect(status.state == .failed)
+            #expect(status.failure == failure)
+            #expect(status.nextAction == action)
+            #expect(status.gatewayErrorType == reported)
+        }
+    }
+    // The generic code tells the person what to do, and is not the message of a refused sign-in.
+    #expect(Failure.unrecognized.message.contains("重新啟動"))
+    #expect(Failure.unrecognized.message != Failure.gatewayDenied.message)
+}
+
+// spectra-scenario: stored-state / Other connections stay readable
+// spectra-scenario: stored-state / Other connections stay readable / two connections and one unknown code
+// spec-example: stored-state / two connections and one unknown code
+@Test func otherConnectionsStayReadableBesideAnUnknownFailureCode() throws {
+    try temporaryStore { store in
+        let first = try stateFile(store, failure: "codeFromANewerVersion", errorType: nil, second: true)
+        let list = try store.snapshot(store.read())
+        #expect(list.count == 2)
+        #expect(list[0].id == first.id)
+        #expect(list[0].failure == .unrecognized)
+        #expect(list[1].state == .disconnected)
+        #expect(list[1].failure == nil)
+    }
+}

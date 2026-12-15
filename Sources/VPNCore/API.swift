@@ -43,6 +43,7 @@ extension Failure {
         case .sessionTimedOut: "閘道結束了這次連線：工作階段已逾時。請重新連線並登入。"
         case .sessionReplaced: "閘道結束了這次連線：同一個帳號在別處建立了新的連線。重新連線可能中斷另一邊，請先確認。"
         case .sessionEnded: "閘道結束了這次連線。請重新連線並登入。"
+        case .unrecognized: "這次失敗的原因是較新版本的 Che VPN 記錄的，目前執行的版本認不得。請重新啟動 AI 用戶端，讓它改用已安裝的新版，再查詢一次。"
         }
     }
 }
