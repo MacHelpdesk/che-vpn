@@ -89,10 +89,12 @@ private func endedChunks(_ payload: String) -> [Data] {
             try await session.resume(matching: plan, transport: stream)
         }
     }
-    // First tunnel setup: the session was never established, so the frame keeps its earlier meaning.
-    let (fresh, _) = try await beforeLogin(endedChunks("errorType=8 errorString=x\n"))
-    try await fresh.finishAuthentication(browserGrant: loginFixture)
-    await #expect(throws: PulseError.denied) { try await fresh.receivePlan() }
+    // First tunnel setup: the session was never established, and the frame is read in the same way.
+    for (payload, expected) in [("errorType=8 errorString=x\n", UInt32(8) as UInt32?), ("garbage", nil)] {
+        let (fresh, _) = try await beforeLogin(endedChunks(payload))
+        try await fresh.finishAuthentication(browserGrant: loginFixture)
+        await #expect(throws: PulseError.sessionEnded(errorType: expected)) { try await fresh.receivePlan() }
+    }
 }
 
 // spectra-scenario: session-termination / The gateway refuses a resumption

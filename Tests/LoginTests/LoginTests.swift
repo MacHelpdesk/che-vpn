@@ -116,11 +116,44 @@ private func session(
 // spec-example: session-termination / dialog title by failure code
 @Test func failureDialogTitleSaysAnEndedSessionHasEnded() {
     for code in [Failure.sessionTimedOut, .sessionReplaced, .sessionEnded] {
-        #expect(FailureAlert.title(for: code) == "Che VPN 連線已結束")
+        #expect(FailureAlert.title(for: code, established: true) == "Che VPN 連線已結束")
+        // The same code before the session was established: nothing had been connected yet.
+        #expect(FailureAlert.title(for: code, established: false) == "Che VPN 無法完成連線")
     }
-    for code in [Failure.gatewayDenied, .timeout] {
-        #expect(FailureAlert.title(for: code) == "Che VPN 無法完成連線")
-    }
+    #expect(FailureAlert.title(for: .gatewayDenied, established: false) == "Che VPN 無法完成連線")
+    #expect(FailureAlert.title(for: .timeout, established: true) == "Che VPN 無法完成連線")
+}
+
+// spectra-scenario: session-termination / A failure is recorded with whether the session was established
+// spectra-scenario: session-termination / A failure is recorded with whether the session was established / established flag of the tunnel event
+// spec-example: session-termination / established flag of the tunnel event
+@Test func tunnelEventRecordsWhetherTheSessionWasEstablished() {
+    let replaced = PulseError.sessionEnded(errorType: 6)
+    #expect(
+        Tunnel.failed(replaced, established: true) == .failed(.sessionReplaced, gatewayErrorType: 6, established: true))
+    #expect(
+        Tunnel.failed(replaced, established: false)
+            == .failed(.sessionReplaced, gatewayErrorType: 6, established: false))
+    #expect(Tunnel.failed(PulseError.denied, established: false) == .failed(.gatewayDenied, gatewayErrorType: nil, established: false))
+    // A step before the data transfer (signing in, the plan request, the network set-up) is never established:
+    // this is the function runSession calls for those steps, so a wrong flag there fails here.
+    #expect(
+        Tunnel.abandon(setupError: replaced) == .failed(.sessionReplaced, gatewayErrorType: 6, established: false))
+    #expect(
+        Tunnel.abandon(setupError: PulseError.denied)
+            == .failed(.gatewayDenied, gatewayErrorType: nil, established: false))
+    #expect(Tunnel.abandon(setupError: CancellationError()) == .disconnected)
+    // The data transfer is the one caller that says "established": its errors reach the dialog with the flag.
+    #expect(
+        Tunnel.conclude(transferError: replaced, restored: true)
+            == .failed(.sessionReplaced, gatewayErrorType: 6, established: true))
+    #expect(Tunnel.conclude(transferError: nil, restored: true) == .disconnected)
+    #expect(Tunnel.conclude(transferError: CancellationError(), restored: true) == .disconnected)
+    // When restoring the network settings fails, that failure is what is reported, whatever ended the transfer.
+    #expect(Tunnel.conclude(transferError: replaced, restored: false) == .failed(.networkCleanup, established: true))
+    #expect(Tunnel.conclude(transferError: nil, restored: false) == .failed(.networkCleanup, established: true))
+    // The two events differ: the dialog reads the flag, so it must not be dropped on the way.
+    #expect(Tunnel.failed(replaced, established: true) != Tunnel.failed(replaced, established: false))
 }
 
 // spectra-scenario: session-termination / A failed session is reported with its error type / diagnostic line of the failure dialog
@@ -136,7 +169,7 @@ private func session(
     #expect(Tunnel.gatewayErrorType(PulseError.sessionEnded(errorType: nil)) == nil)
     #expect(Tunnel.gatewayErrorType(PulseError.denied) == nil)
     // The event that reaches the dialog and the stored state carries both the code and the number.
-    #expect(Tunnel.failed(PulseError.sessionEnded(errorType: 6)) == .failed(.sessionReplaced, gatewayErrorType: 6))
-    #expect(Tunnel.failed(PulseError.sessionEnded(errorType: nil)) == .failed(.sessionEnded, gatewayErrorType: nil))
-    #expect(Tunnel.failed(PulseError.denied) == .failed(.gatewayDenied, gatewayErrorType: nil))
+    #expect(Tunnel.failed(PulseError.sessionEnded(errorType: 6), established: false) == .failed(.sessionReplaced, gatewayErrorType: 6, established: false))
+    #expect(Tunnel.failed(PulseError.sessionEnded(errorType: nil), established: false) == .failed(.sessionEnded, gatewayErrorType: nil, established: false))
+    #expect(Tunnel.failed(PulseError.denied, established: false) == .failed(.gatewayDenied, gatewayErrorType: nil, established: false))
 }

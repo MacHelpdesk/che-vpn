@@ -183,9 +183,10 @@ package struct TunnelPlan: Codable, Equatable, Sendable {
 }
 
 extension PulseSession {
-    /// `resuming` is true when the plan is requested again for a session that was already established:
-    /// a 0x93 frame then means the gateway ended that session, as it does while relaying.
-    package func receivePlan(resuming: Bool = false) async throws -> TunnelPlan {
+    /// A 0x93 frame means the gateway ended the session, on a first tunnel setup as on a resumption:
+    /// its error type is read as it is while relaying. Whether the session had been established is the
+    /// caller's knowledge, not this function's.
+    package func receivePlan() async throws -> TunnelPlan {
         guard case .complete = authentication else { throw PulseError.loginRequired }
         var plan: TunnelPlan?
         for _ in 0..<64 {
@@ -211,7 +212,7 @@ extension PulseSession {
                 guard plan == nil else { throw PulseError.configuration }
                 plan = try TunnelPlan.parse(packet.payload)
             case 0x93:
-                throw resuming ? PulseError.sessionEnded(errorType: SessionEnd.errorType(packet.payload)) : .denied
+                throw PulseError.sessionEnded(errorType: SessionEnd.errorType(packet.payload))
             case 0x96: continue
             default: throw PulseError.configuration
             }

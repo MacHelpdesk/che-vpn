@@ -6,7 +6,8 @@ import VPNCore
 
 enum TunnelEvent: Equatable, Sendable {
     case disconnected
-    case failed(Failure, gatewayErrorType: UInt32? = nil)
+    /// `established` has no default: every place that builds a failure says whether the session had connected.
+    case failed(Failure, gatewayErrorType: UInt32? = nil, established: Bool)
 }
 
 enum FailureAlert {
@@ -15,8 +16,11 @@ enum FailureAlert {
     }
 
     /// A session the gateway ended had been connected: saying it "could not be completed" would be wrong.
-    static func title(for failure: Failure) -> String {
-        switch failure {
+    /// The same codes before the session was established (the first tunnel setup) had nothing to end.
+    static func title(for failure: Failure, established: Bool) -> String {
+        // Not `case a, b, c where established`: in Swift the `where` clause binds to the last pattern only.
+        guard established else { return "Che VPN 無法完成連線" }
+        return switch failure {
         case .sessionTimedOut, .sessionReplaced, .sessionEnded: "Che VPN 連線已結束"
         default: "Che VPN 無法完成連線"
         }
@@ -24,14 +28,31 @@ enum FailureAlert {
 }
 
 enum Tunnel {
-    /// The number a gateway gave when it ended an established session, for the dialog and the stored state.
+    /// The number a gateway gave when it ended a session, for the dialog and the stored state.
     static func gatewayErrorType(_ error: Error) -> UInt32? {
         if case .sessionEnded(let errorType)? = error as? PulseError { return errorType }
         return nil
     }
 
-    static func failed(_ error: Error) -> TunnelEvent {
-        .failed(failure(error), gatewayErrorType: gatewayErrorType(error))
+    /// `established` is true only for an error raised by the data transfer: the session had been connected.
+    /// It has no default, so that a caller cannot leave it out by accident and get the wrong dialog title.
+    static func failed(_ error: Error, established: Bool) -> TunnelEvent {
+        .failed(failure(error), gatewayErrorType: gatewayErrorType(error), established: established)
+    }
+
+    /// What the tunnel reports once the data transfer has ended and the network settings were restored, or
+    /// were not. An error of the data transfer belongs to a session that had been established.
+    static func conclude(transferError: Error?, restored: Bool) -> TunnelEvent {
+        guard restored else { return .failed(.networkCleanup, established: true) }
+        guard let error = transferError, !(error is CancellationError) else { return .disconnected }
+        return failed(error, established: true)
+    }
+
+    /// What the tunnel reports when a step before the data transfer fails: signing in, the plan request and
+    /// the network set-up all come before the session is established, whatever the error is.
+    static func abandon(setupError: Error) -> TunnelEvent {
+        if setupError is CancellationError { return .disconnected }
+        return failed(setupError, established: false)
     }
 
     static func failure(_ error: Error) -> Failure {
@@ -235,13 +256,11 @@ enum Tunnel {
             defer { close(channel) }
             guard try worker.change(.connecting, phase: .tunnel) else { throw CancellationError() }
             let device = try configure(channel, plan: plan)
-            let outcome: TunnelEvent
+            var transferError: Error?
             do {
                 try await transfer(worker, initial: session, plan: plan, device: device, channel: channel)
-                outcome = .disconnected
-            } catch is CancellationError { outcome = .disconnected } catch { outcome = failed(error) }
-            guard shutdownLink(channel, device: device) else { return .failed(.networkCleanup) }
-            return outcome
-        } catch is CancellationError { return .disconnected } catch { return failed(error) }
+            } catch { transferError = error }
+            return conclude(transferError: transferError, restored: shutdownLink(channel, device: device))
+        } catch { return abandon(setupError: error) }
     }
 }

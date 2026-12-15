@@ -103,7 +103,8 @@ extension PulseSession {
     }
 }
 
-/// The gateway ends an established session with a Juniper frame of type 0x93 whose payload is the text
+/// The gateway ends a session, established or still being set up, with a Juniper frame of type 0x93 whose
+/// payload is the text
 /// `errorType=<decimal> errorString=<text>`. Only the number is read. The text is server-supplied and is dropped here.
 enum SessionEnd {
     private static let prefix = Array("errorType=".utf8)

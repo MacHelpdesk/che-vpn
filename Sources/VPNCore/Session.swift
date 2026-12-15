@@ -6,7 +6,8 @@ package enum Failure: String, Error, Codable, Sendable {
     case gatewayDenied, loginExpired, pulseNegotiation, hostCheckRequired, unsupportedGateway, gatewayRedirect,
         protocolMismatch
     case tunnelRejected, configurationFailed, certificateInvalid, helperUnavailable, loginCancelled
-    /// The gateway ended a session that was already established.
+    /// The gateway ended the session: while data was being transferred, while the session was being resumed,
+    /// or during the first tunnel setup after a successful sign-in.
     case sessionTimedOut, sessionReplaced, sessionEnded
     /// A code the state file holds that this version does not know: another version of Che VPN wrote it
     /// (a newer one while this process was still running, or the one installed before a downgrade).
@@ -67,7 +68,7 @@ struct Status: Codable, Sendable {
     let phase: Phase
     let transport: VPNProtocol
     let nextAction: NextAction
-    /// The number the gateway gave when it ended an established session. Absent when none was read.
+    /// The number the gateway gave when it ended the session. Absent when none was read.
     var gatewayErrorType: UInt32? = nil
 
     private enum CodingKeys: String, CodingKey {

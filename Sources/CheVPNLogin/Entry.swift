@@ -72,7 +72,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard Tunnel.check() else {
-            finish(.failed(.helperUnavailable))
+            finish(.failed(.helperUnavailable, established: false))
             return
         }
         guard (try? worker.shouldStop()) == false else {
@@ -126,7 +126,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 session = fresh
                 presentLogin(remember: remember)
             } catch is CancellationError { finish(.disconnected) } catch {
-                finish(Tunnel.failed(error))
+                finish(Tunnel.failed(error, established: false))
             }
         }
     }
@@ -185,7 +185,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         panel.delegate = self
         panel.contentMinSize = NSSize(width: 480, height: 440)
         guard let root = panel.contentView else {
-            finish(.failed(.signInFailed))
+            finish(.failed(.signInFailed, established: false))
             return
         }
         let icon = NSImageView(image: NSImage(systemSymbolName: "network", accessibilityDescription: "登入網站")!)
@@ -291,7 +291,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private func refresh() {
         guard !ending else { return }
         guard let state = try? worker.currentState() else {
-            finish(.failed(.transportError))
+            finish(.failed(.transportError, established: false))
             return
         }
         if !connecting && state == .disconnecting {
@@ -299,7 +299,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             return
         }
         if !connecting && loginStart.duration(to: .now) >= .seconds(600) {
-            finish(.failed(.timeout))
+            finish(.failed(.timeout, established: false))
             return
         }
         if state == .authenticationRequired, webView != nil,
@@ -372,10 +372,10 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         webView?.configuration.websiteDataStore.httpCookieStore.remove(self)
         webView?.stopLoading()
         window?.orderOut(nil)
-        if case .failed(let problem, let errorType) = result {
+        if case .failed(let problem, let errorType, let established) = result {
             _ = try? worker.change(.failed, failure: problem, gatewayErrorType: errorType)
             let alert = NSAlert()
-            alert.messageText = FailureAlert.title(for: problem)
+            alert.messageText = FailureAlert.title(for: problem, established: established)
             alert.informativeText =
                 problem.message + "\n\n診斷代碼  "
                 + FailureAlert.diagnostic(for: problem, errorType: errorType, transport: worker.entry.transport)
@@ -431,9 +431,9 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
         if ns.domain == "WebKitErrorDomain" && ns.code == 102 { return }
         if ns.domain == NSURLErrorDomain && (-1206 ... -1200).contains(ns.code) {
-            finish(.failed(.certificateInvalid))
+            finish(.failed(.certificateInvalid, established: false))
         } else {
-            finish(.failed(.signInFailed))
+            finish(.failed(.signInFailed, established: false))
         }
     }
 
