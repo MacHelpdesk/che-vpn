@@ -64,7 +64,7 @@ enum AddDialog {
                 return 3
             case .limit: return 5
             case .invalid:
-                refused = "剛才的網址無法使用。只接受 https:// 開頭的登入網址：主機要寫完整名稱（例如 vpn.example.org），路徑只能有英文字母、數字與 . _ ~ - /，不能含有帳號、密碼、問號之後的參數或 # 之後的片段。\n\n"
+                refused = "剛才的網址無法使用。只接受 https:// 開頭的登入網址：主機要寫完整名稱（例如 vpn.example.org）；有連接埠時要在 1 到 65535 之間；路徑只能有英文字母、數字與 . _ ~ - /，不能有連續的 / 或 .. 這種段落；也不能含有帳號、密碼、問號之後的參數或 # 之後的片段。\n\n"
             case nil: return 1
             }
         }

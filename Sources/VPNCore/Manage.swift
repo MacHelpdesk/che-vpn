@@ -117,10 +117,10 @@ extension API {
                 "remember_enabled", "這組連線已啟用記住登入，實際期限依登入網站規定。", current(id),
                 preference: "remember")
         case .forget:
-            try stopRemembering(id)
+            try afterClearing(id) { try store.remember(id, enabled: false) }
             return Reply("forgotten", "這組連線已停用記住登入。", current(id), preference: "private")
         case .remove:
-            try stopRemembering(id) { try store.remove(id) }
+            try afterClearing(id) { try store.remove(id, cleared: true) }
             return Reply("removed", "已移除連線設定。")
         case .protocolMode:
             guard let mode else {
@@ -135,14 +135,14 @@ extension API {
         }
     }
 
-    /// Switches the remembered sign-in off and runs the rest of the change, all while no connection can start.
-    /// The preference is read once the lock is held: a value read before could be out of date, and the website
-    /// data would stay behind.
-    private func stopRemembering(_ id: String, then change: () throws -> Void = {}) throws {
+    /// Clears the website data when the connection remembers its sign-in, then writes the change, all while no
+    /// connection can start. The preference is read once the lock is held: a value read before could be out of
+    /// date, and the website data would stay behind. The change is one write: with two, another program could
+    /// switch remembering on in between and make the second one fail.
+    private func afterClearing(_ id: String, write: () throws -> Void) throws {
         try store.whileIdle(id) { entry in
             if entry.rememberLogin { try clear(id) }
-            try store.remember(id, enabled: false)
-            try change()
+            try write()
         }
     }
 

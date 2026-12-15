@@ -200,10 +200,11 @@ package struct Store: Sendable {
         return value.endpoints[index].key
     }
 
-    func remove(_ id: String) throws {
+    /// Refuses a connection that remembers its sign-in, unless the caller has cleared its website data.
+    func remove(_ id: String, cleared: Bool = false) throws {
         try update { value in
             guard let ix = value.endpoints.firstIndex(where: { $0.id == id }) else { throw VPNError.notFound }
-            guard !value.endpoints[ix].rememberLogin else { throw VPNError.busy }
+            guard cleared || !value.endpoints[ix].rememberLogin else { throw VPNError.busy }
             if value.session?.id == id {
                 let current = try snapshot(value).first(where: { $0.id == id })
                 guard current?.state == .failed || current?.state == .disconnected else {

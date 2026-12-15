@@ -347,7 +347,9 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
         #expect(calls.all == ["busy", "busy"], "\(tool)")
         #expect(code(result) == (tool == "vpn_forget" ? "forgotten" : "removed"), "\(tool)")
         let entry = try store.read().endpoints.first { $0.id == item.id }
-        #expect(tool == "vpn_forget" ? entry?.rememberLogin == false : entry == nil, "\(tool)")
+        #expect(
+            tool == "vpn_forget" ? entry?.rememberLogin == false && entry?.askOnFirstLogin == false : entry == nil,
+            "\(tool)")
         // The connection can start again once the change is complete.
         let next = tool == "vpn_forget" ? item.id : other.id
         #expect(try store.request(.connect, id: next).launch != nil, "\(tool)")
@@ -415,4 +417,29 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
         #expect(guidance.contains(name), "\(name)")
     }
     #expect(guidance.contains("請勿索取或代填網址") && guidance.contains("本人明確要求"))
+}
+
+// spec-example: mcp-tools / remembering is switched on while website data is being cleared
+@Test func rememberingSwitchedOnDuringTheClearingDoesNotStopTheChange() async throws {
+    for tool in ["vpn_forget", "vpn_remove"] {
+        let (store, dir) = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let item = try store.add("https://vpn.example.org/portal")
+        try store.remember(item.id, enabled: true)
+        let api = API(
+            store: store, launch: { _ in },
+            clear: { try Store(directory: dir).remember($0, enabled: true) })
+        let result = await api.call(tool, ["profile_id": .string(item.id)])
+        #expect(code(result) == (tool == "vpn_forget" ? "forgotten" : "removed"), "\(tool)")
+        let entry = try store.read().endpoints.first
+        #expect(tool == "vpn_forget" ? entry?.rememberLogin == false : entry == nil, "\(tool)")
+    }
+    // The removal itself is one write that does not depend on the preference once the data is cleared.
+    let (store, dir) = temporaryStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let item = try store.add("https://vpn.example.org/portal")
+    try store.remember(item.id, enabled: true)
+    #expect(throws: VPNError.busy) { try store.remove(item.id) }
+    try store.remove(item.id, cleared: true)
+    #expect(try store.read().endpoints.isEmpty)
 }

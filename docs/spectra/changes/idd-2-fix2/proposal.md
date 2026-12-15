@@ -7,7 +7,7 @@ The second verification round of issue #2 found that `vpn_forget` and `vpn_remov
 - Both tools take the lock first and decide from the preference read while they hold it.
 - The spec, README and changelog state that no connection can start or be checked during such a change.
 - A change that was written is reported as done even when the status can no longer be read.
-- The texts of two `vpn_add` replies and the guidance of the server are stated and tested, and the dialog names all reasons for refusing an address.
+- The texts of two `vpn_add` replies and the guidance of the server are stated and tested, and the dialog names the likely reasons for refusing an address.
 
 ## Non-Goals (optional)
 
@@ -27,6 +27,6 @@ The second verification round of issue #2 found that `vpn_forget` and `vpn_remov
 
 - Affected specs: mcp-tools
 - Affected code:
-  - Modified: Sources/VPNCore/Manage.swift, Sources/VPNCore/Session.swift, Sources/VPNCore/Command.swift, Sources/CheVPNLogin/AddEntry.swift, Tests/VPNCoreTests/ManageTests.swift, README.md, CHANGELOG.md
+  - Modified: Sources/VPNCore/Manage.swift, Sources/VPNCore/Session.swift, Sources/VPNCore/Store.swift, Sources/VPNCore/Command.swift, Sources/CheVPNLogin/AddEntry.swift, Tests/VPNCoreTests/ManageTests.swift, README.md, CHANGELOG.md
   - New: none
   - Removed: none
