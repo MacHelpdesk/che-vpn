@@ -27,7 +27,7 @@ enum FailureAlert {
 }
 
 enum Tunnel {
-    /// The number a gateway gave when it ended an established session, for the dialog and the stored state.
+    /// The number a gateway gave when it ended a session, for the dialog and the stored state.
     static func gatewayErrorType(_ error: Error) -> UInt32? {
         if case .sessionEnded(let errorType)? = error as? PulseError { return errorType }
         return nil
