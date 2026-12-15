@@ -226,6 +226,11 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
         #expect(listed(result) == row.3, "row \(index + 1)")
         let encoded = String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
         #expect(!encoded.contains("https://") && !encoded.contains("SENSITIVE"), "row \(index + 1)")
+        let message = text(fields(result)["message"]) ?? ""
+        if row.1 == "unavailable" { #expect(!message.contains("沒有變動"), "row \(index + 1)") }
+        if row.1 == "unavailable" || row.1 == "add_pending" {
+            #expect(message.contains("vpn_list"), "row \(index + 1)")
+        }
     }
     // Without an add action given, nothing on this computer is started.
     #expect(code(await API(store: store, launch: { _ in }).call("vpn_add", [:])) == "unavailable")
@@ -321,11 +326,17 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
         let (store, dir) = temporaryStore()
         defer { try? FileManager.default.removeItem(at: dir) }
         let item = try store.add("https://vpn.example.org/portal")
+        let other = try store.add("https://other.example.org/")
         try store.remember(item.id, enabled: true)
         let calls = Calls()
         let api = API(
             store: store, launch: { _ in },
             clear: { id in
+                // One lock serves all connections: another one cannot start either.
+                do {
+                    _ = try Store(directory: dir).request(.connect, id: other.id)
+                    calls.note("started")
+                } catch let error as VPNError { calls.note(error.rawValue) }
                 // Another process asks to connect at the worst moment. It has its own Store on the same files.
                 do {
                     _ = try Store(directory: dir).request(.connect, id: id)
@@ -333,45 +344,51 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
                 } catch let error as VPNError { calls.note(error.rawValue) }
             })
         let result = await api.call(tool, ["profile_id": .string(item.id)])
-        #expect(calls.all == ["busy"], "\(tool)")
+        #expect(calls.all == ["busy", "busy"], "\(tool)")
         #expect(code(result) == (tool == "vpn_forget" ? "forgotten" : "removed"), "\(tool)")
-        let entry = try store.read().endpoints.first
+        let entry = try store.read().endpoints.first { $0.id == item.id }
         #expect(tool == "vpn_forget" ? entry?.rememberLogin == false : entry == nil, "\(tool)")
         // The connection can start again once the change is complete.
-        if tool == "vpn_forget" { #expect(try store.request(.connect, id: item.id).launch != nil) }
+        let next = tool == "vpn_forget" ? item.id : other.id
+        #expect(try store.request(.connect, id: next).launch != nil, "\(tool)")
     }
 }
 
 // spec-example: mcp-tools / a management tool during a version check
-@Test func forgettingIsRefusedWhileAVersionCheckRuns() async throws {
+@Test(arguments: [true, false]) func forgettingIsRefusedWhileAVersionCheckRuns(remembers: Bool) async throws {
+    // Also without a remembered sign-in: the tool takes the lock before it reads the preference, so a preference
+    // changed by another program in between cannot make it skip the clearing.
     for tool in ["vpn_forget", "vpn_remove"] {
         let (store, dir) = temporaryStore()
         defer { try? FileManager.default.removeItem(at: dir) }
         let item = try store.add("https://vpn.example.org/portal")
-        try store.remember(item.id, enabled: true)
+        if remembers { try store.remember(item.id, enabled: true) }
         let calls = Calls()
         let api = API(store: store, launch: { _ in }, clear: { calls.note($0) })
         let args: [String: Value] = ["profile_id": .string(item.id)]
         let (_, check) = try store.reserveCheck(item.id)
         #expect(code(await api.call(tool, args)) == "busy", "\(tool)")
         #expect(calls.all.isEmpty, "\(tool)")
-        #expect(try store.read().endpoints.first?.rememberLogin == true, "\(tool)")
+        let kept = try store.read().endpoints.first
+        #expect(kept?.rememberLogin == remembers && kept?.askOnFirstLogin == !remembers, "\(tool)")
         check.release()
         #expect((await api.call(tool, args)).isError != true, "\(tool)")
-        #expect(calls.all == [item.id], "\(tool)")
+        #expect(calls.all == (remembers ? [item.id] : []), "\(tool)")
     }
 }
 
 // spec-example: mcp-tools / one add dialog at a time
-@Test func onlyOneProgramHoldsTheAddLock() throws {
+@Test func onlyOneProgramHoldsTheAddLock() async throws {
     let (store, dir) = temporaryStore()
     defer { try? FileManager.default.removeItem(at: dir) }
     let first = try #require(try AddEntry.lock(store))
     #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("add.lock").path))
     #expect(try AddEntry.lock(Store(directory: dir)) == nil)
     // An open dialog does not stop the other tools.
-    _ = try store.add("https://vpn.example.org/portal")
-    #expect(try store.read().endpoints.count == 1)
+    let item = try store.add("https://vpn.example.org/portal")
+    let args: [String: Value] = ["profile_id": .string(item.id), "mode": "pulse"]
+    #expect(code(await API(store: store, launch: { _ in }).call("vpn_protocol", args)) == "protocol_set")
+    #expect(try store.read().endpoints.map(\.transport) == [.pulse])
     first.release()
     #expect(try AddEntry.lock(store) != nil)
 }
@@ -389,4 +406,13 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
     #expect(code(result) == "profiles" && listed(result).isEmpty && result.isError != true)
     let message = text(fields(result)["message"]) ?? ""
     #expect(message.contains("vpn_add") && message.contains("che-vpn add"))
+}
+
+// spec-example: mcp-tools / guidance for a client
+@Test func theServerTellsAClientWhatOnlyThePersonDecides() {
+    let guidance = Command.instructions
+    for name in ["vpn_add", "vpn_remove", "vpn_forget", "vpn_remember", "vpn_protocol"] {
+        #expect(guidance.contains(name), "\(name)")
+    }
+    #expect(guidance.contains("請勿索取或代填網址") && guidance.contains("本人明確要求"))
 }

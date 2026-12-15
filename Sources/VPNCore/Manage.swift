@@ -114,13 +114,13 @@ extension API {
         case .remember:
             try store.remember(id, enabled: true)
             return Reply(
-                "remember_enabled", "這組連線已啟用記住登入，實際期限依登入網站規定。", [try store.status(id)],
+                "remember_enabled", "這組連線已啟用記住登入，實際期限依登入網站規定。", current(id),
                 preference: "remember")
         case .forget:
-            if entry.rememberLogin { try stopRemembering(entry) } else { try store.remember(id, enabled: false) }
-            return Reply("forgotten", "這組連線已停用記住登入。", [try store.status(id)], preference: "private")
+            try stopRemembering(id)
+            return Reply("forgotten", "這組連線已停用記住登入。", current(id), preference: "private")
         case .remove:
-            if entry.rememberLogin { try stopRemembering(entry) { try store.remove(id) } } else { try store.remove(id) }
+            try stopRemembering(id) { try store.remove(id) }
             return Reply("removed", "已移除連線設定。")
         case .protocolMode:
             guard let mode else {
@@ -130,18 +130,22 @@ extension API {
             }
             try store.setProtocol(id, to: mode)
             return Reply(
-                "protocol_set", "通道協定已設為 \(mode.rawValue)。", [try store.status(id)], protocolMode: mode.rawValue)
+                "protocol_set", "通道協定已設為 \(mode.rawValue)。", current(id), protocolMode: mode.rawValue)
         default: throw VPNError.invalidArguments
         }
     }
 
-    /// For a connection that remembers its sign-in: clears the website data, switches the preference off and
-    /// runs the rest of the change, all while the connection cannot start.
-    private func stopRemembering(_ entry: Endpoint, then change: () throws -> Void = {}) throws {
-        try store.whileIdle(entry.id) {
-            try clear(entry.id)
-            try store.remember(entry.id, enabled: false)
+    /// Switches the remembered sign-in off and runs the rest of the change, all while no connection can start.
+    /// The preference is read once the lock is held: a value read before could be out of date, and the website
+    /// data would stay behind.
+    private func stopRemembering(_ id: String, then change: () throws -> Void = {}) throws {
+        try store.whileIdle(id) { entry in
+            if entry.rememberLogin { try clear(id) }
+            try store.remember(id, enabled: false)
             try change()
         }
     }
+
+    /// The status for a reply after a change was written. The change stands even when the connection is gone by now.
+    private func current(_ id: String) -> [Status] { (try? store.status(id)).map { [$0] } ?? [] }
 }

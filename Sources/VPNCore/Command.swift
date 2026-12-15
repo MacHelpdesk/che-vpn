@@ -101,11 +101,14 @@ public enum Command {
         }
     }
 
+    /// Guidance for the AI client, sent when it connects.
+    static let instructions =
+        "僅依使用者要求操作指定的本機連線。先用 vpn_list 取得 id。本人要求新增連線時用 vpn_add，由本人在本機視窗貼上網址，請勿索取或代填網址。vpn_remove、vpn_forget、vpn_remember 與變更 vpn_protocol 都只在本人明確要求時呼叫。只想檢查交握時用 vpn_check，通過不代表已連線。請勿索取登入資料或驗證碼。只有使用者明確要求儲存時，才用 vpn_keychain_setup 開啟本機視窗。依 next_action 提醒使用者。checking_pulse 期間不用登入，check_compatibility 請停止重試並確認用戶端支援。只有 connected 表示通道已建立。"
+
     static func serve(_ api: API) async throws {
         let server = Server(
             name: "che-vpn", version: version,
-            instructions:
-                "僅依使用者要求操作指定的本機連線。先用 vpn_list 取得 id。本人要求新增連線時用 vpn_add，由本人在本機視窗貼上網址，請勿索取或代填網址。vpn_remove、vpn_forget、vpn_remember 與變更 vpn_protocol 都只在本人明確要求時呼叫。只想檢查交握時用 vpn_check，通過不代表已連線。請勿索取登入資料或驗證碼。只有使用者明確要求儲存時，才用 vpn_keychain_setup 開啟本機視窗。依 next_action 提醒使用者。checking_pulse 期間不用登入，check_compatibility 請停止重試並確認用戶端支援。只有 connected 表示通道已建立。",
+            instructions: instructions,
             capabilities: .init(tools: .init()), configuration: .strict)
         await server.withMethodHandler(ListTools.self) { _ in
             ListTools.Result(tools: Operation.allCases.map(\.tool))
