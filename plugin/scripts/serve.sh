@@ -2,7 +2,7 @@
 # Starts Che VPN as an MCP server for Claude Code. Installs the release that belongs to this plugin first when
 # the installed version is missing or older.
 #
-# Standard output belongs to the MCP protocol: every message goes to standard error.
+# Standard input and output belong to the MCP protocol: every message goes to standard error, and no tool reads.
 # What is installed here is later run with administrator rights, so nothing that fails a check is kept or
 # started, and an older installed version is never used instead.
 # There is no switch to skip a check. The tests load this file and replace single functions.
@@ -13,7 +13,7 @@ set -uo pipefail
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 # Personal defaults of the tools used below. They could change what a check sees.
-unset GREP_OPTIONS GREP_COLOR UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT CDPATH
+unset GREP_OPTIONS GREP_COLOR UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT CDPATH PERL5OPT PERL5LIB PERLLIB PERL5DB
 
 REPO="PsychQuant/che-vpn"
 TEAM="6W377FS7BS"
@@ -30,6 +30,8 @@ DOWNLOAD=""
 HOLDER=""
 SEEN=""
 REAL=""
+TARGET=""
+MOVED=""
 
 say() { printf 'che-vpn: %s\n' "$1" >&2; }
 fail() {
@@ -39,6 +41,8 @@ fail() {
 }
 cleanup() {
     [ -z "$DOWNLOAD" ] || kill "$DOWNLOAD" 2>/dev/null
+    # Put in place by this launcher, and not in use: a check or a link after that failed. Before the lock is given up.
+    if [ -n "$MOVED" ] && ! { read_link "$ACTIVE" && [ "$TARGET" = "$MOVED" ]; }; then rm -rf "$MOVED"; fi
     if [ -n "$HOLDER" ]; then
         kill "$HOLDER" 2>/dev/null
         wait "$HOLDER" 2>/dev/null
@@ -65,7 +69,7 @@ wanted_version() { plutil -extract version raw -o - "$PLUGIN/.claude-plugin/plug
 program_version() {
     local out
     [ -x "$1" ] && [ ! -d "$1" ] || return 0
-    out="$("$1" --version 2>/dev/null </dev/null 4>&-)" || return 0
+    out="$("$1" --version 2>/dev/null </dev/null 3>&- 4>&- 5<&-)" || return 0
     if [[ "$out" =~ ^che-vpn\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
 }
 
@@ -88,10 +92,16 @@ download() { # version file
         --output "$2" "https://github.com/$REPO/releases/download/v$1/che-vpn-$1-macos.zip" >&2
 }
 
+# What a link holds, in TARGET. $(...) alone drops line breaks at the end, and the system does not: the path that is
+# checked would then not be the one that is used.
+read_link() { # link
+    TARGET="$(readlink -n "$1" && printf x)" && TARGET="${TARGET%x}" && [ -n "$TARGET" ]
+}
+
 # Only the two expected items, and nothing that points elsewhere. The permissions are set here: those in the archive
 # are not covered by any signature, and one of these programs is later run with administrator rights.
 unpack() { # file directory
-    local names others programs
+    local names others programs twice
     programs="$2/Che VPN.app/Contents/MacOS"
     names="$(zipinfo -1 "$1" 2>/dev/null)" || return 1
     # As bytes: with a language set, grep does not see a name that is not valid text.
@@ -100,6 +110,8 @@ unpack() { # file directory
     [ $? -eq 1 ] || return 1
     LC_ALL=C grep -qvE '^(che-vpn|Che VPN\.app/.*)$' <<<"$names"
     [ $? -eq 1 ] || return 1
+    # One name for two items: unzip would ask which to keep. The disk may not tell capital letters from small ones.
+    twice="$(LC_ALL=C sort -f <<<"$names" | LC_ALL=C uniq -di)" && [ -z "$twice" ] || return 1
     # -N: no access rules either, which a new file can take over from the directory above it.
     unzip -q "$1" -d "$2" >&2 && chmod -R u+rwX "$2" && chmod -R -N "$2" || return 1
     others="$(find "$2" ! -type f ! -type d)" && [ -z "$others" ] || return 1
@@ -147,11 +159,19 @@ no_rule_lets_others_write() { # path [find option...]
             if (who != person && rights ~ /write|append|add_|delete|chown/) print
         }' <<<"$rules")" && [ -z "$found" ]
 }
+# True when the disk of the item keeps owners. Where they are ignored, everything seems to belong to whoever looks.
+keeps_owners() { # path
+    local device mounts
+    device="$(df -P "$1" | awk 'NR == 2 { print $1 }')" && [ -n "$device" ] && mounts="$(mount)" || return 1
+    awk -v start="$device on " '
+        index($0, start) == 1 { found = 1; if ($0 ~ /[(,] *noowners[,)]/) ignored = 1 }
+        END { exit !(found && !ignored) }' <<<"$mounts"
+}
 # True when nobody else owns or can write the item, or anything in it, and no link leads out of it.
 private_to_person() { # path [find option...]
     local path="$1" others
     shift
-    [ ! -L "$path" ] || return 1
+    [ ! -L "$path" ] && keeps_owners "$path" || return 1
     others="$(find "$path" "$@" \( ! -user "$(id -u)" -o -perm +022 -o -type l \))" && [ -z "$others" ] &&
         no_rule_lets_others_write "$path" "$@"
 }
@@ -161,12 +181,12 @@ holds_its_items() { # directory
     local found
     case "$SEEN" in *"|$1|"*) return 0 ;; esac
     found="$(find "$1" -maxdepth 0 \( \( ! -user "$(id -u)" ! -user 0 \) -o \( -perm +022 ! -perm -1000 \) \))" &&
-        [ -z "$found" ] && no_rule_lets_others_write "$1" -maxdepth 0 && SEEN="$SEEN|$1|"
+        [ -z "$found" ] && keeps_owners "$1" && no_rule_lets_others_write "$1" -maxdepth 0 && SEEN="$SEEN|$1|"
 }
 # Walks the path from the root as the system does, through every link on it, and checks each directory that is passed:
 # whoever can exchange one item on the way decides what is found at its end. Leaves the real path in REAL.
 walk() { # absolute path
-    local rest="$1" here="" name target links=0 owner
+    local rest="$1" here="" name links=0 owner
     REAL=""
     while [ -n "$rest" ]; do
         rest="${rest#/}"
@@ -179,9 +199,9 @@ walk() { # absolute path
         holds_its_items "${here:-/}" || return 1
         if [ -L "$here/$name" ]; then
             owner="$(stat -f %u "$here/$name")" && { [ "$owner" = "$(id -u)" ] || [ "$owner" = 0 ]; } || return 1
-            target="$(readlink "$here/$name")" && [ -n "$target" ] && ((++links <= 20)) || return 1
-            rest="/$target$rest"
-            [ "${target#/}" = "$target" ] || here=""
+            read_link "$here/$name" && ((++links <= 20)) || return 1
+            rest="/$TARGET$rest"
+            [ "${TARGET#/}" = "$TARGET" ] || here=""
         else
             [ -e "$here/$name" ] || return 1
             here="$here/$name"
@@ -195,7 +215,7 @@ walk() { # absolute path
 # good signature too.
 accept() { # directory version
     SEEN=""
-    [ -d "$1" ] && [ ! -L "$1" ] || { say "安裝目錄是連結。"; return 1; }
+    [ -d "$1" ] && [ ! -L "$1" ] || { say "安裝目錄是連結，或不是目錄。"; return 1; }
     walk "$1" && private_to_person "$REAL" || { say "裡面有連結，或其他帳號可以改寫。"; return 1; }
     verify "$1" || { say "沒有通過簽章或公證檢查。"; return 1; }
     [ "$(program_version "$1/che-vpn")" = "$2" ] && [ "$(application_version "$1")" = "$2" ] || {
@@ -208,12 +228,16 @@ accept() { # directory version
 links_are_ours() {
     if [ -L "$ACTIVE" ]; then
         # shellcheck disable=SC2053
-        [[ "$(readlink "$ACTIVE")" == "$BASE"/che-vpn-build-$DIGITS$DIGITS$DIGITS$DIGITS ]]
+        linked "$ACTIVE" && [[ "$TARGET" == "$BASE"/che-vpn-build-$DIGITS$DIGITS$DIGITS$DIGITS ]]
     else
         [ ! -e "$ACTIVE" ]
     fi || fail "$ACTIVE 不是 Che VPN 建立的連結，沒有執行，也沒有覆寫。"
-    if [ -L "$CLI" ]; then [ "$(readlink "$CLI")" = "$ACTIVE/che-vpn" ]; else [ ! -e "$CLI" ]; fi ||
+    if [ -L "$CLI" ]; then linked "$CLI" && [ "$TARGET" = "$ACTIVE/che-vpn" ]; else [ ! -e "$CLI" ]; fi ||
         fail "$CLI 不是 Che VPN 建立的連結，沒有執行，也沒有覆寫。"
+}
+# As read_link, with one slash at the start: make install keeps two when the home directory was given with two.
+linked() { # link
+    read_link "$1" && case "$TARGET" in //*) TARGET="/${TARGET#"${TARGET%%[!/]*}"}" ;; esac
 }
 # Nothing on the way to the installed program, and nothing beside it, can be changed by another account. Asked before
 # the program is run for the first time, be it only for its version. A signature is not asked for here: a program that
@@ -221,18 +245,20 @@ links_are_ours() {
 installation_is_private() {
     local item
     SEEN=""
-    # The home directory first: the others may not exist yet, and are then made in it.
-    walk "$PERSON" && holds_its_items "$REAL" || others_can_write "$PERSON"
+    # The home directory first: the others may not exist yet, and are then made in it. So it is not enough that
+    # others cannot exchange what is there, as in /tmp: they could make what is missing.
+    walk "$PERSON" && private_to_person "$REAL" -maxdepth 0 || others_can_write "$PERSON"
     for item in "$PERSON/.local" "$BASE" "$(dirname "$CLI")"; do
         { [ ! -e "$item" ] && [ ! -L "$item" ]; } || { walk "$item" && private_to_person "$REAL" -maxdepth 0; } ||
             others_can_write "$item"
     done
     [ -L "$ACTIVE" ] && [ -e "$ACTIVE" ] || return 0
-    item="$(readlink "$ACTIVE")"
+    read_link "$ACTIVE" || fail "無法讀取 ${ACTIVE}。"
+    item="$TARGET"
     [ ! -L "$item" ] && walk "$item" && private_to_person "$REAL" || others_can_write "$item"
 }
 others_can_write() { # path
-    say "其他帳號可以改寫 ${1} 或通往它的目錄，或裡面有連結，所以沒有使用。"
+    say "其他帳號可以改寫 ${1} 或通往它的目錄，或裡面有連結，或所在的磁碟忽略擁有者，所以沒有使用。"
     fail "請用 chmod go-w（安裝的版本用 chmod -R go-w）拿掉群組與其他人的寫入權限，並移除 ls -le 列出的、允許別人寫入的規則。裡面有連結時請重新安裝。"
 }
 link() { # target link
@@ -272,7 +298,7 @@ publish() { # directory
 }
 
 install_release() { # version
-    local archive digest destination="" present
+    local archive digest destination="" present status
     umask 022
     mkdir -p "$BASE" "$(dirname "$CLI")" || fail "無法建立安裝目錄。"
     trap cleanup EXIT
@@ -287,8 +313,10 @@ install_release() { # version
         # It does not keep the output for the server open, should this launcher be killed.
         download "$1" "$archive" 3>&- &
         DOWNLOAD=$!
-        wait "$DOWNLOAD" || fail "下載 Che VPN $1 失敗。請確認網路，以及這個版本已經發布。"
+        wait "$DOWNLOAD"
+        status=$?
         DOWNLOAD=""
+        [ "$status" -eq 0 ] || fail "下載 Che VPN $1 失敗。請確認網路，以及這個版本已經發布。"
         mkdir "$WORK/package" && unpack "$archive" "$WORK/package" || fail "下載的檔案內容不符，已刪除。"
         accept "$WORK/package" "$1" || fail "下載的檔案不能使用，已刪除。"
         digest="$(shasum -a 256 "$archive" | cut -c1-16)"
@@ -307,17 +335,21 @@ install_release() { # version
     fi
     [ -n "$destination" ] || fail "安裝的版本在這段時間改變了。請再試一次。"
     if [ ! -e "$destination" ] && [ ! -L "$destination" ]; then
+        MOVED="$destination"
         mv "$WORK/package" "$destination" || fail "無法放到安裝目錄。"
+        accept "$destination" "$1" 4>&- || fail "放到安裝目錄之後不能使用，已刪除。"
     fi
-    accept "$destination" "$1" 4>&- || fail "$destination 已存在，而且不能使用。請移除後再試。"
+    [ -n "$MOVED" ] || accept "$destination" "$1" 4>&- || fail "$destination 已存在，而且不能使用。請移除後再試。"
     publish "$destination" || fail "無法更新連結，沒有改變使用中的版本。"
+    MOVED=""
     say "已安裝 Che VPN $1。使用中的連線不受影響，下次連線才使用新版。"
 }
 
 main() {
     local wanted installed system mask
     # Standard output is kept for the server: anything a tool below should print goes to standard error.
-    exec 3>&1 1>&2
+    # And so is standard input: a tool that reads would take the messages of Claude Code away from the server.
+    exec 3>&1 1>&2 5<&0 </dev/null
     [ "$PERSON" != / ] || fail "沒有設定家目錄。"
     [ "$(user_id)" != 0 ] || fail "請不要以系統管理員身分執行。"
     system="$(system_version 2>/dev/null)"
@@ -331,13 +363,13 @@ main() {
         mask="$(umask)"
         install_release "$wanted"
         umask "$mask"
-        exec 4>&-
         cleanup
+        exec 4>&-
         trap - EXIT HUP INT TERM PIPE
         installed="$(program_version "$CLI")"
         [ -n "$installed" ] && ! older "$installed" "$wanted" || fail "安裝後的程式無法執行。"
     fi
-    exec "$CLI" serve 1>&3 3>&-
+    exec "$CLI" serve 0<&5 1>&3 3>&- 5<&-
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then main; fi

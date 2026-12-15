@@ -36,9 +36,9 @@ plugin 啟動時會看 `~/.local/bin/che-vpn` 的版本：
 - 與 plugin 相同或更新：直接使用，不下載任何東西。
 - 沒有安裝，或比 plugin 舊：從 GitHub 下載同一版的發布檔，確認 Developer ID 簽章、三個程式的身分與 Apple 公證，通過才安裝到 `~/.local/libexec` 並啟動。
 - 任何一步失敗就停下並寫出原因，不會改用舊版，也不會覆寫不是 Che VPN 建立的檔案。原因可以在 Claude Code 的 `/mcp` 看到。
-- 家目錄、`~/.local` 裡相關的目錄或程式若有其他帳號能改寫，也會停下，連已安裝的版本都不啟動。若你的終端機把 `umask` 設成 `002`，`make install` 裝出來的檔案群組可以改寫，就會遇到；用 `chmod -R go-w ~/.local/libexec/che-vpn-build-*` 修正。
+- 家目錄、`~/.local` 裡相關的目錄或程式若有其他帳號能改寫，也會停下，連已安裝的版本都不啟動。若你的終端機把 `umask` 設成 `002`，`make install` 裝出來的檔案群組可以改寫，就會遇到；用 `chmod go-w ~/.local ~/.local/bin ~/.local/libexec` 與 `chmod -R go-w ~/.local/libexec/che-vpn-build-*` 修正。
 
-第一次下載可能比 Claude Code 等待 MCP 伺服器啟動的時間久。被中斷的下載不會接續，所以遇到時請用 `MCP_TIMEOUT` 放寬時間再啟動一次，例如 `MCP_TIMEOUT=120000 claude`。
+第一次下載可能比 Claude Code 等待 MCP 伺服器啟動的時間久。被中斷的下載不會接續，所以遇到時請用 `MCP_TIMEOUT` 放寬時間再啟動一次，例如 `MCP_TIMEOUT=120000 claude --plugin-dir ./plugin`。
 
 Codex 的註冊不受影響，兩邊可以同時使用同一份安裝。停用與移除的方式見[測試與移除](#測試與移除)。
 

@@ -92,7 +92,7 @@ private final class Home: Sendable {
     /// `during` gets the process while it runs.
     func run(
         _ stubs: String = "", wanted: String = "0.4.0", environment: [String: String] = [:],
-        during: (Process) throws -> Void = { _ in }
+        input: String? = nil, during: (Process) throws -> Void = { _ in }
     ) throws -> Outcome {
         // The path is not $0: the script would then run at once, before the stubs. Nothing here uses the network.
         try execute(
@@ -101,12 +101,12 @@ private final class Home: Sendable {
                 "-c",
                 ". \"$1\"; wanted_version() { echo \(wanted); }; system_version() { echo 15.1; }; "
                     + "download() { return 22; }; \(stubs)\nmain", "test", launcher.path,
-            ], environment: environment, during: during)
+            ], environment: environment, input: input, during: during)
     }
 
     private func execute(
         _ command: String, _ arguments: [String], environment: [String: String],
-        during: (Process) throws -> Void = { _ in }
+        input: String? = nil, during: (Process) throws -> Void = { _ in }
     ) throws -> Outcome {
         let process = Process()
         let output = Pipe()
@@ -117,7 +117,13 @@ private final class Home: Sendable {
         // Claude Code hands on the language of the person. bash 3.2 reads names and text differently with it.
         process.environment = ["HOME": url.path, "TMPDIR": url.path, "LANG": "zh_TW.UTF-8"]
             .merging(environment) { $1 }
-        process.standardInput = FileHandle.nullDevice
+        if let input {
+            let file = url.appendingPathComponent("input")
+            try Data(input.utf8).write(to: file)
+            process.standardInput = try FileHandle(forReadingFrom: file)
+        } else {
+            process.standardInput = FileHandle.nullDevice
+        }
         process.standardOutput = output
         process.standardError = try FileHandle(forWritingTo: messages)
         try process.run()
@@ -147,6 +153,15 @@ private final class Home: Sendable {
             arguments.map { $0.replacingOccurrences(of: "${CLAUDE_PLUGIN_ROOT}", with: plugin.path) },
             environment: environment)
     }
+}
+
+private func tool(_ path: String, _ arguments: String...) throws -> Int32 {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: path)
+    process.arguments = arguments
+    try process.run()
+    process.waitUntilExit()
+    return process.terminationStatus
 }
 
 private func allowEveryone(_ rights: String, on item: URL) throws { try rule("everyone allow \(rights)", on: item) }
@@ -210,10 +225,25 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         }
     }
 
+    // spec-example: claude-code-plugin / messages of Claude Code
+    @Test(arguments: [true, false]) func theMessagesOfClaudeCodeReachTheServer(installed: Bool) throws {
+        let home = try Home()
+        let program = "#!/bin/sh\ncase \"$1\" in --version) cat; echo che-vpn 0.4.0;; serve) cat;; esac\n"
+        if installed {
+            try home.install("0.4.0")
+            try home.write(program, to: home.active.resolvingSymlinksInPath().appendingPathComponent("che-vpn"))
+        }
+        let archive = try home.archive("0.4.0") { try home.write(program, to: $0.appendingPathComponent("che-vpn")) }
+        // Tools that read whatever they are given, as unzip does when it asks something.
+        let greedy = "system_version() { cat; echo 15.1; }; verify() { cat; }; "
+        let result = try home.run(delivers(archive) + greedy, input: "initialize\n")
+        #expect(result.status == 0 && result.output == "initialize\n", "\(result.messages)")
+    }
+
     // spec-example: claude-code-plugin / refused releases
     @Test(arguments: [
         "download fails", "not an archive", "first check of the names fails",
-        "second check of the names fails", "extra file", "link inside", "path out of the directory", "program missing",
+        "second check of the names fails", "a name twice", "a name twice, in other letters", "extra file", "link inside", "path out of the directory", "program missing",
         "another version inside", "application of another version", "not signed", "signed by someone else", "signed, not notarized",
     ])
     func aReleaseThatFailsACheckIsNotInstalled(_ flaw: String) throws {
@@ -228,6 +258,9 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         ) { package in
             let files = FileManager.default
             switch flaw {
+            case "a name twice": try home.write("x", to: package.appendingPathComponent("che-vpx"))
+            case "a name twice, in other letters":
+                try home.write("x", to: package.appendingPathComponent("Che VPN.app/Contents/Resources/notx"))
             case "extra file": try home.write("x", to: package.appendingPathComponent("install.sh"))
             case "link inside":
                 try files.removeItem(at: package.appendingPathComponent(login))
@@ -261,15 +294,27 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             while let range = bytes.range(of: Data("/xx".utf8)) { bytes.replaceSubrange(range, with: Data("/..".utf8)) }
             try bytes.write(to: archive)
         }
+        if flaw.hasPrefix("a name twice") {
+            var bytes = try Data(contentsOf: archive)
+            for (name, other) in [("che-vpx", "che-vpn"), ("Resources/notx", "Resources/NOTE")] {
+                while let range = bytes.range(of: Data(name.utf8)) { bytes.replaceSubrange(range, with: Data(other.utf8)) }
+            }
+            try bytes.write(to: archive)
+        }
         switch flaw {
         case "download fails": stubs += "download() { return 22; }; "
         case "first check of the names fails", "second check of the names fails":
             // The release is good. Only the one call of grep cannot do its work.
             let call = flaw.hasPrefix("first") ? "-qE" : "-qvE"
             stubs += delivers(archive) + "grep() { [ \"$1\" != \(call) ] || return 2; command grep \"$@\"; }; "
+        // unzip gives up when nobody answers its question. Here it does not ask, so that the launcher has to notice.
+        case "a name twice", "a name twice, in other letters":
+            stubs += delivers(archive) + "unzip() { command unzip -o \"$@\"; }; "
         case "not an archive": stubs += "download() { echo '<html>' >\"$2\"; }; "
         // The real checks. They are asked one by one below, so that the reason is the one of the row.
-        case "not signed", "signed by someone else": stubs = delivers(archive)
+        case "not signed": stubs = delivers(archive)
+        // Apple would refuse this one too, with the same words. Only the identity is asked for here.
+        case "signed by someone else": stubs = delivers(archive) + "notarized() { :; }; "
         case "signed, not notarized": stubs = delivers(archive) + "signed_as() { codesign --verify --strict \"$1\"; }; "
         default: stubs += delivers(archive)
         }
@@ -277,7 +322,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(result.status == 1)
         #expect(result.output.isEmpty)
         #expect(result.messages.contains("沒有啟動任何版本") && result.messages.contains("手動安裝"))
-        if flaw.contains("check of the names") || flaw == "path out of the directory" {
+        if flaw.contains("check of the names") || flaw.hasPrefix("a name twice") || flaw == "path out of the directory" {
             #expect(result.messages.contains("下載的檔案內容不符"))
         }
         if flaw.contains("signed") { #expect(result.messages.contains("沒有通過簽章或公證檢查")) }
@@ -376,7 +421,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
     // spec-example: claude-code-plugin / files that belong to someone else
     @Test(arguments: [
         "command is a file", "command links elsewhere", "active is a directory", "active links elsewhere",
-        "active links past a build directory", "command is a program that is new enough",
+        "active links past a build directory", "active links to a name with a line break", "command is a program that is new enough",
     ])
     func theLauncherDoesNotReplaceWhatItDidNotCreate(_ obstacle: String) throws {
         let home = try Home()
@@ -391,6 +436,14 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         case "command is a program that is new enough":
             try home.write("#!/bin/sh\ntouch \"$HOME/ran\"\necho che-vpn 9.0.0\n", to: place)
         case "active is a directory": try files.createDirectory(at: place, withIntermediateDirectories: true)
+        case "active links to a name with a line break":
+            // A shell drops the line break when it reads the link, and would look at the other directory.
+            let build = home.libexec.path + "/che-vpn-build-0000000000000000"
+            for (path, ran) in [(build, ""), (build + "\n", "touch \"$HOME/ran\"\n")] {
+                try home.write("#!/bin/sh\n\(ran)echo che-vpn 9.0.0\n", to: URL(fileURLWithPath: path + "/che-vpn"))
+            }
+            try files.createSymbolicLink(atPath: place.path, withDestinationPath: build + "\n")
+            try files.createSymbolicLink(atPath: home.command.path, withDestinationPath: place.path + "/che-vpn")
         case "active links past a build directory":
             try files.createSymbolicLink(
                 atPath: place.path, withDestinationPath: home.libexec.path + "/che-vpn-build-0000000000000000/../../mine")
@@ -408,14 +461,18 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
     // spec-example: claude-code-plugin / computers it does not run on
     @Test(arguments: [
         ("system_version() { echo 13.7; }", "macOS 14"), ("user_id() { echo 0; }", "系統管理員"),
-        ("wanted_version() { echo '1; rm'; }", "讀不到 plugin 的版本"),
+        ("wanted_version() { echo '1; rm'; }", "讀不到 plugin 的版本"), ("", "沒有設定家目錄"),
     ])
     func theLauncherStopsBeforeDoingAnything(stub: String, message: String) throws {
         let home = try Home()
         try home.install("0.4.0")
-        let result = try home.run(stub)
+        try home.write(
+            "#!/bin/sh\ntouch '\(home.url.path)/ran'\necho che-vpn 0.4.0\n",
+            to: home.active.resolvingSymlinksInPath().appendingPathComponent("che-vpn"))
+        let result = try home.run(stub, environment: stub.isEmpty ? ["HOME": ""] : [:])
         #expect(result.status == 1 && result.output.isEmpty)
         #expect(result.messages.contains(message))
+        #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("ran").path))
     }
 
     // spec-example: claude-code-plugin / contents of the plugin
@@ -441,9 +498,26 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(!FileManager.default.fileExists(atPath: plugin.appendingPathComponent("bin").path))
     }
 
+    // spec-example: claude-code-plugin / what the launcher reads from outside
+    @Test func theLauncherHasNoSettingOfItsOwn() throws {
+        let script = try String(contentsOf: launcher, encoding: .utf8)
+            .split(separator: "\n").filter { !$0.drop { $0 == " " }.hasPrefix("#") }.joined(separator: "\n")
+        let read = Set(script.matches(of: /\$\{?#?([A-Za-z_][A-Za-z_0-9]*)/).map { String($0.1) })
+        var made = Set(script.matches(of: /(?:^|[\s;({])([A-Za-z_][A-Za-z_0-9]*)=/).map { String($0.1) })
+        for line in script.matches(of: /(?:^|\n) *(?:local|read -r -a|for|IFS=\. read -r -a) ([^\n;]*)/) {
+            made.formUnion(line.1.matches(of: /[A-Za-z_][A-Za-z_0-9]*/).map { String($0.0) })
+        }
+        #expect(read.subtracting(made) == ["HOME", "BASH_SOURCE", "BASH_REMATCH"])
+        // No other way to a setting, and no argument of the program.
+        #expect(script.firstMatch(of: /\b(eval|source|printenv|getopts|defaults|launchctl)\b|\benv\b|\$\{!/) == nil)
+        let main = try #require(script.range(of: "\nmain() {"))
+        #expect(script[main.lowerBound...].firstMatch(of: /\$[1-9@*]|\$\{[1-9@*]/) == nil)
+    }
+
     // spec-example: claude-code-plugin / settings of the person that change the tools
     @Test(arguments: [
         ["GREP_OPTIONS": "-x"], ["GREP_OPTIONS": "-v"], ["UNZIP": "-j"], ["UNZIPOPT": "-j"],
+        ["PERL5OPT": "-Mnothing"],
     ])
     func settingsInTheEnvironmentDoNotChangeTheChecks(_ environment: [String: String]) throws {
         let good = try Home()
@@ -605,15 +679,20 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
     }
 
     // spec-example: claude-code-plugin / the last step fails
-    @Test(arguments: [true, false]) func aFailureWhileLinkingLeavesTheOldVersion(installed: Bool) throws {
+    @Test(arguments: [true, false], ["the link", "the second check"])
+    func aFailureInTheLastStepLeavesTheOldVersion(installed: Bool, step: String) throws {
         let home = try Home()
         if installed { try home.install("0.3.2") }
         let before = home.installed
         // The link that makes the new version active cannot be replaced.
-        let stubs = "mv() { [ \"$1\" = -fh ] && [ \"$3\" = \"$ACTIVE\" ] && return 1; command mv \"$@\"; }; "
-        let result = try home.run(delivers(try home.archive("0.4.0")) + accepts + stubs)
+        let link = "mv() { [ \"$1\" = -fh ] && [ \"$3\" = \"$ACTIVE\" ] && return 1; command mv \"$@\"; }; "
+        // Or the checks pass for the download, and do not where it was moved to.
+        let check = "verify() { [ ! -e \"$HOME/checked\" ] && touch \"$HOME/checked\"; }; "
+        let result = try home.run(
+            delivers(try home.archive("0.4.0")) + accepts + (step == "the link" ? link : check))
         #expect(result.status == 1 && result.output.isEmpty)
-        #expect(home.installed.filter { !$0.hasPrefix("che-vpn-build-") } == before.filter { !$0.hasPrefix("che-vpn-build-") })
+        #expect(home.installed == before)
+        #expect(!result.messages.contains("已存在"))
         let command = try? FileManager.default.destinationOfSymbolicLink(atPath: home.command.path)
         #expect((command != nil) == installed)
         if installed {
@@ -622,7 +701,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
     }
 
     // spec-example: claude-code-plugin / home directories
-    @Test(arguments: ["a [b] *", "plain", "linked", "harmless rules"]) func theHomeDirectoryIsNotAPattern(_ name: String) throws {
+    @Test(arguments: ["a [b] *", "plain", "linked", "harmless rules", "links of make install"]) func theHomeDirectoryIsNotAPattern(_ name: String) throws {
         let outer = try Home()
         let home = try Home(inside: outer.url.appendingPathComponent(name))
         try home.install("0.3.2")
@@ -641,7 +720,15 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             try FileManager.default.moveItem(at: local, to: elsewhere)
             try FileManager.default.createSymbolicLink(atPath: local.path, withDestinationPath: elsewhere.path)
         }
-        // With slashes that make install would not have written into its links.
+        if name == "links of make install" {
+            // Python keeps exactly two slashes at the start of a path, and so do the links that make install writes.
+            for link in [home.active, home.command] {
+                let target = try FileManager.default.destinationOfSymbolicLink(atPath: link.path)
+                try FileManager.default.removeItem(at: link)
+                try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/" + target)
+            }
+        }
+        // With slashes at the end, and two at the start.
         let result = try home.run(
             delivers(try home.archive("0.4.0")) + accepts, environment: ["HOME": home.url.path.replacingOccurrences(of: "/private", with: "//private") + "//"])
         #expect(result.status == 0 && result.output == "SERVING 0.4.0\n", "\(result.messages)")
@@ -656,13 +743,15 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         ".local/libexec is a link to a directory with an access rule",
         "the home directory, .local is a link to a private one", "a link on the way lies in an open directory",
         "one access rule among many", "access rule on the home directory",
+        "the home directory, as open as /tmp", ".local is a link to a name with a line break",
+        ".local lies on a volume without owners",
         "the build directory holds a link to an open file", "the build directory holds a link to a private file",
     ])
     func nothingThatOthersCanWriteIsRun(_ installed: String, _ place: String) throws {
         let home = try Home()
         let ran = home.url.appendingPathComponent("ran")
         if installed == "not even .local" {
-            guard ["", "access rule on the home directory"].contains(place) else { return }
+            guard ["", "access rule on the home directory", "the home directory, as open as /tmp"].contains(place) else { return }
         } else if installed == "none" {
             if place.contains("installed program") || place.contains("beside it") || place.contains("build") { return }
             for directory in [home.libexec, home.command.deletingLastPathComponent()] {
@@ -690,7 +779,29 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         func open(_ item: URL) throws {
             try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: item.path)
         }
+        let volume = outside.url.appendingPathComponent("volume")
+        defer { if place.contains("volume") { _ = try? tool("/usr/bin/hdiutil", "detach", "-quiet", "-force", volume.path) } }
         switch place {
+        case "the home directory, as open as /tmp":
+            // Others can not exchange what is there, but make what is not there yet.
+            try FileManager.default.setAttributes([.posixPermissions: 0o1777], ofItemAtPath: home.url.path)
+        case ".local is a link to a name with a line break":
+            let private_ = outside.url.appendingPathComponent("local")
+            try FileManager.default.moveItem(at: local, to: private_)
+            try FileManager.default.copyItem(atPath: private_.path, toPath: private_.path + "\n")
+            try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: private_.path + "\n")
+            try FileManager.default.createSymbolicLink(atPath: local.path, withDestinationPath: private_.path + "\n")
+        case ".local lies on a volume without owners":
+            let image = outside.url.appendingPathComponent("image.dmg").path
+            #expect(try tool("/usr/bin/hdiutil", "create", "-quiet", "-size", "5m", "-fs", "HFS+", "-volname", "v", image) == 0)
+            #expect(
+                try tool(
+                    "/usr/bin/hdiutil", "attach", "-quiet", "-nobrowse", "-owners", "off", "-mountpoint", volume.path,
+                    image) == 0)
+            let target = volume.appendingPathComponent("local")
+            try FileManager.default.moveItem(at: local, to: target)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: volume.path)
+            try link(local, to: target)
         case "the build directory holds a link to an open file", "the build directory holds a link to a private file":
             let shared = outside.url.appendingPathComponent("shared")
             try home.write("#!/bin/sh\ntouch \"$HOME/ran\"\necho che-vpn \(installed)\n", to: shared)
@@ -753,13 +864,16 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         // That is the first place in the order of the checks that the open item is on the way to, or in.
         let named =
             switch place {
-            case "", "access rule on the home directory", "the home directory, .local is a link to a private one": home.url.path
+            case "", "access rule on the home directory", "the home directory, .local is a link to a private one",
+                "the home directory, as open as /tmp":
+                home.url.path
             case ".local/bin": local.appendingPathComponent("bin").path
             case ".local/libexec", "an access rule on .local/libexec", ".local/libexec is a link to an open directory",
                 ".local/libexec is a link to a directory with an access rule":
                 local.appendingPathComponent("libexec").path
             case ".local", "a link on the way lies in an open directory", ".local is a link to an open directory",
-                ".local is a link into an open directory":
+                ".local is a link into an open directory", ".local is a link to a name with a line break",
+                ".local lies on a volume without owners":
                 local.path
             default: try FileManager.default.destinationOfSymbolicLink(atPath: home.active.path)
             }
