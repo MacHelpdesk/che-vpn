@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import Testing
 
 @testable import NativePulse
@@ -179,6 +180,14 @@ private actor ClosingStream: PulseStream {
     nonisolated func cancel() {}
 }
 
+/// Set by relay when it starts to wait for the reader, so that a test knows the wait is on before it lets
+/// anything arrive: the order of events is then not left to scheduling.
+private final class WaitSignal: Sendable {
+    private let entered = OSAllocatedUnfairLock(initialState: false)
+    func enter() { entered.withLock { $0 = true } }
+    var isOn: Bool { entered.withLock { $0 } }
+}
+
 /// What relay threw, and how long it took from the moment the first failure happened.
 private struct RelayOutcome {
     let error: PulseError?
@@ -196,7 +205,7 @@ private let testGrace: Duration = .milliseconds(1000)
 /// Without `failure`, the reader meets a closed connection `delay` into the run, and the clock starts there.
 private func relayOutcome(
     sendFailsWith failure: PulseError?, then late: Data?, type: UInt32 = 0x93, after delay: Duration = .milliseconds(100),
-    cancelAfter: Duration? = nil
+    cancelAfter: Duration? = nil, grace: Duration? = testGrace
 ) async throws -> RelayOutcome {
     let cfg = Frame(vendor: 0xa4c, type: 1, sequence: 5, payload: configuration()).encoded
     let done = Frame(vendor: 0xa4c, type: 0x8f, sequence: 6, payload: Data([0, 0, 0, 0])).encoded
@@ -221,9 +230,17 @@ private func relayOutcome(
     let interface = pair[0]
     let channel = ctl[0]
     let clock = ContinuousClock()
+    let signal = WaitSignal()
+    let waits = failure == .disconnected || failure == .transport
     let task = Task.detached { () -> (PulseError?, ContinuousClock.Instant) in
         do {
-            try await session.relay(device: interface, channel: channel, plan: plan, grace: testGrace)
+            if let grace {
+                try await session.relay(
+                    device: interface, channel: channel, plan: plan, grace: grace, waiting: { signal.enter() })
+            } else {
+                // The call the application makes: no waiting time given, so the shipped one applies.
+                try await session.relay(device: interface, channel: channel, plan: plan, waiting: { signal.enter() })
+            }
             return (nil, clock.now)
         } catch let error as PulseError {
             return (error, clock.now)
@@ -253,6 +270,11 @@ private func relayOutcome(
                 if failed == nil { try await Task.sleep(for: .milliseconds(5)) }
             }
             start = try #require(failed, "the sender never reached the failing send")
+        }
+        if waits {
+            // Nothing arrives, and nothing is cancelled, before relay has said that it is waiting.
+            for _ in 0..<600 where !signal.isOn { try await Task.sleep(for: .milliseconds(5)) }
+            try #require(signal.isOn, "relay never started to wait for the reader")
         }
         if let late {
             // An empty chunk is how a stream reports that the connection was closed.
@@ -287,9 +309,9 @@ private func relayOutcome(
         (.disconnected, nil, 0x93, .zero, .disconnected, true),
         (.transport, nil, 0x93, .zero, .transport, true),
         // The reader fails with another error while it is being waited for: the first error stays, at once.
-        (.disconnected, "x", 0x55, .milliseconds(100), .disconnected, false),
-        // The end-of-session frame arrives after the waiting time: it is too late to be used.
-        (.disconnected, "errorType=8 errorString=x\n", 0x93, .milliseconds(1300), .disconnected, true),
+        (.transport, "x", 0x55, .milliseconds(100), .transport, false),
+        // The end-of-session frame arrives long after the waiting time: relay has returned by then.
+        (.transport, "errorType=8 errorString=x\n", 0x93, .milliseconds(2000), .transport, true),
     ]
     for (failure, late, type, delay, expected, waitsOut) in rows {
         let outcome = try await relayOutcome(
@@ -306,10 +328,14 @@ private func relayOutcome(
         }
     }
     // The transfer is cancelled while it waits: it does not wait out the rest, and the error is the sender's.
-    let cancelled = try await relayOutcome(
-        sendFailsWith: .disconnected, then: nil, cancelAfter: .milliseconds(100))
-    #expect(cancelled.error == .disconnected)
+    let cancelled = try await relayOutcome(sendFailsWith: .transport, then: nil, cancelAfter: .milliseconds(100))
+    #expect(cancelled.error == .transport)
     #expect(cancelled.elapsed < .milliseconds(700))
+    // No waiting time is given, as in the application: the shipped 500 ms apply.
+    let shipped = try await relayOutcome(sendFailsWith: .transport, then: nil, grace: nil)
+    #expect(shipped.error == .transport)
+    #expect(shipped.elapsed >= PulseSession.endNoticeGrace)
+    #expect(shipped.elapsed < PulseSession.endNoticeGrace + .milliseconds(1500))
 }
 
 // spectra-scenario: session-termination / An error that is not a transport error of the sender
