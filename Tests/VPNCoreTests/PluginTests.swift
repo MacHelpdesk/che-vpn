@@ -114,7 +114,9 @@ private final class Home: Sendable {
         FileManager.default.createFile(atPath: messages.path, contents: nil)
         process.executableURL = URL(fileURLWithPath: command)
         process.arguments = arguments
-        process.environment = ["HOME": url.path, "TMPDIR": url.path].merging(environment) { $1 }
+        // Claude Code hands on the language of the person. bash 3.2 reads names and text differently with it.
+        process.environment = ["HOME": url.path, "TMPDIR": url.path, "LANG": "zh_TW.UTF-8"]
+            .merging(environment) { $1 }
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = try FileHandle(forWritingTo: messages)
@@ -210,7 +212,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
 
     // spec-example: claude-code-plugin / refused releases
     @Test(arguments: [
-        "download fails", "not an archive", "extra file", "link inside", "path out of the directory", "program missing",
+        "download fails", "not an archive", "names cannot be checked", "extra file", "link inside", "path out of the directory", "program missing",
         "another version inside", "application of another version", "not signed", "signed by someone else", "signed, not notarized",
     ])
     func aReleaseThatFailsACheckIsNotInstalled(_ flaw: String) throws {
@@ -260,6 +262,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         }
         switch flaw {
         case "download fails": stubs += "download() { return 22; }; "
+        case "names cannot be checked": stubs += delivers(archive) + "grep() { return 2; }; "
         case "not an archive": stubs += "download() { echo '<html>' >\"$2\"; }; "
         // The real checks. They are asked one by one below, so that the reason is the one of the row.
         case "not signed", "signed by someone else": stubs = delivers(archive)
@@ -425,6 +428,9 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(server["args"] as? [String] == ["-p", "${CLAUDE_PLUGIN_ROOT}/scripts/serve.sh"])
         #expect(server["env"] == nil)
         #expect(FileManager.default.fileExists(atPath: launcher.path))
+        // bash 3.2 reads the start of a Chinese character into the name of a variable before it.
+        let script = try String(contentsOf: launcher, encoding: .utf8)
+        #expect(script.firstMatch(of: /\$[A-Za-z_][A-Za-z_0-9]*[^\x00-\x7f]/) == nil)
         #expect(!FileManager.default.fileExists(atPath: plugin.appendingPathComponent("bin").path))
     }
 
@@ -633,7 +639,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
     }
 
     // spec-example: claude-code-plugin / others can write what would be run
-    @Test(arguments: ["0.3.2", "0.4.0", "none"], [
+    @Test(arguments: ["0.3.2", "0.4.0", "none", "not even .local"], [
         "", ".local", ".local/bin", ".local/libexec", "the installed program", "another file beside it",
         "an access rule on the installed program", "an access rule on .local/libexec",
         ".local is a link to an open directory", ".local is a link into an open directory",
@@ -641,12 +647,15 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         ".local/libexec is a link to a directory with an access rule",
         "the home directory, .local is a link to a private one", "a link on the way lies in an open directory",
         "one access rule among many", "access rule on the home directory",
+        "the build directory holds a link to an open file",
     ])
     func nothingThatOthersCanWriteIsRun(_ installed: String, _ place: String) throws {
         let home = try Home()
         let ran = home.url.appendingPathComponent("ran")
-        if installed == "none" {
-            if place.hasPrefix("the") || place.hasPrefix("an") { return }
+        if installed == "not even .local" {
+            guard ["", "access rule on the home directory"].contains(place) else { return }
+        } else if installed == "none" {
+            if place.contains("installed program") || place.contains("beside it") || place.contains("build") { return }
             for directory in [home.libexec, home.command.deletingLastPathComponent()] {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             }
@@ -673,6 +682,12 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: item.path)
         }
         switch place {
+        case "the build directory holds a link to an open file":
+            let shared = outside.url.appendingPathComponent("shared")
+            try home.write("#!/bin/sh\ntouch \"$HOME/ran\"\necho che-vpn \(installed)\n", to: shared)
+            try open(shared)
+            try FileManager.default.removeItem(at: build.appendingPathComponent("che-vpn"))
+            try link(build.appendingPathComponent("che-vpn"), to: shared)
         case "access rule on the home directory": try allowEveryone("add_file,delete_child", on: home.url)
         case ".local/libexec is a link to a directory with an access rule":
             let target = outside.url.appendingPathComponent("libexec")
@@ -724,10 +739,11 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         let before = home.installed
         let result = try home.run(delivers(try home.archive("0.4.0")) + accepts)
         #expect(result.status == 1 && result.output.isEmpty)
-        #expect(result.messages.contains("其他帳號"))
+        #expect(result.messages.contains("其他帳號可以改寫") && result.messages.contains("寫入權限"), "\(result.messages)")
         #expect(!FileManager.default.fileExists(atPath: ran.path))
         #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("asked").path))
         #expect(home.installed == before)
+        if installed == "not even .local" { #expect(!FileManager.default.fileExists(atPath: local.path)) }
     }
 
     // spec-example: claude-code-plugin / a launcher is killed while it waits for the lock

@@ -94,8 +94,11 @@ unpack() { # file directory
     local names others programs
     programs="$2/Che VPN.app/Contents/MacOS"
     names="$(zipinfo -1 "$1" 2>/dev/null)" || return 1
-    if grep -qE '^/|(^|/)\.\.(/|$)' <<<"$names"; then return 1; fi
-    if grep -qvE '^(che-vpn|Che VPN\.app/.*)$' <<<"$names"; then return 1; fi
+    # 1 is "nothing found". Any other result, an error of grep included, refuses the archive.
+    grep -qE '^/|(^|/)\.\.(/|$)' <<<"$names"
+    [ $? -eq 1 ] || return 1
+    grep -qvE '^(che-vpn|Che VPN\.app/.*)$' <<<"$names"
+    [ $? -eq 1 ] || return 1
     # -N: no access rules either, which a new file can take over from the directory above it.
     unzip -q "$1" -d "$2" >&2 && chmod -R u+rwX "$2" && chmod -R -N "$2" || return 1
     others="$(find "$2" ! -type f ! -type d)" && [ -z "$others" ] || return 1
@@ -143,12 +146,12 @@ no_rule_lets_others_write() { # path [find option...]
             if (who != person && rights ~ /write|append|add_|delete|chown/) print
         }' <<<"$rules")" && [ -z "$found" ]
 }
-# True when nobody else owns or can write the item, or anything in it.
+# True when nobody else owns or can write the item, or anything in it, and no link leads out of it.
 private_to_person() { # path [find option...]
     local path="$1" others
     shift
     [ ! -L "$path" ] || return 1
-    others="$(find "$path" "$@" \( ! -user "$(id -u)" -o -perm +022 \))" && [ -z "$others" ] &&
+    others="$(find "$path" "$@" \( ! -user "$(id -u)" -o -perm +022 -o -type l \))" && [ -z "$others" ] &&
         no_rule_lets_others_write "$path" "$@"
 }
 # True when nobody else can exchange what is in the directory: it belongs to the person or the system, and others
@@ -217,13 +220,18 @@ links_are_ours() {
 installation_is_private() {
     local item
     SEEN=""
+    # The home directory first: the others may not exist yet, and are then made in it.
+    walk "$PERSON" && holds_its_items "$REAL" || others_can_write "$PERSON"
     for item in "$PERSON/.local" "$BASE" "$(dirname "$CLI")"; do
         { [ ! -e "$item" ] && [ ! -L "$item" ]; } || { walk "$item" && private_to_person "$REAL" -maxdepth 0; } ||
-            fail "其他帳號可以改寫 $item，沒有使用裡面的程式。"
+            others_can_write "$item"
     done
     [ -L "$ACTIVE" ] && [ -e "$ACTIVE" ] || return 0
     item="$(readlink "$ACTIVE")"
-    [ ! -L "$item" ] && walk "$item" && private_to_person "$REAL" || fail "其他帳號可以改寫 $item，沒有使用裡面的程式。"
+    [ ! -L "$item" ] && walk "$item" && private_to_person "$REAL" || others_can_write "$item"
+}
+others_can_write() { # path
+    fail "其他帳號可以改寫 ${1}，或通往它的目錄，所以沒有使用。請拿掉群組與其他人的寫入權限，例如 chmod -R go-w。"
 }
 link() { # target link
     rm -f "$WORK/link"

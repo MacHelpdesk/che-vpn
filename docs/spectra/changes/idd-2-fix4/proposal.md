@@ -5,6 +5,7 @@ The check of who can change the installed program (issue #2) had three gaps: the
 ## What Changes
 
 - The launcher follows each path from the root through every link and checks each directory it passes; everything is then checked at the real place.
+- The home directory is checked before anything is created in it, links inside the build directory are refused, and the message names the place in every language (bash 3.2 garbled it in a UTF-8 locale).
 - The rules are read completely before anything is decided, and a check that fails counts as a refusal.
 
 ## Non-Goals (optional)
