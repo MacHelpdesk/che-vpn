@@ -372,13 +372,14 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         webView?.configuration.websiteDataStore.httpCookieStore.remove(self)
         webView?.stopLoading()
         window?.orderOut(nil)
-        if case .failed(let problem, let errorType, let established) = result {
-            _ = try? worker.change(.failed, failure: problem, gatewayErrorType: errorType)
+        if case .failed(let problem, let errorType, let established, let endedBy) = result {
+            _ = try? worker.change(.failed, failure: problem, gatewayErrorType: errorType, endedBy: endedBy)
             let alert = NSAlert()
             alert.messageText = FailureAlert.title(for: problem, established: established)
             alert.informativeText =
-                problem.message + "\n\n診斷代碼  "
-                + FailureAlert.diagnostic(for: problem, errorType: errorType, transport: worker.entry.transport)
+                FailureAlert.text(for: problem, endedBy: endedBy) + "\n\n診斷代碼  "
+                + FailureAlert.diagnostic(
+                    for: problem, errorType: errorType, transport: worker.entry.transport, endedBy: endedBy)
             alert.addButton(withTitle: "好")
             NSApp.activate()
             alert.runModal()

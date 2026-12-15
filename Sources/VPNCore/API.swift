@@ -16,6 +16,12 @@ extension VPNError {
 }
 
 extension Failure {
+    /// The message of this failure and, when the gateway had ended the session before it, that message too.
+    package func explanation(endedBy: Failure?) -> String {
+        guard let endedBy else { return message }
+        return message + "\n\n" + endedBy.message
+    }
+
     package var message: String {
         switch self {
         case .additionalAuthentication: "閘道要求額外的身分驗證，這個版本無法完成。"
@@ -244,7 +250,7 @@ struct API: Sendable {
         case .stop: return Reply("disconnect_requested", "已要求中斷連線，請等待確認。", [status])
         case .inProgress: return Reply("in_progress", "正在處理先前的要求，請勿重送。", [status])
         case .retryRequired:
-            let reason = status.failure?.message ?? "上次連線失敗。"
+            let reason = status.failure?.explanation(endedBy: status.endedBy) ?? "上次連線失敗。"
             return Reply("retry_required", reason + "請勿自動重試，僅在本人要求時呼叫 vpn_reconnect。", [status], error: true)
         case .unchanged: return Reply("unchanged", "已在指定狀態，未更動連線。", [status])
         default: return report(status)
@@ -321,7 +327,7 @@ struct API: Sendable {
             case .connected: "VPN 通道已建立。"
             case .disconnected: "VPN 已中斷。"
             case .authenticationRequired: "請本人在 che-vpn 視窗完成登入及第二步驗證。請勿在對話中提供帳密或驗證碼。"
-            case .failed: item.failure?.message ?? "連線失敗。"
+            case .failed: item.failure?.explanation(endedBy: item.endedBy) ?? "連線失敗。"
             case .connecting: "正在啟動登入或建立通道，請留意 macOS 授權視窗。"
             case .reconnecting: "Che VPN 正在恢復連線。"
             case .disconnecting: "正在中斷連線。"

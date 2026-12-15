@@ -107,3 +107,30 @@ import Testing
         }
     }
 }
+
+// spectra-scenario: session-termination / The status of a failed clean-up is produced
+@Test func statusOfAFailedCleanUpNamesTheEndedSession() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = Store(directory: dir)
+    let item = try store.add("https://vpn.example.org/portal")
+    let api = API(store: store, launch: { _ in })
+    let args: [String: Value] = ["profile_id": .string(item.id)]
+    _ = await api.call("vpn_connect", args)
+    let run = try #require(try store.read().session?.run)
+    try store.attach(run).change(.failed, failure: .networkCleanup, gatewayErrorType: 8, endedBy: .sessionTimedOut)
+    let response = await api.call("vpn_status", args)
+    let reply = try #require(response.structuredContent?.objectValue)
+    let profile = try #require(reply["profiles"]?.arrayValue?.first?.objectValue)
+    #expect(profile["failure"] == .string("networkCleanup"))
+    #expect(profile["ended_by"] == .string("sessionTimedOut"))
+    #expect(profile["gateway_error_type"] == .int(8))
+    #expect(profile["next_action"] == .string("review_failure"))
+    // The reply text is the two messages: the clean-up that needs attention, then why the session ended.
+    let both = Failure.networkCleanup.message + "\n\n" + Failure.sessionTimedOut.message
+    #expect(reply["message"] == .string(both))
+    // A reconnect that is refused because of the failure explains both as well.
+    let retry = await api.call("vpn_connect", args)
+    let text = retry.structuredContent?.objectValue?["message"]?.stringValue ?? ""
+    #expect(text.hasPrefix(both))
+}
