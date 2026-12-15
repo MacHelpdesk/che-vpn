@@ -150,3 +150,67 @@ import Testing
         #expect(try store.status(item.id).gatewayErrorType == nil)
     }
 }
+
+// spectra-scenario: session-termination / The status of a failed clean-up is produced
+// spectra-scenario: session-termination / The status of a failed clean-up is produced / status fields for a failed clean-up
+// spec-example: session-termination / status fields for a failed clean-up
+@Test func failedCleanUpStatusCarriesTheEndedByCode() throws {
+    // (recorded failure, ended-by code passed, error type passed, ended_by, gateway_error_type, next_action)
+    let rows: [(Failure, Failure?, UInt32?, Failure?, UInt32?, NextAction)] = [
+        (.networkCleanup, .sessionTimedOut, 8, .sessionTimedOut, 8, .review),
+        (.networkCleanup, .sessionEnded, nil, .sessionEnded, nil, .review),
+        (.networkCleanup, nil, 9, nil, nil, .review),
+        (.networkCleanup, .gatewayDenied, 9, nil, nil, .review),
+        (.gatewayDenied, .sessionTimedOut, 8, nil, nil, .checkPolicy),
+        (.sessionTimedOut, .sessionTimedOut, 8, nil, 8, .retry),
+    ]
+    for (failure, passed, errorType, endedBy, reported, action) in rows {
+        try temporaryStore { store in
+            let item = try store.add("https://one.example.org")
+            let run = try #require(try store.request(.connect, id: item.id).launch)
+            try store.attach(run).change(.failed, failure: failure, gatewayErrorType: errorType, endedBy: passed)
+            let status = try store.status(item.id)
+            #expect(status.failure == failure)
+            #expect(status.endedBy == endedBy)
+            #expect(status.gatewayErrorType == reported)
+            #expect(status.nextAction == action)
+            let encoded = try #require(
+                try JSONSerialization.jsonObject(with: JSONEncoder().encode(status)) as? [String: Any])
+            #expect(encoded["ended_by"] as? String == endedBy?.rawValue)
+            #expect(encoded.keys.contains("ended_by") == (endedBy != nil))
+            #expect(encoded.keys.contains("gateway_error_type") == (reported != nil))
+            // What is written: the stored session holds the code and the number only in the same cases,
+            // whatever the reader would filter out afterwards.
+            let stored = try #require(try store.read().session)
+            #expect(stored.endedCode == endedBy?.rawValue)
+            #expect(stored.gatewayErrorType == reported)
+        }
+    }
+}
+
+// spectra-scenario: session-termination / The status of a failed clean-up is produced
+@Test func statusReportsAnEndedByCodeOnlyForAFailedCleanUp() throws {
+    // What is read: a state file that holds an ended-by code where the writer would never put one.
+    // (stored failure, stored ended-by text, stored error type, ended_by, gateway_error_type)
+    let rows: [(Failure, String, UInt32?, Failure?, UInt32?)] = [
+        (.networkCleanup, "sessionReplaced", 6, .sessionReplaced, 6),
+        (.gatewayDenied, "sessionTimedOut", 8, nil, nil),
+        (.networkCleanup, "gatewayDenied", 9, nil, nil),
+        (.networkCleanup, "codeFromANewerVersion", 9, nil, nil),
+        (.sessionTimedOut, "sessionTimedOut", 8, nil, 8),
+    ]
+    for (failure, text, errorType, endedBy, reported) in rows {
+        try temporaryStore { store in
+            let item = try store.add("https://one.example.org")
+            var session = Session(id: item.id, run: UUID(), created: Date(), state: .failed, failure: failure)
+            session.endedCode = text
+            session.gatewayErrorType = errorType
+            let registry = Registry(endpoints: try store.read().endpoints, session: session)
+            try JSONEncoder().encode(registry).write(to: store.directory.appendingPathComponent("state.json"))
+            let status = try store.status(item.id)
+            #expect(status.failure == failure)
+            #expect(status.endedBy == endedBy)
+            #expect(status.gatewayErrorType == reported)
+        }
+    }
+}

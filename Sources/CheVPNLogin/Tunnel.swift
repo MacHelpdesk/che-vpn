@@ -7,15 +7,47 @@ import VPNCore
 enum TunnelEvent: Equatable, Sendable {
     case disconnected
     /// `established` has no default: every place that builds a failure says whether the session had connected.
-    case failed(Failure, gatewayErrorType: UInt32? = nil, established: Bool)
+    /// `endedBy` is set only with the failure `networkCleanup`: the code of the gateway's end of session that
+    /// came before the network settings could not be restored.
+    case failed(Failure, gatewayErrorType: UInt32? = nil, established: Bool, endedBy: Failure? = nil)
+}
+
+/// What a failed tunnel event becomes: what is stored, and what the failure dialog shows.
+struct FailureReport: Equatable {
+    let failure: Failure
+    let gatewayErrorType: UInt32?
+    let endedBy: Failure?
+    let title: String
+    let text: String
+    let diagnostic: String
 }
 
 enum FailureAlert {
-    static func diagnostic(for failure: Failure, errorType: UInt32?, transport: VPNProtocol) -> String {
-        failure.rawValue + (errorType.map { " (\($0))" } ?? "") + " · " + transport.rawValue
+    /// The one place that turns a tunnel event into what is stored and what the dialog shows, so that the
+    /// two cannot disagree. A session that was disconnected has no failure.
+    static func report(_ event: TunnelEvent, transport: VPNProtocol) -> FailureReport? {
+        guard case .failed(let failure, let errorType, let established, let endedBy) = event else { return nil }
+        return FailureReport(
+            failure: failure, gatewayErrorType: errorType, endedBy: endedBy,
+            title: title(for: failure, established: established), text: text(for: failure, endedBy: endedBy),
+            diagnostic: diagnostic(for: failure, errorType: errorType, transport: transport, endedBy: endedBy))
     }
 
-    /// A session the gateway ended had been connected: saying it "could not be completed" would be wrong.
+    static func diagnostic(
+        for failure: Failure, errorType: UInt32?, transport: VPNProtocol, endedBy: Failure? = nil
+    ) -> String {
+        // The number is the gateway's: it follows the code of the ended session, which is `endedBy` when
+        // the reported failure is the network clean-up that came after it.
+        let number = errorType.map { " (\($0))" } ?? ""
+        guard let endedBy else { return failure.rawValue + number + " · " + transport.rawValue }
+        return failure.rawValue + " · " + endedBy.rawValue + number + " · " + transport.rawValue
+    }
+
+    static func text(for failure: Failure, endedBy: Failure?) -> String {
+        failure.explanation(endedBy: endedBy)
+    }
+
+    /// An established session the gateway ended had been connected: "could not be completed" would be wrong.
     /// The same codes before the session was established (the first tunnel setup) had nothing to end.
     static func title(for failure: Failure, established: Bool) -> String {
         // Not `case a, b, c where established`: in Swift the `where` clause binds to the last pattern only.
@@ -42,8 +74,17 @@ enum Tunnel {
 
     /// What the tunnel reports once the data transfer has ended and the network settings were restored, or
     /// were not. An error of the data transfer belongs to a session that had been established.
+    /// When the settings were not restored, that is the failure: the person has to act on it. The reason
+    /// the gateway ended the session, if it did, is kept next to it and not lost.
     static func conclude(transferError: Error?, restored: Bool) -> TunnelEvent {
-        guard restored else { return .failed(.networkCleanup, established: true) }
+        guard restored else {
+            guard let error = transferError, case .sessionEnded? = error as? PulseError else {
+                return .failed(.networkCleanup, established: true)
+            }
+            return .failed(
+                .networkCleanup, gatewayErrorType: gatewayErrorType(error), established: true,
+                endedBy: failure(error))
+        }
         guard let error = transferError, !(error is CancellationError) else { return .disconnected }
         return failed(error, established: true)
     }
