@@ -243,7 +243,7 @@ struct API: Sendable {
         if op == .list {
             guard args.isEmpty else { throw VPNError.invalidArguments }
             let profiles = try store.snapshot(store.read())
-            return Reply("profiles", profiles.isEmpty ? "尚未設定連線。本人要求新增時請用 vpn_add。" : "che-vpn 連線清單。", profiles)
+            return Reply("profiles", profiles.isEmpty ? "尚未設定連線。本人要求新增時請用 vpn_add，或由本人在終端機執行 che-vpn add。" : "che-vpn 連線清單。", profiles)
         }
         if op == .add {
             guard args.isEmpty else { throw VPNError.invalidArguments }

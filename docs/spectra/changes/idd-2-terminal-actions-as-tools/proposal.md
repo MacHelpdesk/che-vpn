@@ -32,6 +32,6 @@ The che-vpn MCP server offers nine tools, and six actions exist only in the term
 
 - Affected specs: mcp-tools (new)
 - Affected code:
-  - Modified: Sources/VPNCore/API.swift, Sources/VPNCore/Command.swift, Sources/CheVPNLogin/Entry.swift, scripts/test_mcp.py, README.md, docs/security.md, CHANGELOG.md
-  - New: Sources/VPNCore/Manage.swift, Sources/CheVPNLogin/AddEntry.swift, Tests/VPNCoreTests/ManageTests.swift
+  - Modified: Sources/VPNCore/API.swift, Sources/VPNCore/Command.swift, Sources/VPNCore/Store.swift, Sources/CheVPNLogin/Entry.swift, scripts/test_mcp.py, scripts/test_flow.py, README.md, docs/security.md, CHANGELOG.md
+  - New: Sources/VPNCore/Manage.swift, Sources/CheVPNLogin/AddEntry.swift, Sources/CheVPNLogin/MainMenu.swift, Tests/VPNCoreTests/ManageTests.swift
   - Removed: none

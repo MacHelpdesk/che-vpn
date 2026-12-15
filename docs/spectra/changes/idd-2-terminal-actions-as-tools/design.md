@@ -40,7 +40,7 @@ Alternatives considered: launching with `open -n` as `connect` does (rejected: `
 
 ### The decision the dialog makes is a function without a window
 
-`AddEntry.submit(_:store:)` in VPNCore takes the pasted text and returns added, existing, or invalid. The dialog only calls it. The tests cover the function; the window itself has no automated test.
+`AddEntry.submit(_:store:)` in VPNCore takes the pasted text and returns added, existing, invalid, or limit reached. The dialog only calls it. The tests cover the function; the window itself has no automated test.
 
 ### Replies carry the answer in fields, not only in text
 
@@ -59,7 +59,7 @@ The current rule (`destructiveHint` for every tool that is not read-only except 
 - The two new closures of `API` (clearing website data, adding) default to unavailable; only `Command.run` passes the real ones.
 - scripts/test_mcp.py runs against the real settings of the machine: it gets list and schema assertions only, never a call that changes anything and never `vpn_add`.
 - The pull request of this change is merged when verification is clean, and issue #2 stays open: the plugin files and the release are later changes of the same issue.
-- In scope: Sources/VPNCore/API.swift, Sources/VPNCore/Manage.swift, Sources/VPNCore/Command.swift, Sources/VPNCore/Store.swift (a variant of `add` that says whether the entry is new), Sources/CheVPNLogin/Entry.swift, Sources/CheVPNLogin/AddEntry.swift, tests, scripts/test_mcp.py, scripts/test_flow.py, README.md, docs/security.md, CHANGELOG.md.
+- In scope: Sources/VPNCore/API.swift, Sources/VPNCore/Manage.swift, Sources/VPNCore/Command.swift, Sources/VPNCore/Store.swift (a variant of `add` that says whether the entry is new), Sources/CheVPNLogin/Entry.swift, Sources/CheVPNLogin/AddEntry.swift, Sources/CheVPNLogin/MainMenu.swift (the edit menu both windows need for the paste shortcut), tests, scripts/test_mcp.py, scripts/test_flow.py, README.md, docs/security.md, CHANGELOG.md.
 - Out of scope: anything under Sources/NativePulse, Sources/CheVPNTunnel, scripts/package.py.
 
 ## Risks / Trade-offs

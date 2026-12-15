@@ -61,6 +61,8 @@ public enum Command {
                 guard args.count == 2 || (args[0] == "protocol" && args.count == 3) else {
                     throw VPNError.invalidArguments
                 }
+                if args.count == 3, VPNProtocol(rawValue: args[2]) == nil { throw VPNError.invalidArguments }
+                guard args[1].wholeMatch(of: /vpn_[a-f0-9]{16}/) != nil else { throw VPNError.notFound }
                 var fields: [String: Value] = ["profile_id": .string(args[1])]
                 if args.count == 3 { fields["mode"] = .string(args[2]) }
                 let reply = await api.call("vpn_" + args[0], fields)
