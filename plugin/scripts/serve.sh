@@ -195,7 +195,7 @@ walk() { # absolute path
 accept() { # directory version
     SEEN=""
     [ -d "$1" ] && [ ! -L "$1" ] || { say "安裝目錄是連結。"; return 1; }
-    walk "$1" && private_to_person "$REAL" || { say "其他帳號可以改寫裡面的檔案。"; return 1; }
+    walk "$1" && private_to_person "$REAL" || { say "裡面有連結，或其他帳號可以改寫。"; return 1; }
     verify "$1" || { say "沒有通過簽章或公證檢查。"; return 1; }
     [ "$(program_version "$1/che-vpn")" = "$2" ] && [ "$(application_version "$1")" = "$2" ] || {
         say "內容不是 $2 版。"
@@ -231,7 +231,8 @@ installation_is_private() {
     [ ! -L "$item" ] && walk "$item" && private_to_person "$REAL" || others_can_write "$item"
 }
 others_can_write() { # path
-    fail "其他帳號可以改寫 ${1}，或通往它的目錄，所以沒有使用。請拿掉群組與其他人的寫入權限，例如 chmod -R go-w。"
+    say "其他帳號可以改寫 ${1} 或通往它的目錄，或裡面有連結，所以沒有使用。"
+    fail "請用 chmod go-w 拿掉群組與其他人的寫入權限，並移除 ls -le 列出的、允許別人寫入的規則。"
 }
 link() { # target link
     rm -f "$WORK/link"

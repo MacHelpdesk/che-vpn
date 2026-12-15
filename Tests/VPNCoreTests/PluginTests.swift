@@ -619,17 +619,19 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
     }
 
     // spec-example: claude-code-plugin / home directories
-    @Test(arguments: ["a [b] *", "plain", "linked"]) func theHomeDirectoryIsNotAPattern(_ name: String) throws {
+    @Test(arguments: ["a [b] *", "plain", "linked", "harmless rules"]) func theHomeDirectoryIsNotAPattern(_ name: String) throws {
         let outer = try Home()
         let home = try Home(inside: outer.url.appendingPathComponent(name))
         try home.install("0.3.2")
-        // A rule that denies is harmless; every home directory of macOS has one.
-        try rule("everyone deny writeextattr", on: home.url.appendingPathComponent(".local"))
-        // So is one that lets the person do something, and one that lets others only read.
-        let person = NSUserName()
-        try rule("user:\(person) allow add_file", on: home.url.appendingPathComponent(".local"))
-        try rule("user:\(person) allow delete_child", on: home.url.appendingPathComponent(".local"), inherited: true)
-        try rule("everyone allow list,search", on: home.url.appendingPathComponent(".local"))
+        if name == "harmless rules" {
+            // Every home directory of macOS has one that denies. The others let the person write and others read.
+            for item in [home.url, home.url.appendingPathComponent(".local"), home.libexec] {
+                try rule("everyone deny writeextattr", on: item)
+                try rule("user:\(NSUserName()) allow add_file", on: item)
+                try rule("user:\(NSUserName()) allow delete_child", on: item, inherited: true)
+                try rule("everyone allow list,search", on: item)
+            }
+        }
         if name == "linked" {
             let local = home.url.appendingPathComponent(".local")
             let elsewhere = outer.url.appendingPathComponent("elsewhere")
@@ -743,7 +745,9 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         let before = home.installed
         let result = try home.run(delivers(try home.archive("0.4.0")) + accepts)
         #expect(result.status == 1 && result.output.isEmpty)
-        #expect(result.messages.contains("其他帳號可以改寫") && result.messages.contains("寫入權限"), "\(result.messages)")
+        // The place is named, whatever the language.
+        #expect(result.messages.contains("其他帳號可以改寫 \(home.url.path)"), "\(result.messages)")
+        #expect(result.messages.contains("寫入權限"))
         #expect(!FileManager.default.fileExists(atPath: ran.path))
         #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("asked").path))
         #expect(home.installed == before)

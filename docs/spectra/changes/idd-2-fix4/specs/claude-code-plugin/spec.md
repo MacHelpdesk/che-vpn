@@ -201,7 +201,7 @@ The change SHALL take effect in one step: when it fails, the version that was ac
 
 #### Scenario: Other accounts can write what would be run
 
-- **WHEN** everyone can write one of the places of the Example, with version 0.3.2, version 0.4.0 or nothing installed, and for the home directory also without `~/.local`
+- **WHEN** everyone can write one of the places of the Example, with version 0.3.2 or 0.4.0 installed, or, for the places outside the active build directory, with nothing installed, and for the home directory also without `~/.local`
 - **THEN** the launcher of version 0.4.0 ends with exit status 1 without running the installed program, downloading or changing anything
 
 ##### Example: others can write what would be run
