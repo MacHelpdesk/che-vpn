@@ -81,6 +81,7 @@ package final class Lease: Sendable {
         }
         fd = handle
     }
+    /// Not for a lock that was handed to a program: it would lose the lock as well.
     package func release() { _ = flock(fd, LOCK_UN) }
     /// For the standard input of a program. The lock belongs to the open file, not to a process: the program then
     /// holds it too, and it stays taken until both have ended or closed the file.

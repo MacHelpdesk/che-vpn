@@ -341,3 +341,28 @@ func theLoginProgramReportsBeforeItOpensADialog(open: Bool, outcome: AddOutcome,
     #expect(free(), "the program it was handed to is known to have ended")
     close(other)
 }
+
+// spec-example: mcp-tools / a lock after its holder is done
+@Test(arguments: ["exit 0", "exit 1", nil])
+func theLockIsTakenBackAfterARealClearing(script: String?) throws {
+    let home = try Home()
+    let store = home.store
+    let item = try store.add("https://vpn.example.org/portal")
+    let file = home.settings.appendingPathComponent("check.lock")
+    func free() -> Bool { (try? Lease(file, wait: false)) != nil }
+    // Without a program, the start itself fails.
+    let program = home.url.appendingPathComponent("clear")
+    if let script {
+        try Data("#!/bin/sh\n\(script)\n".utf8).write(to: program)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: program.path)
+    }
+    var other: Int32 = -1
+    defer { close(other) }
+    try store.whileIdle(item.id) { entry, lock in
+        other = dup(lock.descriptor)
+        #expect((try? Clearer(executable: program).run(entry.id, holding: lock)) != nil || script != "exit 0")
+        // The settings are written now: no connection may start before that.
+        #expect(!free(), "before the change is written")
+    }
+    #expect(free(), "done, although a program is being started")
+}
