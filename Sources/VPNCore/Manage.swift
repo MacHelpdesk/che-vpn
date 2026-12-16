@@ -101,11 +101,22 @@ struct AddLauncher: Sendable {
 /// Clears the website data of a connection. The lock is the one that keeps connections from starting.
 typealias Clear = @Sendable (String, Lease) throws -> Void
 
+/// The program that clears ends itself as well: the process that started it can be gone, and it holds the lock.
+package enum AlarmedClearing {
+    static let seconds = 40
+    /// For the first moment of the program. A signal ends it also when it is stuck, and the time does not follow the
+    /// clock of the computer.
+    package static func begin() {
+        signal(SIGALRM, SIG_DFL)
+        alarm(UInt32(seconds))
+    }
+}
+
 /// Runs the login program to clear the website data of one connection, for a limited time.
 struct Clearer: Sendable {
     let executable: URL
-    /// Longer than the 30 seconds the program gives itself, and below the 60 seconds a client waits by default.
-    var limit: Duration = .seconds(40)
+    /// Longer than the 30 seconds the program gives the clearing, and below the 60 seconds a client waits by default.
+    var limit: Duration = .seconds(AlarmedClearing.seconds)
     /// How long a program that was asked to end may take, before it is ended by force.
     var grace: Duration = .seconds(2)
 

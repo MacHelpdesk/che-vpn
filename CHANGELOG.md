@@ -13,8 +13,8 @@
 
 - 還沒有設定任何連線時，`vpn_list` 與 `che-vpn list` 的說明文字同時寫出 `vpn_add` 與 `che-vpn add` 兩種新增方式。(#2)
 - 清除網站登入或移除連線的途中（最長約 40 秒），任何一組連線都不能開始連線或做版本檢查，會回報使用中。以前在這個空檔開始連線，可能登入資料已清掉而設定沒有改。反過來，`vpn_check` 進行中時 `vpn_forget`、`vpn_remove` 與終端機的 `forget`、`remove` 也會回報使用中。(#2)
-- 清除網站登入的程式最多執行 40 秒，超過就終止並回報失敗，設定不變；以前它卡住時，所有連線會一直回報使用中。清除途中伺服器被結束時，清除做完之前仍然不能開始連線。(#25)
-- 新增連線的視窗拒收網址時，列出全部的規則，多了長度上限、IPv4 位址、連字號與連接埠補 0；視窗的兩分鐘期限不再受系統時鐘調整影響。(#25)
+- 清除網站登入的程式最多執行 40 秒，超過就終止並回報失敗，設定不變，伺服器已經不在時它也會自己結束；以前它卡住時，所有連線會一直回報使用中。清除途中伺服器被結束時，清除做完之前仍然不能開始連線。(#25)
+- 新增連線的視窗拒收網址時，列出全部的規則，多了長度上限、IPv4 位址、主機名稱的寫法與連接埠補 0；視窗的兩分鐘期限不再受系統時鐘調整影響。(#25)
 - 登入成功後、第一次建立通道時收到閘道的結束通知，改為讀出通知裡的數字並回報 `sessionTimedOut`、`sessionReplaced` 或 `sessionEnded`，不再回報 `gatewayDenied`；`next_action` 因此從 `check_policy` 變成 `retry`（`sessionReplaced` 是 `review_failure`）。通知裡有數字時，狀態帶 `gateway_error_type`。這時連線還沒有建立過，視窗標題維持「Che VPN 無法完成連線」。(#4)
 - 已連上的連線被閘道結束時，回報 `sessionTimedOut`、`sessionReplaced` 或 `sessionEnded`，不再回報 `gatewayDenied`；視窗標題是「Che VPN 連線已結束」。通知裡有數字時，狀態多一個 `gateway_error_type` 欄位，視窗的診斷代碼也附上這個數字。斷線後恢復時被閘道拒絕，回報 `sessionEnded`。(#3)
 - 連線被閘道結束（收到結束通知，或恢復時被閘道拒絕）、而網路設定還原又失敗時，失敗代碼仍是 `networkCleanup`，狀態另外多一個 `ended_by` 欄位（`sessionTimedOut`、`sessionReplaced` 或 `sessionEnded`），有數字時也帶 `gateway_error_type`；視窗與說明這個失敗的回覆（`vpn_status`、`vpn_wait`、被拒絕的 `vpn_connect`）在還原失敗的說明之後，多一句閘道先前結束了連線與原因，診斷代碼同時列出兩個代碼。先前只回報 `networkCleanup`。(#7)

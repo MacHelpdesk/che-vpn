@@ -86,7 +86,11 @@ No executable check: that the open dialog closes when its time is over, the text
 | ------------------------ | ------- | -------- |
 | begins with `https://` | `http://vpn.example.org/`; without a scheme; empty | `https://vpn.example.org/` |
 | at most 2048 characters | 2072 characters | 2048 characters |
-| the full name of the host | `https://vpn/`, `https://vpn..example.org/` | `https://vpn.example.org/` |
+| the full name of the host | `https://vpn/` | `https://vpn.example.org/` |
+| a host of at most 253 characters | 254 characters | 253 characters |
+| parts of at most 63 characters | 64 characters | 63 characters |
+| no empty part | `https://vpn..example.org/`, `https://vpn.example.org./`, `https://.example.org/` | `https://vpn.example.org/` |
+| no digit at the start of the last part | `https://vpn.example.1a/`, `https://vpn.example.123/` | `https://vpn.1a.example/` |
 | letters, digits, dots and hyphens | `https://vpn_a.example.org/`, Chinese characters | `https://vpn-a1.example.org/` |
 | no hyphen at the start or the end of a part | `https://-vpn.example.org/`, `https://vpn-.example.org/` | `https://v-p-n.example.org/` |
 | or an IPv4 address | `https://10.0.0.300/`, `https://10.0.1/`, `https://[::1]/` | `https://10.0.0.1/` |
@@ -120,10 +124,10 @@ No executable check: that the open dialog closes when its time is over, the text
 
 ##### Example: the login program before its dialog opens
 
-| Situation | Outcome |
-| --------- | ------- |
-| another program holds `add.lock` | another dialog is open |
-| the settings directory can be read by others | unavailable |
+| Situation | Exit status | Outcome |
+| --------- | ----------- | ------- |
+| another program holds `add.lock` | 6 | another dialog is open |
+| the settings directory can be read by others | 1 | unavailable |
 
 #### Scenario: vpn_add runs end to end with a stand-in program
 
@@ -167,7 +171,7 @@ No executable check: that the open dialog closes when its time is over, the text
 
 ### Requirement: The sign-in preference tools do what the terminal commands do
 
-`vpn_preference` SHALL report the preference of a connection as `ask`, `remember` or `private` in the field `preference` of the reply and SHALL change nothing. `vpn_remember` SHALL switch the preference to `remember`. `vpn_forget` SHALL, when the connection remembers its sign-in, clear the website data of that connection through the login program and then switch the preference to `private`; when it does not, it SHALL only switch the preference to `private`. `vpn_remove` SHALL do what `vpn_forget` does when the connection remembers its sign-in, and then remove the connection. A connection that is neither disconnected nor failed SHALL be reported as `busy` by `vpn_remember`, `vpn_forget` and `vpn_remove`, and nothing SHALL change. An identifier that is not configured SHALL be reported as `notFound`. From the check that the connection is not in use until the preference is written or the connection is removed, `vpn_forget` and `vpn_remove` SHALL keep every connection from starting and from being checked: a request to connect or to check any connection in that time SHALL be reported as `busy`. Whether website data has to be cleared SHALL be decided from the preference read inside that time. The change of the settings SHALL be a single write, so that a preference changed by another program in that time cannot stop it half-way. They SHALL themselves be reported as `busy` while `vpn_check` or another such change is running. The version check that `vpn_connect` makes at its start is a part of that connection: it makes the connection busy, and no other one. A change that was written SHALL be reported as done even when the status of the connection can no longer be read for the reply. When clearing the website data fails, the action SHALL stop with `unavailable` and the preference and the connection SHALL stay as they were. The clearing SHALL be ended, by force if needed, when it takes longer than 40 seconds, and then counts as failed. The program that clears SHALL hold the lock together with the process that started it, so that no connection starts before the clearing is over, also when that process is ended in the meantime. In that case nobody writes the change: the preference and the connection SHALL stay as they were although the website data may be gone, which `vpn_preference` and `vpn_list` show, and the same request SHALL complete the change.
+`vpn_preference` SHALL report the preference of a connection as `ask`, `remember` or `private` in the field `preference` of the reply and SHALL change nothing. `vpn_remember` SHALL switch the preference to `remember`. `vpn_forget` SHALL, when the connection remembers its sign-in, clear the website data of that connection through the login program and then switch the preference to `private`; when it does not, it SHALL only switch the preference to `private`. `vpn_remove` SHALL do what `vpn_forget` does when the connection remembers its sign-in, and then remove the connection. A connection that is neither disconnected nor failed SHALL be reported as `busy` by `vpn_remember`, `vpn_forget` and `vpn_remove`, and nothing SHALL change. An identifier that is not configured SHALL be reported as `notFound`. From the check that the connection is not in use until the preference is written or the connection is removed, `vpn_forget` and `vpn_remove` SHALL keep every connection from starting and from being checked: a request to connect or to check any connection in that time SHALL be reported as `busy`. Whether website data has to be cleared SHALL be decided from the preference read inside that time. The change of the settings SHALL be a single write, so that a preference changed by another program in that time cannot stop it half-way. They SHALL themselves be reported as `busy` while `vpn_check` or another such change is running. The version check that `vpn_connect` makes at its start is a part of that connection: it makes the connection busy, and no other one. A change that was written SHALL be reported as done even when the status of the connection can no longer be read for the reply. When clearing the website data fails, the action SHALL stop with `unavailable` and the preference and the connection SHALL stay as they were. The clearing SHALL be ended, by force if needed, when it takes longer than 40 seconds, and then counts as failed. The program SHALL end itself after the same time, also when it is stuck, because the process that started it can be gone. The program that clears SHALL hold the lock together with the process that started it, so that no connection starts before the clearing is over, also when that process is ended in the meantime. In that case nobody writes the change: the preference and the connection SHALL stay as they were although the website data may be gone, which `vpn_preference` and `vpn_list` show, and the same request SHALL complete the change.
 
 #### Scenario: The preference of a connection is read and changed
 
@@ -305,6 +309,17 @@ No executable check: that the open dialog closes when its time is over, the text
 | ends with exit status 1 |
 | is ended by a signal |
 | is not there |
+
+#### Scenario: Nobody waits for a clearing that is stuck
+
+- **WHEN** the real login program is asked to clear, cannot read the settings because another program holds them, and the process that started it is gone
+- **THEN** the program ends itself, and the lock that keeps connections from starting is free again
+
+##### Example: a clearing nobody waits for
+
+| The program is stuck | Ends after | Ended by |
+| -------------------- | ---------- | -------- |
+| before it looks at the website data | 40 seconds | its own alarm |
 
 #### Scenario: The limit of the clearing is fixed
 

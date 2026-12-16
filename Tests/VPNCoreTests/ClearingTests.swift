@@ -152,6 +152,34 @@ func aClearingThatDoesNotSucceedLeavesTheSettings(how: String) async throws {
     #expect(try store.request(.connect, id: other.id).launch != nil)
 }
 
+// spec-example: mcp-tools / a clearing nobody waits for
+@Test func theRealLoginProgramEndsItselfWhenItIsStuck() async throws {
+    let home = try Home()
+    let store = home.store
+    let item = try store.add("https://vpn.example.org/portal")
+    try store.remember(item.id, enabled: true)
+    // Something holds the settings, so the program is stuck before it looks at the website data. Nobody ends it.
+    let settings = try Lease(home.settings.appendingPathComponent("control.lock"))
+    var lock: Lease? = try Lease(home.settings.appendingPathComponent("check.lock"))
+    let process = Process()
+    process.executableURL = products.appendingPathComponent("che-vpn-login")
+    process.arguments = ["--forget", item.id]
+    process.environment = home.environment
+    process.standardInput = lock?.handle
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    let start = ContinuousClock.now
+    try process.run()
+    lock = nil
+    let ended = await home.wait(.seconds(70)) { !process.isRunning }
+    let time = ContinuousClock.now - start
+    if !ended { kill(process.processIdentifier, SIGKILL) }
+    #expect(ended && process.terminationReason == .uncaughtSignal && process.terminationStatus == SIGALRM)
+    #expect(time > .seconds(38), "\(time)")
+    settings.release()
+    #expect(await home.settled(item.id))
+}
+
 // spec-example: mcp-tools / fixed limit of the clearing
 @Test func theClearingHasFortySeconds() {
     #expect(Clearer(executable: URL(fileURLWithPath: "/usr/bin/true")).limit == .seconds(40))
@@ -218,14 +246,14 @@ private final class Current: @unchecked Sendable {
 }
 
 // spec-example: mcp-tools / the login program before its dialog opens
-@Test(arguments: [(true, AddOutcome.busy), (false, .unavailable)])
-func theLoginProgramReportsBeforeItOpensADialog(open: Bool, outcome: AddOutcome) async throws {
+@Test(arguments: [(true, AddOutcome.busy, AddExit.busy), (false, .unavailable, .failed)])
+func theLoginProgramReportsBeforeItOpensADialog(open: Bool, outcome: AddOutcome, exit: AddExit) async throws {
     let home = try Home()
     let login = products.appendingPathComponent("che-vpn-login").resolvingSymlinksInPath().path
     // Both reasons are there before the program starts, so it opens no window here. It is ended if it does anyway.
     let program = try home.script(
         "add", "export HOME='\(home.url.path)' CFFIXED_USER_HOME='\(home.url.path)'; '\(login)' \"$@\" & p=$!\n"
-            + "(sleep 30; kill -KILL $p) >/dev/null 2>&1 & g=$!\nwait $p; s=$?; kill $g; exit $s")
+            + "(sleep 30; kill -KILL $p) >/dev/null 2>&1 & g=$!\nwait $p; s=$?; kill $g; echo $s >'\(home.url.path)/status'; exit $s")
     let lease = open ? try AddEntry.lock(home.store) : nil
     if open {
         #expect(lease != nil)
@@ -236,6 +264,9 @@ func theLoginProgramReportsBeforeItOpensADialog(open: Bool, outcome: AddOutcome)
     }
     #expect(await AddLauncher(executable: program, wait: .seconds(40)).run() == outcome)
     withExtendedLifetime(lease) {}
+    // Its own exit status: a crash, or the end by force of a program that shows a window, is unavailable too.
+    let status = try String(contentsOf: home.url.appendingPathComponent("status"), encoding: .utf8)
+    #expect(status.trimmingCharacters(in: .whitespacesAndNewlines) == String(exit.rawValue))
 }
 
 // spec-example: mcp-tools / outcome of a submitted address
@@ -254,10 +285,23 @@ func theLoginProgramReportsBeforeItOpensADialog(open: Bool, outcome: AddOutcome)
 // spec-example: mcp-tools / reasons an address is not accepted
 @Test func theReasonsInTheDialogAreTheRulesOfTheValidation() {
     let long = "https://vpn.example.org/" + String(repeating: "a", count: 2048)
+    /// A host name of this length, in parts of at most fifty characters.
+    func name(_ length: Int) -> String {
+        let end = ".example.org"
+        var parts: [String] = []
+        var left = length - end.count
+        while left > 50 { parts.append(String(repeating: "a", count: 49)); left -= 50 }
+        return (parts + [String(repeating: "b", count: left)]).joined(separator: ".") + end
+    }
+    #expect(name(253).utf8.count == 253 && name(254).utf8.count == 254)
     let rows: [(reason: String, refused: [String], accepted: String)] = [
         ("https:// 開頭", ["http://vpn.example.org/", "vpn.example.org", ""], "https://vpn.example.org/"),
         ("2048 個字元", [long], String(long.prefix(2048))),
-        ("完整名稱", ["https://vpn/", "https://vpn..example.org/"], "https://vpn.example.org/"),
+        ("完整名稱", ["https://vpn/"], "https://vpn.example.org/"),
+        ("全長最多 253 個字元", ["https://\(name(254))/"], "https://\(name(253))/"),
+        ("每一段最多 63 個", ["https://\(String(repeating: "a", count: 64)).example.org/"], "https://\(String(repeating: "a", count: 63)).example.org/"),
+        ("不能是空的", ["https://vpn..example.org/", "https://vpn.example.org./", "https://.example.org/"], "https://vpn.example.org/"),
+        ("最後一段不能以數字開頭", ["https://vpn.example.1a/", "https://vpn.example.123/"], "https://vpn.1a.example/"),
         (
             "英文字母、數字、點與連字號", ["https://vpn_a.example.org/", "https://入口.example.org/"],
             "https://vpn-a1.example.org/"
@@ -266,7 +310,7 @@ func theLoginProgramReportsBeforeItOpensADialog(open: Bool, outcome: AddOutcome)
         ("IPv4 位址", ["https://10.0.0.300/", "https://10.0.1/", "https://[::1]/"], "https://10.0.0.1/"),
         ("1 到 65535", ["https://vpn.example.org:0/", "https://vpn.example.org:65536/"], "https://vpn.example.org:65535/"),
         ("不能補 0", ["https://vpn.example.org:0443/"], "https://vpn.example.org:443/"),
-        ("路徑只能有英文字母、數字與 . _ ~ - /", ["https://vpn.example.org/a%20b", "https://vpn.example.org/入口"], "https://vpn.example.org/a._~-/b"),
+        ("路徑只能有英文字母、數字與 . _ ~ - /", ["https://vpn.example.org/a%20b", "https://vpn.example.org/入口"], "https://vpn.example.org/a1._~-/b"),
         ("連續的 /", ["https://vpn.example.org/a//b"], "https://vpn.example.org/a/b"),
         (". 與 ..", ["https://vpn.example.org/a/../b", "https://vpn.example.org/./a"], "https://vpn.example.org/a..b"),
         ("帳號、密碼", ["https://user:secret@vpn.example.org/", "https://user@vpn.example.org/"], "https://vpn.example.org/user"),

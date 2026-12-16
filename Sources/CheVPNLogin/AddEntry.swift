@@ -2,9 +2,8 @@ import AppKit
 import VPNCore
 
 /// The add mode of the login program: one dialog in which the person pastes the address of a VPN entry.
-/// The address is validated and stored here. The caller learns the outcome from the exit status
-/// (`AddExit`)
-/// and, for an address that is configured now, the identifier on standard output. The address is never printed.
+/// The address is validated and stored here. The caller learns the outcome from the exit status (`AddExit`) and, for
+/// an address that is configured now, the identifier on standard output. The address is never printed.
 @MainActor
 enum AddDialog {
     /// The dialog closes by itself two minutes after it opened, however often it asked again. Not a date: that would

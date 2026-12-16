@@ -12,7 +12,7 @@ package enum VPNProtocol: String, Codable, Sendable {
 package struct Endpoint: Codable, Sendable {
     /// What `init` accepts, for the person whose address was refused. Change both together.
     package static let rules =
-        "網址要以 https:// 開頭，最長 2048 個字元。主機要寫完整名稱（例如 vpn.example.org），只能有英文字母、數字、點與連字號，每一段都不能以連字號開頭或結尾；也可以用 IPv4 位址。有連接埠時要在 1 到 65535 之間，前面不能補 0。路徑只能有英文字母、數字與 . _ ~ - /，不能有連續的 /，也不能有 . 與 .. 這種段落。不能含有帳號、密碼、問號之後的參數或 # 之後的片段。"
+        "網址要以 https:// 開頭，最長 2048 個字元。主機要寫完整名稱（例如 vpn.example.org），只能有英文字母、數字、點與連字號，全長最多 253 個字元；每一段最多 63 個，不能是空的，也不能以連字號開頭或結尾，最後一段不能以數字開頭。也可以用 IPv4 位址。有連接埠時要在 1 到 65535 之間，前面不能補 0。路徑只能有英文字母、數字與 . _ ~ - /，不能有連續的 /，也不能有 . 與 .. 這種段落。不能含有帳號、密碼、問號之後的參數或 # 之後的片段。"
 
     package let key: UUID
     var loginPreference: Bool?
