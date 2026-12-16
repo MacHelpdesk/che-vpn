@@ -32,6 +32,9 @@ private final class Home: Sendable {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
         return file
     }
+    /// Nobody holds the lock that keeps connections from starting. A program that any other test starts at this moment
+    /// has it for an instant too (issue #29), so it is asked for more than once.
+    func settled(_ id: String) async -> Bool { await wait { (try? store.reserveCheck(id)) != nil } }
     func has(_ name: String) -> Bool { FileManager.default.fileExists(atPath: url.appendingPathComponent(name).path) }
     func wait(_ limit: Duration = .seconds(60), until done: () -> Bool) async -> Bool {
         let end = ContinuousClock.now.advanced(by: limit)
@@ -73,7 +76,7 @@ private final class Home: Sendable {
     let check = API(store: store, launch: { _ in }, preflight: { _, _ in })
     #expect(code(await check.call("vpn_check", ["profile_id": .string(other.id)])) == "busy")
     FileManager.default.createFile(atPath: home.url.appendingPathComponent("go").path, contents: nil)
-    #expect(await home.wait { (try? store.reserveCheck(other.id)) != nil })
+    #expect(await home.settled(other.id))
     // The settings tell that the change was not made, and the same request completes it.
     #expect(try store.read().endpoints.first { $0.id == item.id }?.rememberLogin == true)
     let again = API(store: store, launch: { _ in }, clear: { _, _ in })
@@ -133,6 +136,7 @@ func aClearingThatDoesNotSucceedLeavesTheSettings(how: String) async throws {
         limit: .seconds(how.contains("not stop") || how == "hangs" ? 2 : 60), grace: .milliseconds(500))
     for tool in ["vpn_forget", "vpn_remove"] {
         let api = API(store: store, launch: { _ in }, clear: { try clearer.run($0, holding: $1) })
+        #expect(await home.settled(other.id), "\(tool)")
         let start = ContinuousClock.now
         #expect(code(await api.call(tool, ["profile_id": .string(item.id)])) == "unavailable", "\(tool)")
         #expect(ContinuousClock.now - start < .seconds(30), "\(tool)")
@@ -144,6 +148,7 @@ func aClearingThatDoesNotSucceedLeavesTheSettings(how: String) async throws {
         }
     }
     // Other connections can be used again.
+    #expect(await home.settled(other.id))
     #expect(try store.request(.connect, id: other.id).launch != nil)
 }
 
@@ -164,14 +169,27 @@ func aClearingThatDoesNotSucceedLeavesTheSettings(how: String) async throws {
         }
     }
     defer { switching.cancel() }
-    let api = API(store: store, launch: { _ in }, clear: { _, _ in })
+    let cleared = Counter()
+    let api = API(store: store, launch: { _ in }, clear: { _, _ in cleared.add() })
     for round in 1...60 {
         let item = try store.add("https://vpn.example.org/portal")
         try store.remember(item.id, enabled: true)
         current.id = item.id
-        #expect(code(await api.call("vpn_remove", ["profile_id": .string(item.id)])) == "removed", "round \(round)")
+        // Refused before it began, because another test started a program (issue #29): asked again. A removal that
+        // stopped half-way is refused too, but after the clearing.
+        var reply = await api.call("vpn_remove", ["profile_id": .string(item.id)])
+        while code(reply) == "busy", cleared.value < round {
+            reply = await api.call("vpn_remove", ["profile_id": .string(item.id)])
+        }
+        #expect(code(reply) == "removed" && cleared.value == round, "round \(round)")
         #expect(try store.read().endpoints.isEmpty, "round \(round)")
     }
+}
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func add() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
 }
 private final class Current: @unchecked Sendable {
     private let lock = NSLock()
