@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 enum VPNError: String, Error, Sendable {
     case invalidURL, unsafeStorage, invalidStorage, notFound, busy, invalidArguments, unavailable
@@ -64,6 +65,7 @@ struct Registry: Codable, Sendable {
 /// Advisory locks are per-open-file. A crashed worker automatically loses its lease.
 package final class Lease: Sendable {
     private let fd: Int32
+    private let handedOver = OSAllocatedUnfairLock(initialState: false)
     init(_ file: URL, wait: Bool = true) throws {
         let handle = open(file.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o600)
         guard handle >= 0 else { throw VPNError.unsafeStorage }
@@ -82,8 +84,20 @@ package final class Lease: Sendable {
     package func release() { _ = flock(fd, LOCK_UN) }
     /// For the standard input of a program. The lock belongs to the open file, not to a process: the program then
     /// holds it too, and it stays taken until both have ended or closed the file.
-    var handle: FileHandle { FileHandle(fileDescriptor: fd, closeOnDealloc: false) }
-    deinit { close(fd) }
+    func handOver() -> FileHandle {
+        handedOver.withLock { $0 = true }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+    }
+    /// The program it was handed to has ended, or never started.
+    func takeBack() { handedOver.withLock { $0 = false } }
+    /// For tests.
+    var descriptor: Int32 { fd }
+    deinit {
+        // Closing frees the lock only when no other copy of the open file is left, and a program that is being started
+        // has one for an instant. Unlocking frees it at once, which is wrong only for a program that shall keep it.
+        if !handedOver.withLock({ $0 }) { _ = flock(fd, LOCK_UN) }
+        close(fd)
+    }
 }
 
 package struct Store: Sendable {

@@ -127,14 +127,19 @@ struct Clearer: Sendable {
         process.arguments = ["--forget", id]
         // The program holds the lock as well. Should this process be ended now, no connection starts before the
         // clearing is over.
-        process.standardInput = lock.handle
+        process.standardInput = lock.handOver()
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         let ended = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in ended.signal() }
-        do { try process.run() } catch { throw VPNError.unavailable }
+        do { try process.run() } catch {
+            lock.takeBack()
+            throw VPNError.unavailable
+        }
         func ends(within time: Duration) -> Bool {
-            ended.wait(timeout: .now() + time / .seconds(1)) == .success
+            guard ended.wait(timeout: .now() + time / .seconds(1)) == .success else { return false }
+            lock.takeBack()
+            return true
         }
         if !ends(within: limit) {
             process.terminate()
