@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "vpn": {
+      "type": "stdio",
+      "command": "/bin/bash",
+      "args": ["-p", "${CLAUDE_PLUGIN_ROOT}/scripts/serve.sh"]
+    }
+  }
+}

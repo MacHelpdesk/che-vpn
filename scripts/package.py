@@ -15,6 +15,14 @@ build = project / ".build"
 def run(*cmd):
     subprocess.run(list(cmd), check=True, cwd=project)
 
+def same(a, b):
+    """A path with two slashes at the start, which Path keeps, is the same as with one, as the plugin writes it.
+    A path without a slash at the start is relative to the link, and so another place."""
+    a, b = str(a), str(b)
+    if not (a.startswith("/") and b.startswith("/")):
+        return a == b
+    return "/" + a.lstrip("/") == "/" + b.lstrip("/")
+
 def link(destination, target, permitted):
     if destination.is_symlink():
         if not permitted(Path(os.readlink(destination))):
@@ -82,8 +90,8 @@ def install(root):
     if not dest.exists():
         shutil.copytree(root, dest)
     run("/usr/bin/python3", "scripts/test_bundle.py", dest)
-    link(active, dest, lambda p: p.parent == base and p.name.startswith("che-vpn-build-"))
-    link(cli, active / "che-vpn", lambda p: p == active / "che-vpn")
+    link(active, dest, lambda p: same(p.parent, base) and p.name.startswith("che-vpn-build-"))
+    link(cli, active / "che-vpn", lambda p: same(p, active / "che-vpn"))
     print(f"已安裝 {cli}")
 
 if __name__ == "__main__":

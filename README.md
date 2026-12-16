@@ -2,7 +2,7 @@
 
 在 macOS 用自然語言管理 Pulse VPN。Che VPN 自行處理 TLS、IF-T 訊息、EAP 驗證和 IPv4 通道。執行時無須安裝 Ivanti、OpenConnect 或 Homebrew。網站登入與兩步驟驗證留在 Mac 上。
 
-**0.3.2 本機開發版**已在一組獲授權的入口完成原生交握、網站登入、EAP 和雙向傳輸。伺服器的驗證方式可能不同，請先看 [支援範圍與實測結果](docs/compatibility.md)。
+目前是 **0.4.0 本機開發版**。0.3 系列已在一組獲授權的入口完成原生交握、網站登入、EAP 和雙向傳輸。伺服器的驗證方式可能不同，請先看 [支援範圍與實測結果](docs/compatibility.md)。
 
 ## 安裝與第一次使用
 
@@ -22,6 +22,25 @@ codex mcp get che-vpn
 5. 連線後，登入視窗會收起。可從選單列中斷連線，也可以請 AI 操作。關閉 AI 對話不會中斷 VPN。
 
 升級時執行 `make install`。原有識別碼、登入偏好和 MCP 註冊路徑會保留。已經連線的程序會繼續使用啟動時的版本，下次連線才使用新版。升級後請重新啟動 AI 用戶端，讓 MCP 伺服器換成新版。新版記錄了舊版認不得的失敗代碼時，還在執行的舊版程序會把那一筆失敗顯示成 `unrecognized`，其他設定照常讀得出來，狀態檔裡原本的代碼不會被改掉，換成認得它的版本就讀得出來；加入這項處理之前建置的程序沒有這個行為（版本號同樣是 0.3.2），會回報設定檔格式不符，重新啟動後就正常，設定本身沒有壞。
+
+### 在 Claude Code 使用
+
+plugin 放在這個 repo 的 `plugin/`。它還沒有上架，簽章公證的版本也還沒有發布，所以目前要先照上面的步驟用 `make install` 裝好，再從這個 repo 載入 plugin：
+
+```sh
+claude --plugin-dir ./plugin
+```
+
+plugin 啟動時會看 `~/.local/bin/che-vpn` 的版本：
+
+- 與 plugin 相同或更新：直接使用，不下載任何東西。
+- 沒有安裝，或比 plugin 舊：從 GitHub 下載同一版的發布檔，確認 Developer ID 簽章、三個程式的身分與 Apple 公證，通過才安裝到 `~/.local/libexec` 並啟動。
+- 任何一步失敗就停下並寫出原因，不會改用舊版，也不會覆寫不是 Che VPN 建立的檔案。原因可以在 Claude Code 的 `/mcp` 看到。
+- 家目錄、`~/.local` 裡相關的目錄或程式若有其他帳號能改寫，也會停下，連已安裝的版本都不啟動。若你的終端機把 `umask` 設成 `002`，`make install` 裝出來的檔案群組可以改寫，就會遇到；用 `chmod go-w ~/.local ~/.local/bin ~/.local/libexec` 與 `chmod -R go-w ~/.local/libexec/che-vpn-build-*` 修正。家目錄在外接磁碟上時，若那個磁碟設成忽略擁有者，也會停下；用 `sudo diskutil enableOwnership` 加上磁碟的位置修正。家目錄在 SMB、WebDAV、AFP、FAT、exFAT 或 FUSE 的磁碟上時不能使用：那類磁碟的擁有者與權限是這台電腦或某個程式編出來的，看不出實際上誰能改寫。
+
+第一次下載可能比 Claude Code 等待 MCP 伺服器啟動的時間久。被中斷的下載不會接續，所以遇到時請用 `MCP_TIMEOUT` 放寬時間再啟動一次，例如 `MCP_TIMEOUT=120000 claude --plugin-dir ./plugin`。
+
+Codex 的註冊不受影響，兩邊可以同時使用同一份安裝。停用與移除的方式見[測試與移除](#測試與移除)。
 
 ## 帳密與兩步驟驗證
 
@@ -95,4 +114,4 @@ make build
 
 測試使用合成資料與本機通訊，不會登入 VPN 或取用真實密碼。詳見 [安全與儲存設計](docs/security.md)。
 
-先中斷現有連線。若要保留程式但停用 AI 操作，執行 `codex mcp remove che-vpn` 即可。移除前可先用 `che-vpn remove ID` 清除各組設定，並在「鑰匙圈存取」處理不再需要的項目。程式位於 `~/.local/libexec/che-vpn-build-*`，由 `~/.local/libexec/che-vpn` 及 `~/.local/bin/che-vpn` 連結。只刪除這些專屬項目。
+先中斷現有連線。若要保留程式但停用 AI 操作，Codex 執行 `codex mcp remove che-vpn`；Claude Code 啟動時不加 `--plugin-dir`，或在上架後從 `/plugin` 停用或移除。兩者都會留下程式與設定。移除前可先用 `che-vpn remove ID` 清除各組設定，並在「鑰匙圈存取」處理不再需要的項目。程式位於 `~/.local/libexec/che-vpn-build-*`，由 `~/.local/libexec/che-vpn` 及 `~/.local/bin/che-vpn` 連結。Claude Code 的 plugin 另外留下空的鎖檔 `~/.local/libexec/.che-vpn-install.lock`；下載被強制中斷時，還可能留下 `~/.local/libexec/.che-vpn-download.*`。只刪除這些專屬項目。
