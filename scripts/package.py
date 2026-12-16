@@ -16,8 +16,12 @@ def run(*cmd):
     subprocess.run(list(cmd), check=True, cwd=project)
 
 def same(a, b):
-    """A path with two slashes at the start, which Path keeps, is the same as with one, as the plugin writes it."""
-    return "/" + str(a).lstrip("/") == "/" + str(b).lstrip("/")
+    """A path with two slashes at the start, which Path keeps, is the same as with one, as the plugin writes it.
+    A path without a slash at the start is relative to the link, and so another place."""
+    a, b = str(a), str(b)
+    if not (a.startswith("/") and b.startswith("/")):
+        return a == b
+    return "/" + a.lstrip("/") == "/" + b.lstrip("/")
 
 def link(destination, target, permitted):
     if destination.is_symlink():

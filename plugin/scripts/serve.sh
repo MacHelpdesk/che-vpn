@@ -43,6 +43,7 @@ SEEN=()
 REAL=""
 TARGET=""
 MOVED=""
+MADE=""
 
 say() { printf 'che-vpn: %s\n' "$1" >&2; }
 fail() {
@@ -57,13 +58,15 @@ cleanup() {
     if [ -n "$MOVED" ] && ! { linked "$ACTIVE" && [ "$TARGET" = "$MOVED" ]; }; then
         mv "$MOVED" "$WORK/failed" 2>/dev/null || rm -rf "$MOVED"
     fi
+    # The link of the command that this launcher made, for a version that did not become active.
+    [ -z "$MADE" ] || rm -f "$CLI"
     if [ -n "$HOLDER" ]; then
         kill "$HOLDER" 2>/dev/null
         wait "$HOLDER" 2>/dev/null
     fi
     # Also ends what holds the lock for the case that it is not gone yet.
     [ -z "$WORK" ] || rm -rf "$WORK"
-    DOWNLOAD="" MOVED="" HOLDER="" WORK=""
+    DOWNLOAD="" MOVED="" MADE="" HOLDER="" WORK=""
 }
 # Left by a launcher that was killed and could not clean up. Its process number is in the name.
 remove_leftovers() {
@@ -120,13 +123,12 @@ unpack() { # file directory
     local names others programs twice
     programs="$2/Che VPN.app/Contents/MacOS"
     names="$(zipinfo -1 "$1" 2>/dev/null)" || return 1
-    # As bytes: with a language set, grep does not see a name that is not valid text.
-    # 1 is "nothing found". Any other result, an error of grep included, refuses the archive.
-    LC_ALL=C grep -qE '^/|(^|/)\.\.?(/|$)' <<<"$names"
-    [ $? -eq 1 ] || return 1
+    # As bytes: with a language set, grep does not see a name that is not valid text. Counted: a grep that cannot
+    # run, or a list it cannot read, prints no 0 and refuses the archive.
+    [ "$(LC_ALL=C grep -cE '^/|(^|/)\.\.?(/|$)' <<<"$names")" = 0 ] || return 1
     # Only the letters of the names of the release: two names that differ elsewhere could be one name on the disk.
-    LC_ALL=C grep -qvE '^(che-vpn|Che VPN\.app(/[A-Za-z0-9._+-][A-Za-z0-9 ._+-]*)*/?)$' <<<"$names"
-    [ $? -eq 1 ] || return 1
+    [ "$(LC_ALL=C grep -cvE '^(che-vpn|Che VPN\.app(/[A-Za-z0-9._+-][A-Za-z0-9 ._+-]*)*/?)$' <<<"$names")" = 0 ] ||
+        return 1
     # One name for two items: unzip would ask which to keep. The disk may not tell capital letters from small ones.
     twice="$(LC_ALL=C sed 's#/$##' <<<"$names" | LC_ALL=C sort -f | LC_ALL=C uniq -di)" && [ -z "$twice" ] || return 1
     # -N: no access rules either, which a new file can take over from the directory above it.
@@ -185,18 +187,22 @@ keeps_owners() { # path
         index($0, start) == 1 {
             found = 1
             kind = $0; sub(/^.* \(/, "", kind); sub(/[,)].*$/, "", kind)
-            # On these the computer itself makes up owners and permissions; the server may let others write.
-            if ($0 ~ /[(,] *noowners[,)]/ || kind ~ /^(smbfs|webdav|afpfs|msdos|exfat)$/) ignored = 1
+            # Only these keep owners that this computer does not make up. On SMB, WebDAV, FAT or FUSE disks a
+            # program or this computer chooses them, and others may be able to write.
+            if ($0 ~ /[(,] *noowners[,)]/ || kind !~ /^(apfs|hfs|nfs|autofs)$/) ignored = 1
         }
         END { exit !(found && !ignored) }' <<<"$mounts"
 }
 # True when nobody else owns or can write the item, or anything in it, and no link leads out of it.
 private_to_person() { # path [find option...]
-    local path="$1" others
+    local path="$1" others disks
     shift
     [ ! -L "$path" ] && keeps_owners "$path" || return 1
     others="$(find "$path" "$@" \( ! -user "$(id -u)" -o -perm +022 -o -type l \))" && [ -z "$others" ] &&
-        no_rule_lets_others_write "$path" "$@"
+        no_rule_lets_others_write "$path" "$@" || return 1
+    # All on the disk that was checked: another one mounted inside would not be.
+    disks="$(find "$path" "$@" -exec stat -f %d {} +)" && [ -n "$disks" ] &&
+        [ "$(LC_ALL=C sort -u <<<"$disks" | wc -l | tr -d ' ')" = 1 ]
 }
 # True when nobody else can exchange what is in the directory: it belongs to the person or the system, and others
 # cannot write it or, as in /tmp, only their own items.
@@ -287,8 +293,8 @@ installation_is_private() {
 }
 others_can_write() { # path
     if [ -L "$1" ] && [ ! -e "$1" ]; then fail "$1 是指向不存在位置的連結。請移除或修正它。"; fi
-    say "其他帳號可以改寫 ${1} 或通往它的目錄，或裡面有連結，或所在的磁碟不記錄擁有者，所以沒有使用。"
-    say "磁碟忽略擁有者時，請用 sudo diskutil enableOwnership 加上磁碟的位置；SMB 與 WebDAV 的網路磁碟不能使用。"
+    say "其他帳號可以改寫 ${1} 或通往它的目錄，或裡面有連結或另一個磁碟，或所在的磁碟不記錄擁有者，所以沒有使用。"
+    say "磁碟忽略擁有者時，請用 sudo diskutil enableOwnership 加上磁碟的位置；SMB、WebDAV、AFP、FAT、exFAT 與 FUSE 的磁碟不能使用。"
     fail "請用 chmod go-w（安裝的版本用 chmod -R go-w）拿掉群組與其他人的寫入權限，並移除 ls -le 列出的、允許別人寫入的規則。裡面有連結時請重新安裝。"
 }
 link() { # target link
@@ -296,40 +302,46 @@ link() { # target link
     ln -s "$1" "$WORK/link" && mv -fh "$WORK/link" "$2"
 }
 
-# One launcher at a time changes the installation. The lock is held by a process that watches this launcher and ends
-# soon after it, however it ends: no program that this launcher started, and that might hang, can keep the lock.
+# One launcher at a time changes the installation. The lock is held by a process that watches this launcher: it ends
+# soon after the launcher does, however that ends, but not while a program started with a name in the working directory
+# runs, as mv does when it moves something into place. A program that does not, and hangs, cannot keep the lock.
 # It also ends when the working directory is gone, as the server keeps the process number of this launcher.
+# bash -p: a function in the environment could stand in for kill or the test.
 lock() {
-    local tries
-    lockf -s -k -t 60 "$BASE/.che-vpn-install.lock" /bin/sh -c \
-        ': >"$0/held"; while [ -e "$0/held" ] && kill -0 "$1" 2>/dev/null; do sleep 0.2; done' "$WORK" "$$" \
-        3>&- 5<&- &
+    local tries status pattern
+    pattern="$(printf '%s/' "$WORK" | LC_ALL=C sed 's/[][\.*^$()+?{}|]/\\&/g')" && [ -n "$pattern" ] || return 2
+    lockf -s -k -t 60 "$BASE/.che-vpn-install.lock" /bin/bash -p -c \
+        ': >"$0/held"
+        while { [ -e "$0/held" ] && kill -0 "$1"; } || pgrep -f -- "$2" >/dev/null; do sleep 0.2; done 2>/dev/null' \
+        "$WORK" "$$" "$pattern" 3>&- 5<&- &
     HOLDER=$!
     for ((tries = 0; tries < 700; tries++)); do
         [ ! -e "$WORK/held" ] || return 0
         kill -0 "$HOLDER" 2>/dev/null || break
         sleep 0.1
     done
-    return 1
+    # lockf ends with 75 when the time is up. Anything else: the lock could not be taken at all.
+    wait "$HOLDER" 2>/dev/null
+    status=$?
+    HOLDER=""
+    [ "$status" -eq 75 ] && return 1
+    return 2
 }
 
-# Makes the directory the active version. The link of the command comes first: it leads through the other link, so
-# that replacing that one link is the moment at which everything changes.
-publish() { # directory
-    local made=""
-    if [ ! -L "$CLI" ]; then
-        link "$ACTIVE/che-vpn" "$CLI" || return 1
-        made=yes
-    fi
-    # Links left over can lead to this version already.
-    [ -z "$1" ] || { linked "$ACTIVE" && [ "$TARGET" = "$1" ]; } || link "$1" "$ACTIVE" || {
-        [ -z "$made" ] || rm -f "$CLI"
-        return 1
-    }
+# The link of the command, when it is missing. It leads through the link of the version, so it changes nothing by
+# itself, and is made before the version can be reached at all.
+make_command() {
+    [ ! -L "$CLI" ] || return 0
+    link "$ACTIVE/che-vpn" "$CLI" && MADE=yes
+}
+# Makes the directory the active version: replacing this one link is the moment at which everything changes.
+# Links left over can lead to it already.
+switch_to() { # directory
+    { linked "$ACTIVE" && [ "$TARGET" = "$1" ]; } || link "$1" "$ACTIVE"
 }
 
 install_release() { # version
-    local archive digest destination="" present status
+    local archive digest destination="" present status=0
     umask 022
     mkdir -p "$BASE" "$(dirname "$CLI")" || fail "無法建立安裝目錄。"
     trap cleanup EXIT
@@ -356,16 +368,23 @@ install_release() { # version
         destination="$BASE/che-vpn-build-$digest"
     fi
 
-    lock || fail "另一個啟動程式正在安裝，等不到它完成。"
+    lock || status=$?
+    case "$status" in
+        0) ;;
+        1) fail "另一個啟動程式正在安裝，等不到它完成。" ;;
+        *) fail "無法鎖定安裝目錄：無法建立 ${BASE}/.che-vpn-install.lock，或所在的磁碟不支援鎖定。" ;;
+    esac
     links_are_ours
     installation_is_private
     # Another launcher may have installed this version or a newer one meanwhile. That one stays.
     present="$(program_version "$ACTIVE/che-vpn")"
     if [ -n "$present" ] && ! older "$present" "$1"; then
-        publish "" || fail "無法更新連結。"
+        make_command || fail "無法更新連結。"
+        MADE=""
         return
     fi
     [ -n "$destination" ] || fail "安裝的版本在這段時間改變了。請再試一次。"
+    make_command || fail "無法建立 ${CLI}，沒有改變使用中的版本。"
     if [ ! -e "$destination" ] && [ ! -L "$destination" ]; then
         # It passed every check where it was. Moving it in the same directory changes nothing in it.
         MOVED="$destination"
@@ -373,8 +392,8 @@ install_release() { # version
     else
         accept "$destination" "$1" || fail "$destination 已存在，而且不能使用。請移除後再試。"
     fi
-    publish "$destination" || fail "無法更新連結，沒有改變使用中的版本。"
-    MOVED=""
+    switch_to "$destination" || fail "無法更新連結，沒有改變使用中的版本。"
+    MOVED="" MADE=""
     say "已安裝 Che VPN $1。使用中的連線不受影響，下次連線才使用新版。"
 }
 

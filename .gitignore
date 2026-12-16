@@ -15,3 +15,7 @@ profiles.json
 
 # Spectra app data
 .spectra/
+
+# Python
+__pycache__/
+*.pyc
