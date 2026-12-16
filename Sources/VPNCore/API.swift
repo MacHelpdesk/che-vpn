@@ -212,14 +212,14 @@ struct API: Sendable {
     let preflight: Preflight
     let keychain: KeychainBroker
     /// Clears the website data of one connection. Unavailable unless the caller provides it.
-    let clear: @Sendable (String) throws -> Void
+    let clear: Clear
     /// Opens the add dialog on this computer. Unavailable unless the caller provides it.
     let addEntry: @Sendable () async -> AddOutcome
     init(
         store: Store, launch: @escaping @Sendable (UUID) throws -> Void,
         keychain: KeychainBroker = KeychainBroker(),
         preflight: @escaping Preflight = PulseCheck.installed,
-        clear: @escaping @Sendable (String) throws -> Void = { _ in throw VPNError.unavailable },
+        clear: @escaping Clear = { _, _ in throw VPNError.unavailable },
         addEntry: @escaping @Sendable () async -> AddOutcome = { .unavailable }
     ) {
         self.clear = clear

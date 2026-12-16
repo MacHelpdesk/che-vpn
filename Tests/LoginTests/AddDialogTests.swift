@@ -6,7 +6,10 @@ import Testing
 // spec-example: mcp-tools / fixed limits of adding
 @MainActor
 @Test func theAddDialogClosesAfterTwoMinutesAndItsMenuOffersPaste() {
-    #expect(AddDialog.lifetime == 120)
+    // The type is a part of the check: this clock does not change when the time of the computer is set.
+    let opened = ContinuousClock.now
+    let end: ContinuousClock.Instant = AddDialog.deadline(from: opened)
+    #expect(end - opened == .seconds(120))
     let items = MainMenu.make().items.compactMap(\.submenu).flatMap(\.items)
     let paste = items.first { $0.action == Selector(("paste:")) }
     #expect(paste?.keyEquivalent == "v" && paste?.keyEquivalentModifierMask == .command)

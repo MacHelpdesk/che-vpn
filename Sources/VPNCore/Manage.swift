@@ -11,6 +11,23 @@ package enum AddResult: Equatable, Sendable {
     case added(String), existing(String), invalid, limit
 }
 
+/// The exit status of the login program in its add mode, for the program and for the one that started it.
+package enum AddExit: Int32 {
+    case added = 0, failed = 1, cancelled = 2, existing = 3, timedOut = 4, limit = 5, busy = 6
+}
+
+extension AddResult {
+    /// Nil when the dialog asks again.
+    package var exit: AddExit? {
+        switch self {
+        case .added: .added
+        case .existing: .existing
+        case .limit: .limit
+        case .invalid: nil
+        }
+    }
+}
+
 package enum AddEntry {
     /// The decision of the add dialog, without a window. Only an accepted address is stored.
     package static func submit(_ text: String, store: Store) throws -> AddResult {
@@ -60,8 +77,9 @@ struct AddLauncher: Sendable {
         }
         // A signal number is not an exit status: 2, 3 and 4 would read as outcomes of the dialog.
         guard process.terminationReason == .exit else { return .unavailable }
-        switch process.terminationStatus {
-        case 0, 3:
+        let status = AddExit(rawValue: process.terminationStatus)
+        switch status {
+        case .added, .existing:
             // What the program printed is in the pipe by now. Waiting for the end of the stream could last longer
             // than the program, when a child of it still holds the stream open.
             let descriptor = output.fileHandleForReading.fileDescriptor
@@ -70,13 +88,52 @@ struct AddLauncher: Sendable {
             let count = max(0, read(descriptor, &buffer, buffer.count))
             let id = String(decoding: buffer[..<count], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             guard id.wholeMatch(of: /vpn_[a-f0-9]{16}/) != nil else { return .unavailable }
-            return process.terminationStatus == 0 ? .added(id) : .existing(id)
-        case 2: return .cancelled
-        case 4: return .timedOut
-        case 5: return .limit
-        case 6: return .busy
-        default: return .unavailable
+            return status == .added ? .added(id) : .existing(id)
+        case .cancelled: return .cancelled
+        case .timedOut: return .timedOut
+        case .limit: return .limit
+        case .busy: return .busy
+        case .failed, nil: return .unavailable
         }
+    }
+}
+
+/// Clears the website data of a connection. The lock is the one that keeps connections from starting.
+typealias Clear = @Sendable (String, Lease) throws -> Void
+
+/// Runs the login program to clear the website data of one connection, for a limited time.
+struct Clearer: Sendable {
+    let executable: URL
+    /// Longer than the 30 seconds the program gives itself, and below the 60 seconds a client waits by default.
+    var limit: Duration = .seconds(40)
+    /// How long a program that was asked to end may take, before it is ended by force.
+    var grace: Duration = .seconds(2)
+
+    /// Returns when the data is cleared. Nothing is known about the data when it throws.
+    func run(_ id: String, holding lock: Lease) throws {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = ["--forget", id]
+        // The program holds the lock as well. Should this process be ended now, no connection starts before the
+        // clearing is over.
+        process.standardInput = lock.handle
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        let ended = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in ended.signal() }
+        do { try process.run() } catch { throw VPNError.unavailable }
+        func ends(within time: Duration) -> Bool {
+            ended.wait(timeout: .now() + time / .seconds(1)) == .success
+        }
+        if !ends(within: limit) {
+            process.terminate()
+            if !ends(within: grace) {
+                kill(process.processIdentifier, SIGKILL)
+                _ = ends(within: grace)
+            }
+            throw VPNError.unavailable
+        }
+        guard process.terminationReason == .exit, process.terminationStatus == 0 else { throw VPNError.unavailable }
     }
 }
 
@@ -140,8 +197,8 @@ extension API {
     /// date, and the website data would stay behind. The change is one write: with two, another program could
     /// switch remembering on in between and make the second one fail.
     private func afterClearing(_ id: String, write: () throws -> Void) throws {
-        try store.whileIdle(id) { entry in
-            if entry.rememberLogin { try clear(id) }
+        try store.whileIdle(id) { entry, lock in
+            if entry.rememberLogin { try clear(id, lock) }
             try write()
         }
     }

@@ -1,0 +1,232 @@
+import Foundation
+import MCP
+import Testing
+
+@testable import VPNCore
+
+private let products = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent(".build/debug")
+
+private func code(_ result: CallTool.Result) -> String? {
+    if case .string(let value)? = result.structuredContent?.objectValue?["code"] { return value }
+    return nil
+}
+
+/// A temporary home directory, and the settings in it as the programs of Che VPN find them.
+private final class Home: Sendable {
+    let url: URL
+    init() throws {
+        url = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-clearing-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: url.appendingPathComponent("Library/Application Support"), withIntermediateDirectories: true)
+    }
+    deinit { try? FileManager.default.removeItem(at: url) }
+    var settings: URL { url.appendingPathComponent("Library/Application Support/che-vpn") }
+    var store: Store { Store(directory: settings) }
+    var environment: [String: String] { ["HOME": url.path, "CFFIXED_USER_HOME": url.path, "PATH": "/usr/bin:/bin"] }
+
+    func script(_ name: String, _ body: String) throws -> URL {
+        let file = url.appendingPathComponent(name)
+        try Data("#!/bin/sh\n\(body)\n".utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+        return file
+    }
+    func has(_ name: String) -> Bool { FileManager.default.fileExists(atPath: url.appendingPathComponent(name).path) }
+    func wait(_ limit: Duration = .seconds(60), until done: () -> Bool) async -> Bool {
+        let end = ContinuousClock.now.advanced(by: limit)
+        while !done() {
+            if ContinuousClock.now >= end { return false }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return true
+    }
+}
+
+// spec-example: mcp-tools / the server ends while website data is being cleared
+@Test(arguments: ["forget", "remove"]) func theClearingProgramKeepsTheLockWhenTheServerIsKilled(command: String) async throws {
+    let home = try Home()
+    let store = home.store
+    let item = try store.add("https://vpn.example.org/portal")
+    let other = try store.add("https://other.example.org/")
+    try store.remember(item.id, enabled: true)
+    try store.setProtocol(other.id, to: .pulse)
+    // The real program, with a stand-in beside it for the one that clears.
+    let program = home.url.appendingPathComponent("che-vpn")
+    try FileManager.default.copyItem(at: products.appendingPathComponent("che-vpn").resolvingSymlinksInPath(), to: program)
+    _ = try home.script(
+        "che-vpn-login", "echo \"$*\" >\"$HOME/asked\"; touch \"$HOME/started\"; while [ ! -e \"$HOME/go\" ]; do sleep 0.05; done")
+    let process = Process()
+    process.executableURL = program
+    process.arguments = [command, item.id]
+    process.environment = home.environment
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    defer { FileManager.default.createFile(atPath: home.url.appendingPathComponent("go").path, contents: nil) }
+    #expect(await home.wait { home.has("started") })
+    kill(process.processIdentifier, SIGKILL)
+    process.waitUntilExit()
+    #expect(try String(contentsOf: home.url.appendingPathComponent("asked"), encoding: .utf8) == "--forget \(item.id)\n")
+    // Nobody is there to write the change. Nothing starts as long as the data is being cleared.
+    #expect(throws: VPNError.busy) { try store.request(.connect, id: other.id) }
+    let check = API(store: store, launch: { _ in }, preflight: { _, _ in })
+    #expect(code(await check.call("vpn_check", ["profile_id": .string(other.id)])) == "busy")
+    FileManager.default.createFile(atPath: home.url.appendingPathComponent("go").path, contents: nil)
+    #expect(await home.wait { (try? store.reserveCheck(other.id)) != nil })
+    // The settings tell that the change was not made, and the same request completes it.
+    #expect(try store.read().endpoints.first { $0.id == item.id }?.rememberLogin == true)
+    let again = API(store: store, launch: { _ in }, clear: { _, _ in })
+    #expect((await again.call("vpn_" + command, ["profile_id": .string(item.id)])).isError != true)
+}
+
+// spec-example: mcp-tools / the clearing program does not end
+@Test(arguments: ["hangs", "does not stop when asked to", "fails", "is ended by a signal", "is not there"])
+func aClearingThatDoesNotSucceedLeavesTheSettings(how: String) async throws {
+    let home = try Home()
+    let store = home.store
+    let item = try store.add("https://vpn.example.org/portal")
+    let other = try store.add("https://other.example.org/")
+    try store.remember(item.id, enabled: true)
+    // What the stand-in starts itself does not get its standard input, which is the lock.
+    let pid = "echo $$ >'\(home.url.path)/pid'; "
+    let program = try home.script(
+        "clear",
+        pid
+            + [
+                "hangs": "exec sleep 60", "does not stop when asked to": "trap '' TERM; while :; do sleep 0.05 </dev/null; done",
+                "fails": "exit 1", "is ended by a signal": "kill -KILL $$",
+            ][how, default: "exit 0"])
+    let clearer = Clearer(
+        executable: how == "is not there" ? home.url.appendingPathComponent("absent") : program,
+        limit: .seconds(how.contains("not stop") || how == "hangs" ? 2 : 60), grace: .milliseconds(500))
+    for tool in ["vpn_forget", "vpn_remove"] {
+        let api = API(store: store, launch: { _ in }, clear: { try clearer.run($0, holding: $1) })
+        let start = ContinuousClock.now
+        #expect(code(await api.call(tool, ["profile_id": .string(item.id)])) == "unavailable", "\(tool)")
+        #expect(ContinuousClock.now - start < .seconds(30), "\(tool)")
+        #expect(try store.read().endpoints.first { $0.id == item.id }?.rememberLogin == true, "\(tool)")
+        if how != "is not there" {
+            let text = try String(contentsOf: home.url.appendingPathComponent("pid"), encoding: .utf8)
+            let child = try #require(Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+            #expect(kill(child, 0) != 0, "\(tool)")
+        }
+    }
+    // Other connections can be used again.
+    #expect(try store.request(.connect, id: other.id).launch != nil)
+}
+
+// spec-example: mcp-tools / fixed limit of the clearing
+@Test func theClearingHasFortySeconds() {
+    #expect(Clearer(executable: URL(fileURLWithPath: "/usr/bin/true")).limit == .seconds(40))
+}
+
+// spec-example: mcp-tools / remembering is switched on again and again during a removal
+@Test func rememberingSwitchedOnAtAnyMomentDoesNotStopARemoval() async throws {
+    let home = try Home()
+    let store = home.store
+    let current = Current()
+    let switching = Task.detached {
+        let other = home.store
+        while !Task.isCancelled {
+            if let id = current.id { try? other.remember(id, enabled: true) }
+        }
+    }
+    defer { switching.cancel() }
+    let api = API(store: store, launch: { _ in }, clear: { _, _ in })
+    for round in 1...60 {
+        let item = try store.add("https://vpn.example.org/portal")
+        try store.remember(item.id, enabled: true)
+        current.id = item.id
+        #expect(code(await api.call("vpn_remove", ["profile_id": .string(item.id)])) == "removed", "round \(round)")
+        #expect(try store.read().endpoints.isEmpty, "round \(round)")
+    }
+}
+private final class Current: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: String?
+    var id: String? {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
+
+// spec-example: mcp-tools / a management tool while a connection checks the version
+@Test func aVersionCheckOfVpnConnectConcernsOnlyItsOwnConnection() async throws {
+    let home = try Home()
+    let store = home.store
+    let connecting = try store.add("https://vpn.example.org/portal")
+    let other = try store.add("https://other.example.org/")
+    try store.setProtocol(connecting.id, to: .pulse)
+    #expect(try store.request(.connect, id: connecting.id).launch != nil)
+    #expect(try store.read().session?.phase == .checkingPulse)
+    let api = API(store: store, launch: { _ in })
+    for tool in ["vpn_forget", "vpn_remove"] {
+        #expect(code(await api.call(tool, ["profile_id": .string(connecting.id)])) == "busy", "\(tool)")
+    }
+    #expect(code(await api.call("vpn_forget", ["profile_id": .string(other.id)])) == "forgotten")
+    #expect(code(await api.call("vpn_remove", ["profile_id": .string(other.id)])) == "removed")
+}
+
+// spec-example: mcp-tools / the login program before its dialog opens
+@Test(arguments: [(true, AddOutcome.busy), (false, .unavailable)])
+func theLoginProgramReportsBeforeItOpensADialog(open: Bool, outcome: AddOutcome) async throws {
+    let home = try Home()
+    let login = products.appendingPathComponent("che-vpn-login").resolvingSymlinksInPath().path
+    // Both reasons are there before the program starts, so it opens no window here. It is ended if it does anyway.
+    let program = try home.script(
+        "add", "export HOME='\(home.url.path)' CFFIXED_USER_HOME='\(home.url.path)'; '\(login)' \"$@\" & p=$!\n"
+            + "(sleep 30; kill -KILL $p) >/dev/null 2>&1 & g=$!\nwait $p; s=$?; kill $g; exit $s")
+    let lease = open ? try AddEntry.lock(home.store) : nil
+    if open {
+        #expect(lease != nil)
+    } else {
+        // Settings that others can read are not used.
+        try FileManager.default.createDirectory(at: home.settings, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: home.settings.path)
+    }
+    #expect(await AddLauncher(executable: program, wait: .seconds(40)).run() == outcome)
+    withExtendedLifetime(lease) {}
+}
+
+// spec-example: mcp-tools / outcome of a submitted address
+@Test func theDialogAndTheServerAgreeOnTheExitStatus() async throws {
+    let home = try Home()
+    let id = "vpn_0123456789abcdef"
+    let rows: [(AddResult, AddOutcome)] = [(.added(id), .added(id)), (.existing(id), .existing(id)), (.limit, .limit)]
+    for (result, outcome) in rows {
+        let status = try #require(result.exit)
+        let program = try home.script("add-\(status.rawValue)", "echo \(id); exit \(status.rawValue)")
+        #expect(await AddLauncher(executable: program, wait: .seconds(40)).run() == outcome)
+    }
+    #expect(AddResult.invalid.exit == nil)
+}
+
+// spec-example: mcp-tools / reasons an address is not accepted
+@Test func theReasonsInTheDialogAreTheRulesOfTheValidation() {
+    let long = "https://vpn.example.org/" + String(repeating: "a", count: 2048)
+    let rows: [(reason: String, refused: [String], accepted: String)] = [
+        ("https:// 開頭", ["http://vpn.example.org/", "vpn.example.org", ""], "https://vpn.example.org/"),
+        ("2048 個字元", [long], String(long.prefix(2048))),
+        ("完整名稱", ["https://vpn/", "https://vpn..example.org/"], "https://vpn.example.org/"),
+        (
+            "英文字母、數字、點與連字號", ["https://vpn_a.example.org/", "https://入口.example.org/"],
+            "https://vpn-a1.example.org/"
+        ),
+        ("以連字號開頭或結尾", ["https://-vpn.example.org/", "https://vpn-.example.org/"], "https://v-p-n.example.org/"),
+        ("IPv4 位址", ["https://10.0.0.300/", "https://10.0.1/", "https://[::1]/"], "https://10.0.0.1/"),
+        ("1 到 65535", ["https://vpn.example.org:0/", "https://vpn.example.org:65536/"], "https://vpn.example.org:65535/"),
+        ("不能補 0", ["https://vpn.example.org:0443/"], "https://vpn.example.org:443/"),
+        ("路徑只能有英文字母、數字與 . _ ~ - /", ["https://vpn.example.org/a%20b", "https://vpn.example.org/入口"], "https://vpn.example.org/a._~-/b"),
+        ("連續的 /", ["https://vpn.example.org/a//b"], "https://vpn.example.org/a/b"),
+        (". 與 ..", ["https://vpn.example.org/a/../b", "https://vpn.example.org/./a"], "https://vpn.example.org/a..b"),
+        ("帳號、密碼", ["https://user:secret@vpn.example.org/", "https://user@vpn.example.org/"], "https://vpn.example.org/user"),
+        ("問號之後的參數", ["https://vpn.example.org/?next=1"], "https://vpn.example.org/next"),
+        ("# 之後的片段", ["https://vpn.example.org/#top"], "https://vpn.example.org/top"),
+    ]
+    for row in rows {
+        #expect(Endpoint.rules.contains(row.reason), "\(row.reason)")
+        for address in row.refused { #expect(throws: VPNError.invalidURL, "\(address)") { try Endpoint(address) } }
+        #expect(throws: Never.self, "\(row.accepted)") { try Endpoint(row.accepted) }
+    }
+}

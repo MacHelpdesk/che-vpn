@@ -67,7 +67,7 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
     let item = try store.add("https://vpn.example.org/portal")
     let calls = Calls()
     let api = API(
-        store: store, launch: { _ in }, clear: { calls.note($0) },
+        store: store, launch: { _ in }, clear: { id, _ in calls.note(id) },
         addEntry: {
             calls.note("add")
             return .cancelled
@@ -110,7 +110,7 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
     defer { try? FileManager.default.removeItem(at: dir) }
     let item = try store.add("https://vpn.example.org/portal")
     let calls = Calls()
-    let api = API(store: store, launch: { _ in }, clear: { calls.note($0) })
+    let api = API(store: store, launch: { _ in }, clear: { id, _ in calls.note(id) })
     let args: [String: Value] = ["profile_id": .string(item.id)]
     let steps: [(String, String, String?, Int)] = [
         ("vpn_preference", "preference", "ask", 0), ("vpn_remember", "remember_enabled", "remember", 0),
@@ -165,9 +165,9 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
         let calls = Calls()
         let api = API(
             store: store, launch: { _ in },
-            clear: {
+            clear: { id, _ in
                 if row.clearFails { throw VPNError.unavailable }
-                calls.note($0)
+                calls.note(id)
             })
         var args: [String: Value] = ["profile_id": .string(row.known ? item.id : "vpn_0000000000000000")]
         if let mode = row.mode { args["mode"] = .string(mode) }
@@ -331,11 +331,16 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
         let calls = Calls()
         let api = API(
             store: store, launch: { _ in },
-            clear: { id in
+            clear: { id, _ in
                 // One lock serves all connections: another one cannot start either.
                 do {
                     _ = try Store(directory: dir).request(.connect, id: other.id)
                     calls.note("started")
+                } catch let error as VPNError { calls.note(error.rawValue) }
+                // Nor can one be checked: vpn_check begins with this.
+                do {
+                    _ = try Store(directory: dir).reserveCheck(other.id)
+                    calls.note("checked")
                 } catch let error as VPNError { calls.note(error.rawValue) }
                 // Another process asks to connect at the worst moment. It has its own Store on the same files.
                 do {
@@ -344,7 +349,7 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
                 } catch let error as VPNError { calls.note(error.rawValue) }
             })
         let result = await api.call(tool, ["profile_id": .string(item.id)])
-        #expect(calls.all == ["busy", "busy"], "\(tool)")
+        #expect(calls.all == ["busy", "busy", "busy"], "\(tool)")
         #expect(code(result) == (tool == "vpn_forget" ? "forgotten" : "removed"), "\(tool)")
         let entry = try store.read().endpoints.first { $0.id == item.id }
         #expect(
@@ -366,7 +371,7 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
         let item = try store.add("https://vpn.example.org/portal")
         if remembers { try store.remember(item.id, enabled: true) }
         let calls = Calls()
-        let api = API(store: store, launch: { _ in }, clear: { calls.note($0) })
+        let api = API(store: store, launch: { _ in }, clear: { id, _ in calls.note(id) })
         let args: [String: Value] = ["profile_id": .string(item.id)]
         let (_, check) = try store.reserveCheck(item.id)
         #expect(code(await api.call(tool, args)) == "busy", "\(tool)")
@@ -428,7 +433,7 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
         try store.remember(item.id, enabled: true)
         let api = API(
             store: store, launch: { _ in },
-            clear: { try Store(directory: dir).remember($0, enabled: true) })
+            clear: { id, _ in try Store(directory: dir).remember(id, enabled: true) })
         let result = await api.call(tool, ["profile_id": .string(item.id)])
         #expect(code(result) == (tool == "vpn_forget" ? "forgotten" : "removed"), "\(tool)")
         let entry = try store.read().endpoints.first
