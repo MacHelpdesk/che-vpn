@@ -18,9 +18,20 @@ unset GREP_OPTIONS GREP_COLOR UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT CDPATH PERL5OPT 
 REPO="PsychQuant/che-vpn"
 TEAM="6W377FS7BS"
 PLUGIN="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# Without doubled slashes, as make install writes the path into its links. Empty when there is no home directory.
-PERSON="$(cd "${HOME:-/nonexistent}" 2>/dev/null && pwd)"
-PERSON="/${PERSON#"${PERSON%%[!/]*}"}"
+# The home directory as make install writes it into its links. Python drops empty and "." parts of a path and keeps
+# "..", and a name may end with a line break, which $(...) would drop: so neither cd nor pwd. "/" when there is none.
+home_path() { # path
+    local rest="$1" name out=""
+    case "$rest" in /*) ;; *) return 1 ;; esac
+    while [ -n "$rest" ]; do
+        rest="${rest#/}"
+        name="${rest%%/*}"
+        if [ "$name" = "$rest" ]; then rest=""; else rest="/${rest#*/}"; fi
+        case "$name" in '' | .) ;; *) out="$out/$name" ;; esac
+    done
+    printf '%sx' "${out:-/}"
+}
+PERSON="$(home_path "${HOME:-}")" && PERSON="${PERSON%x}" || PERSON=/
 BASE="$PERSON/.local/libexec"
 ACTIVE="$BASE/che-vpn"
 CLI="$PERSON/.local/bin/che-vpn"
@@ -28,11 +39,10 @@ DIGITS='[0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
 WORK=""
 DOWNLOAD=""
 HOLDER=""
-SEEN=""
+SEEN=()
 REAL=""
 TARGET=""
 MOVED=""
-CHECKED=""
 
 say() { printf 'che-vpn: %s\n' "$1" >&2; }
 fail() {
@@ -42,17 +52,18 @@ fail() {
 }
 cleanup() {
     [ -z "$DOWNLOAD" ] || kill "$DOWNLOAD" 2>/dev/null
-    # Put in place by this launcher, and not in use: a check or a link after that failed. Before the lock is given up.
-    # A link can have led there from the start, so that alone does not mean that the version is in use.
+    # Put in place by this launcher and not in use: the link after that failed. Before the lock is given up.
     # Out of its place in one step: a part of it that stayed would stop the next start.
-    if [ -n "$MOVED" ] && ! { [ -n "$CHECKED" ] && linked "$ACTIVE" && [ "$TARGET" = "$MOVED" ]; }; then
+    if [ -n "$MOVED" ] && ! { linked "$ACTIVE" && [ "$TARGET" = "$MOVED" ]; }; then
         mv "$MOVED" "$WORK/failed" 2>/dev/null || rm -rf "$MOVED"
     fi
     if [ -n "$HOLDER" ]; then
         kill "$HOLDER" 2>/dev/null
         wait "$HOLDER" 2>/dev/null
     fi
+    # Also ends what holds the lock for the case that it is not gone yet.
     [ -z "$WORK" ] || rm -rf "$WORK"
+    DOWNLOAD="" MOVED="" HOLDER="" WORK=""
 }
 # Left by a launcher that was killed and could not clean up. Its process number is in the name.
 remove_leftovers() {
@@ -74,7 +85,7 @@ wanted_version() { plutil -extract version raw -o - "$PLUGIN/.claude-plugin/plug
 program_version() {
     local out
     [ -x "$1" ] && [ ! -d "$1" ] || return 0
-    out="$("$1" --version 2>/dev/null </dev/null 3>&- 4>&- 5<&-)" || return 0
+    out="$("$1" --version 2>/dev/null </dev/null 3>&- 5<&-)" || return 0
     if [[ "$out" =~ ^che-vpn\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
 }
 
@@ -111,12 +122,13 @@ unpack() { # file directory
     names="$(zipinfo -1 "$1" 2>/dev/null)" || return 1
     # As bytes: with a language set, grep does not see a name that is not valid text.
     # 1 is "nothing found". Any other result, an error of grep included, refuses the archive.
-    LC_ALL=C grep -qE '^/|(^|/)\.\.(/|$)' <<<"$names"
+    LC_ALL=C grep -qE '^/|(^|/)\.\.?(/|$)' <<<"$names"
     [ $? -eq 1 ] || return 1
-    LC_ALL=C grep -qvE '^(che-vpn|Che VPN\.app/.*)$' <<<"$names"
+    # Only the letters of the names of the release: two names that differ elsewhere could be one name on the disk.
+    LC_ALL=C grep -qvE '^(che-vpn|Che VPN\.app(/[A-Za-z0-9._+-][A-Za-z0-9 ._+-]*)*/?)$' <<<"$names"
     [ $? -eq 1 ] || return 1
     # One name for two items: unzip would ask which to keep. The disk may not tell capital letters from small ones.
-    twice="$(LC_ALL=C sort -f <<<"$names" | LC_ALL=C uniq -di)" && [ -z "$twice" ] || return 1
+    twice="$(LC_ALL=C sed 's#/$##' <<<"$names" | LC_ALL=C sort -f | LC_ALL=C uniq -di)" && [ -z "$twice" ] || return 1
     # -N: no access rules either, which a new file can take over from the directory above it.
     unzip -q "$1" -d "$2" >&2 && chmod -R u+rwX "$2" && chmod -R -N "$2" || return 1
     others="$(find "$2" ! -type f ! -type d)" && [ -z "$others" ] || return 1
@@ -170,7 +182,12 @@ keeps_owners() { # path
     # The name of the disk can have spaces, like "map auto_home". It ends where the four numbers begin.
     device="$(df -P "$1" | awk 'NR == 2 { sub(/( +[0-9]+)( +[0-9]+)( +[0-9]+)( +[0-9]+%) +\/.*$/, ""); print }')" && [ -n "$device" ] && mounts="$(mount)" || return 1
     awk -v start="$device on " '
-        index($0, start) == 1 { found = 1; if ($0 ~ /[(,] *noowners[,)]/) ignored = 1 }
+        index($0, start) == 1 {
+            found = 1
+            kind = $0; sub(/^.* \(/, "", kind); sub(/[,)].*$/, "", kind)
+            # On these the computer itself makes up owners and permissions; the server may let others write.
+            if ($0 ~ /[(,] *noowners[,)]/ || kind ~ /^(smbfs|webdav|afpfs|msdos|exfat)$/) ignored = 1
+        }
         END { exit !(found && !ignored) }' <<<"$mounts"
 }
 # True when nobody else owns or can write the item, or anything in it, and no link leads out of it.
@@ -184,10 +201,10 @@ private_to_person() { # path [find option...]
 # True when nobody else can exchange what is in the directory: it belongs to the person or the system, and others
 # cannot write it or, as in /tmp, only their own items.
 holds_its_items() { # directory
-    local found
-    case "$SEEN" in *"|$1|"*) return 0 ;; esac
+    local found seen
+    for seen in ${SEEN[@]+"${SEEN[@]}"}; do [ "$seen" != "$1" ] || return 0; done
     found="$(find "$1" -maxdepth 0 \( \( ! -user "$(id -u)" ! -user 0 \) -o \( -perm +022 ! -perm -1000 \) \))" &&
-        [ -z "$found" ] && keeps_owners "$1" && no_rule_lets_others_write "$1" -maxdepth 0 && SEEN="$SEEN|$1|"
+        [ -z "$found" ] && keeps_owners "$1" && no_rule_lets_others_write "$1" -maxdepth 0 && SEEN+=("$1")
 }
 # Walks the path from the root as the system does, through every link on it, and checks each directory that is passed:
 # whoever can exchange one item on the way decides what is found at its end. Leaves the real path in REAL.
@@ -200,7 +217,12 @@ walk() { # absolute path
         if [ "$name" = "$rest" ]; then rest=""; else rest="/${rest#*/}"; fi
         case "$name" in
             '' | .) continue ;;
-            ..) here="${here%/*}"; continue ;;
+            # The system goes up from where it went in: that directory has to be one that nobody else can exchange.
+            ..)
+                holds_its_items "${here:-/}" || return 1
+                here="${here%/*}"
+                continue
+                ;;
         esac
         holds_its_items "${here:-/}" || return 1
         if [ -L "$here/$name" ]; then
@@ -220,7 +242,7 @@ walk() { # absolute path
 # change it and that the publisher signed it. Both parts have to be the version asked for: an older part can carry a
 # good signature too.
 accept() { # directory version
-    SEEN=""
+    SEEN=()
     [ -d "$1" ] && [ ! -L "$1" ] || { say "安裝目錄是連結，或不是目錄。"; return 1; }
     walk "$1" && private_to_person "$REAL" || { say "裡面有連結，或其他帳號可以改寫。"; return 1; }
     verify "$1" || { say "沒有通過簽章或公證檢查。"; return 1; }
@@ -250,7 +272,7 @@ linked() { # link
 # its user built with make install has none of the publisher.
 installation_is_private() {
     local item
-    SEEN=""
+    SEEN=()
     # The home directory first: the others may not exist yet, and are then made in it. So it is not enough that
     # others cannot exchange what is there, as in /tmp: they could make what is missing.
     walk "$PERSON" && private_to_person "$REAL" -maxdepth 0 || others_can_write "$PERSON"
@@ -264,8 +286,9 @@ installation_is_private() {
     [ ! -L "$item" ] && walk "$item" && private_to_person "$REAL" || others_can_write "$item"
 }
 others_can_write() { # path
-    say "其他帳號可以改寫 ${1} 或通往它的目錄，或裡面有連結，或所在的磁碟忽略擁有者，所以沒有使用。"
-    say "磁碟忽略擁有者時，請用 sudo diskutil enableOwnership 加上磁碟的位置。"
+    if [ -L "$1" ] && [ ! -e "$1" ]; then fail "$1 是指向不存在位置的連結。請移除或修正它。"; fi
+    say "其他帳號可以改寫 ${1} 或通往它的目錄，或裡面有連結，或所在的磁碟不記錄擁有者，所以沒有使用。"
+    say "磁碟忽略擁有者時，請用 sudo diskutil enableOwnership 加上磁碟的位置；SMB 與 WebDAV 的網路磁碟不能使用。"
     fail "請用 chmod go-w（安裝的版本用 chmod -R go-w）拿掉群組與其他人的寫入權限，並移除 ls -le 列出的、允許別人寫入的規則。裡面有連結時請重新安裝。"
 }
 link() { # target link
@@ -273,14 +296,14 @@ link() { # target link
     ln -s "$1" "$WORK/link" && mv -fh "$WORK/link" "$2"
 }
 
-# One launcher at a time changes the installation. The lock belongs to a process that ends when this launcher does,
-# however it ends, because it reads from a pipe that only this launcher keeps open. The pipe is opened here and not by
-# that process: should this launcher be gone by the time it gets the lock, it finds the end of the pipe at once.
+# One launcher at a time changes the installation. The lock is held by a process that watches this launcher and ends
+# soon after it, however it ends: no program that this launcher started, and that might hang, can keep the lock.
+# It also ends when the working directory is gone, as the server keeps the process number of this launcher.
 lock() {
     local tries
-    mkfifo "$WORK/hold" && exec 4<>"$WORK/hold" || return 1
-    lockf -s -k -t 60 "$BASE/.che-vpn-install.lock" /bin/sh -c ': >"$0/held"; exec cat >/dev/null' "$WORK" \
-        <"$WORK/hold" 3>&- 4>&- 5<&- &
+    lockf -s -k -t 60 "$BASE/.che-vpn-install.lock" /bin/sh -c \
+        ': >"$0/held"; while [ -e "$0/held" ] && kill -0 "$1" 2>/dev/null; do sleep 0.2; done' "$WORK" "$$" \
+        3>&- 5<&- &
     HOLDER=$!
     for ((tries = 0; tries < 700; tries++)); do
         [ ! -e "$WORK/held" ] || return 0
@@ -298,7 +321,8 @@ publish() { # directory
         link "$ACTIVE/che-vpn" "$CLI" || return 1
         made=yes
     fi
-    [ -z "$1" ] || link "$1" "$ACTIVE" || {
+    # Links left over can lead to this version already.
+    [ -z "$1" ] || { linked "$ACTIVE" && [ "$TARGET" = "$1" ]; } || link "$1" "$ACTIVE" || {
         [ -z "$made" ] || rm -f "$CLI"
         return 1
     }
@@ -326,7 +350,8 @@ install_release() { # version
         [ "$status" -eq 0 ] || fail "下載 Che VPN $1 失敗。請確認網路，以及這個版本已經發布。"
         mkdir "$WORK/package" && unpack "$archive" "$WORK/package" || fail "下載的檔案內容不符，已刪除。"
         accept "$WORK/package" "$1" || fail "下載的檔案不能使用，已刪除。"
-        digest="$(shasum -a 256 "$archive" | cut -c1-16)"
+        # From standard input: with a line break in the name, shasum would write the name differently, and the sum too.
+        digest="$(shasum -a 256 <"$archive" | cut -c1-16)"
         [[ "$digest" =~ ^[0-9a-f]{16}$ ]] || fail "無法計算檔案的摘要。"
         destination="$BASE/che-vpn-build-$digest"
     fi
@@ -342,12 +367,12 @@ install_release() { # version
     fi
     [ -n "$destination" ] || fail "安裝的版本在這段時間改變了。請再試一次。"
     if [ ! -e "$destination" ] && [ ! -L "$destination" ]; then
+        # It passed every check where it was. Moving it in the same directory changes nothing in it.
         MOVED="$destination"
         mv "$WORK/package" "$destination" || fail "無法放到安裝目錄。"
-        accept "$destination" "$1" 4>&- || fail "放到安裝目錄之後不能使用，已刪除。"
-        CHECKED=yes
+    else
+        accept "$destination" "$1" || fail "$destination 已存在，而且不能使用。請移除後再試。"
     fi
-    [ -n "$MOVED" ] || accept "$destination" "$1" 4>&- || fail "$destination 已存在，而且不能使用。請移除後再試。"
     publish "$destination" || fail "無法更新連結，沒有改變使用中的版本。"
     MOVED=""
     say "已安裝 Che VPN $1。使用中的連線不受影響，下次連線才使用新版。"
@@ -358,7 +383,7 @@ main() {
     # Standard output is kept for the server: anything a tool below should print goes to standard error.
     # And so is standard input: a tool that reads would take the messages of Claude Code away from the server.
     exec 3>&1 1>&2 5<&0 </dev/null
-    [ "$PERSON" != / ] || fail "沒有設定家目錄。"
+    [ "$PERSON" != / ] && [ -d "$PERSON" ] || fail "沒有設定家目錄。"
     [ "$(user_id)" != 0 ] || fail "請不要以系統管理員身分執行。"
     system="$(system_version 2>/dev/null)"
     [[ "$system" =~ ^([0-9]+)(\.|$) ]] && ((BASH_REMATCH[1] >= 14)) || fail "需要 macOS 14 以上。"
@@ -372,7 +397,6 @@ main() {
         install_release "$wanted"
         umask "$mask"
         cleanup
-        exec 4>&-
         trap - EXIT HUP INT TERM PIPE
         installed="$(program_version "$CLI")"
         [ -n "$installed" ] && ! older "$installed" "$wanted" || fail "安裝後的程式無法執行。"

@@ -95,7 +95,8 @@ private final class Home: Sendable {
         _ stubs: String = "", wanted: String = "0.4.0", environment: [String: String] = [:],
         input: String? = nil, during: (Process) throws -> Void = { _ in }
     ) throws -> Outcome {
-        // The path is not $0: the script would then run at once, before the stubs. Nothing here uses the network.
+        // The path is not $0: the script would then run at once, before the stubs. download is replaced, so nothing here
+        // uses the network. runAsConfigured replaces nothing.
         try execute(
             "/bin/bash",
             [
@@ -187,6 +188,9 @@ private func sign(_ file: URL, as identifier: String) throws -> Int32 {
     return process.terminationStatus
 }
 
+/// The link that makes a new version active cannot be replaced.
+private let activeCannotBeReplaced = "mv() { [ \"$1\" = -fh ] && [ \"$3\" = \"$ACTIVE\" ] && return 1; command mv \"$@\"; }; "
+
 private func delivers(_ archive: URL) -> String { "download() { echo \"$1\" >>\"$HOME/asked\"; cp '\(archive.path)' \"$2\"; }; " }
 // It also prints something: a tool that does so must not reach the output for the server.
 private let accepts = "verify() { echo noise; }; "
@@ -244,7 +248,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
     // spec-example: claude-code-plugin / refused releases
     @Test(arguments: [
         "download fails", "not an archive", "first check of the names fails",
-        "second check of the names fails", "a name twice", "a name twice, in other letters", "extra file", "link inside", "path out of the directory", "program missing",
+        "second check of the names fails", "a name twice", "a name twice, in other letters", "a name with a dot segment",
+        "a name with a letter outside ASCII", "extra file", "link inside", "path out of the directory", "program missing",
         "another version inside", "application of another version", "not signed", "signed by someone else", "signed, not notarized",
     ])
     func aReleaseThatFailsACheckIsNotInstalled(_ flaw: String) throws {
@@ -260,6 +265,10 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             let files = FileManager.default
             switch flaw {
             case "a name twice": try home.write("x", to: package.appendingPathComponent("che-vpx"))
+            case "a name with a dot segment":
+                try home.write("x", to: package.appendingPathComponent("Che VPN.app/Contents/z/Resources/note"))
+            case "a name with a letter outside ASCII":
+                try home.write("x", to: package.appendingPathComponent("Che VPN.app/Contents/Resources/n\u{301}ote"))
             case "a name twice, in other letters":
                 try home.write("x", to: package.appendingPathComponent("Che VPN.app/Contents/Resources/notx"))
             case "extra file": try home.write("x", to: package.appendingPathComponent("install.sh"))
@@ -295,9 +304,9 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             while let range = bytes.range(of: Data("/xx".utf8)) { bytes.replaceSubrange(range, with: Data("/..".utf8)) }
             try bytes.write(to: archive)
         }
-        if flaw.hasPrefix("a name twice") {
+        if flaw.hasPrefix("a name") {
             var bytes = try Data(contentsOf: archive)
-            for (name, other) in [("che-vpx", "che-vpn"), ("Resources/notx", "Resources/NOTE")] {
+            for (name, other) in [("che-vpx", "che-vpn"), ("Resources/notx", "Resources/NOTE"), ("Contents/z/", "Contents/./")] {
                 while let range = bytes.range(of: Data(name.utf8)) { bytes.replaceSubrange(range, with: Data(other.utf8)) }
             }
             try bytes.write(to: archive)
@@ -309,7 +318,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             let call = flaw.hasPrefix("first") ? "-qE" : "-qvE"
             stubs += delivers(archive) + "grep() { [ \"$1\" != \(call) ] || return 2; command grep \"$@\"; }; "
         // unzip gives up when nobody answers its question. Here it does not ask, so that the launcher has to notice.
-        case "a name twice", "a name twice, in other letters":
+        case "a name twice", "a name twice, in other letters", "a name with a dot segment", "a name with a letter outside ASCII":
             stubs += delivers(archive) + "unzip() { command unzip -o \"$@\"; }; "
         case "not an archive": stubs += "download() { echo '<html>' >\"$2\"; }; "
         // The real checks. They are asked one by one below, so that the reason is the one of the row.
@@ -323,7 +332,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(result.status == 1)
         #expect(result.output.isEmpty)
         #expect(result.messages.contains("沒有啟動任何版本") && result.messages.contains("手動安裝"))
-        if flaw.contains("check of the names") || flaw.hasPrefix("a name twice") || flaw == "path out of the directory" {
+        if flaw.contains("check of the names") || flaw.hasPrefix("a name") || flaw == "path out of the directory" {
             #expect(result.messages.contains("下載的檔案內容不符"))
         }
         if flaw.contains("signed") { #expect(result.messages.contains("沒有通過簽章或公證檢查")) }
@@ -503,7 +512,10 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
     @Test func theLauncherHasNoSettingOfItsOwn() throws {
         let script = try String(contentsOf: launcher, encoding: .utf8)
             .split(separator: "\n").filter { !$0.drop { $0 == " " }.hasPrefix("#") }.joined(separator: "\n")
-        let read = Set(script.matches(of: /\$\{?#?([A-Za-z_][A-Za-z_0-9]*)/).map { String($0.1) })
+        var read = Set(script.matches(of: /\$\{?#?([A-Za-z_][A-Za-z_0-9]*)/).map { String($0.1) })
+        for inner in script.matches(of: /\(\(([^)]*)\)\)/) {
+            read.formUnion(inner.1.matches(of: /(?:^|[^$#0-9A-Za-z_])([A-Za-z_][A-Za-z_0-9]*)/).map { String($0.1) })
+        }
         var made = Set(script.matches(of: /(?:^|[\s;({])([A-Za-z_][A-Za-z_0-9]*)=/).map { String($0.1) })
         for line in script.matches(of: /(?:^|\n) *(?:local|read -r -a|for|IFS=\. read -r -a) ([^\n;]*)/) {
             made.formUnion(line.1.matches(of: /[A-Za-z_][A-Za-z_0-9]*/).map { String($0.0) })
@@ -584,10 +596,12 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         let before = home.installed
         let started = home.url.appendingPathComponent("started")
         let clock = ContinuousClock()
-        let begin = clock.now
+        var begin = clock.now
         let stubs = try curl(home, "echo $$ >\"$HOME/started.new\"; mv \"$HOME/started.new\" \"$HOME/started\"; exec sleep 20\n")
         let result = try home.run(stubs + realDownload) { process in
-            while !FileManager.default.fileExists(atPath: started.path), clock.now - begin < .seconds(10) { usleep(20_000) }
+            // How long the launcher takes to get here depends on the load of the computer. What is measured is the end.
+            while !FileManager.default.fileExists(atPath: started.path), clock.now - begin < .seconds(60) { usleep(20_000) }
+            begin = clock.now
             kill(process.processIdentifier, signal)
         }
         #expect(clock.now - begin < .seconds(10))
@@ -680,40 +694,38 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
     }
 
     // spec-example: claude-code-plugin / the last step fails
-    @Test(arguments: [true, false], ["the link", "the second check", "the second check, links left over"])
-    func aFailureInTheLastStepLeavesTheOldVersion(installed: Bool, step: String) throws {
+    @Test(arguments: [true, false]) func aFailureInTheLastStepLeavesTheOldVersion(installed: Bool) throws {
         let home = try Home()
         if installed { try home.install("0.3.2") }
-        let archive = try home.archive("0.4.0")
-        if step.contains("left over") {
-            // Somebody removed the directory of this very release by hand, and the links still lead there.
-            let sum = SHA256.hash(data: try Data(contentsOf: archive)).map { String(format: "%02x", $0) }.joined()
-            try? FileManager.default.removeItem(at: home.active)
-            try? FileManager.default.removeItem(at: home.command)
-            for directory in [home.libexec, home.command.deletingLastPathComponent()] {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            }
-            try FileManager.default.createSymbolicLink(
-                atPath: home.active.path, withDestinationPath: home.libexec.path + "/che-vpn-build-" + sum.prefix(16))
-            try FileManager.default.createSymbolicLink(
-                atPath: home.command.path, withDestinationPath: home.active.path + "/che-vpn")
-        }
         let links = { [home.active, home.command].map { try? FileManager.default.destinationOfSymbolicLink(atPath: $0.path) } }
         let (before, linked) = (home.installed, links())
-        // The link that makes the new version active cannot be replaced.
-        let link = "mv() { [ \"$1\" = -fh ] && [ \"$3\" = \"$ACTIVE\" ] && return 1; command mv \"$@\"; }; "
-        // Or the checks pass for the download, and do not where it was moved to.
-        let check = "verify() { [ ! -e \"$HOME/checked\" ] && touch \"$HOME/checked\"; }; "
-        let result = try home.run(
-            delivers(archive) + accepts + (step == "the link" ? link : check))
+        let result = try home.run(delivers(try home.archive("0.4.0")) + accepts + activeCannotBeReplaced)
         #expect(result.status == 1 && result.output.isEmpty)
         #expect(home.installed == before)
-        #expect(!result.messages.contains("已存在"))
         #expect(links() == linked)
     }
 
+    // spec-example: claude-code-plugin / links left over
+    @Test func linksLeftOverLeadToTheNewVersion() throws {
+        let home = try Home()
+        let archive = try home.archive("0.4.0")
+        // Somebody removed the directory of this very release by hand, and the links still lead there.
+        let sum = SHA256.hash(data: try Data(contentsOf: archive)).map { String(format: "%02x", $0) }.joined()
+        for directory in [home.libexec, home.command.deletingLastPathComponent()] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let build = home.libexec.path + "/che-vpn-build-" + sum.prefix(16)
+        try FileManager.default.createSymbolicLink(atPath: home.active.path, withDestinationPath: build)
+        try FileManager.default.createSymbolicLink(atPath: home.command.path, withDestinationPath: home.active.path + "/che-vpn")
+        // Nothing has to be linked: a launcher that tries anyway fails here.
+        let result = try home.run(delivers(archive) + accepts + activeCannotBeReplaced)
+        #expect(result.status == 0 && result.output == "SERVING 0.4.0\n", "\(result.messages)")
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: home.active.path) == build)
+    }
+
     // spec-example: claude-code-plugin / home directories
-    @Test(arguments: ["a [b] *", "plain", "linked", "harmless rules", "links of make install"]) func theHomeDirectoryIsNotAPattern(_ name: String) throws {
+    @Test(arguments: ["a [b] *", "plain", "linked", "harmless rules", "links of make install",
+        "ends with a line break\n", "given with .. in it"]) func theHomeDirectoryIsNotAPattern(_ name: String) throws {
         let outer = try Home()
         let home = try Home(inside: outer.url.appendingPathComponent(name))
         try home.install("0.3.2")
@@ -740,10 +752,40 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
                 try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/" + target)
             }
         }
+        if name.hasSuffix("\n") {
+            // Exactly as make install writes it: the line break is a part of the name.
+            let result = try home.run(delivers(try home.archive("0.4.0")) + accepts, environment: ["HOME": home.url.path])
+            #expect(result.status == 0 && result.output == "SERVING 0.4.0\n", "\(result.messages)")
+            return
+        }
+        if name.contains("..") {
+            // make install keeps the .. in its links, as Python does.
+            try FileManager.default.createDirectory(at: outer.url.appendingPathComponent("x"), withIntermediateDirectories: true)
+            let given = outer.url.path + "/x/../" + name
+            for link in [home.active, home.command] {
+                let target = try FileManager.default.destinationOfSymbolicLink(atPath: link.path)
+                try FileManager.default.removeItem(at: link)
+                try FileManager.default.createSymbolicLink(
+                    atPath: link.path, withDestinationPath: given + target.dropFirst(home.url.path.count))
+            }
+            let result = try home.run(delivers(try home.archive("0.4.0")) + accepts, environment: ["HOME": given])
+            #expect(result.status == 0 && result.output == "SERVING 0.4.0\n", "\(result.messages)")
+            return
+        }
         // With slashes at the end, and two at the start.
         let result = try home.run(
             delivers(try home.archive("0.4.0")) + accepts, environment: ["HOME": home.url.path.replacingOccurrences(of: "/private", with: "//private") + "//"])
         #expect(result.status == 0 && result.output == "SERVING 0.4.0\n", "\(result.messages)")
+    }
+
+    // spec-example: claude-code-plugin / home directories
+    @Test func makeInstallRecognisesTheLinksOfTheLauncher() throws {
+        // make install keeps two slashes at the start; the launcher writes one. Each keeps the links of the other.
+        let check = """
+            import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from package import same
+            assert same(Path("//h/.local/libexec"), Path("/h/.local/libexec")) and not same(Path("/h/a"), Path("/h/b"))
+            """
+        #expect(try tool("/usr/bin/python3", "-c", check, repository.appendingPathComponent("scripts").path) == 0)
     }
 
     // spec-example: claude-code-plugin / others can write what would be run
@@ -756,7 +798,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         "the home directory, .local is a link to a private one", "a link on the way lies in an open directory",
         "one access rule among many", "access rule on the home directory",
         "the home directory, as open as /tmp", ".local is a link to a name with a line break",
-        ".local lies on a volume without owners",
+        ".local lies on a volume without owners", "a link with .. passes an open directory",
+        ".local/bin lies in an open directory whose name ends with a bar",
         "the build directory holds a link to an open file", "the build directory holds a link to a private file",
     ])
     func nothingThatOthersCanWriteIsRun(_ installed: String, _ place: String) throws {
@@ -791,9 +834,25 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         func open(_ item: URL) throws {
             try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: item.path)
         }
+        defer { try? FileManager.default.removeItem(atPath: home.url.path + "|") }
         let volume = outside.url.appendingPathComponent("volume")
         defer { if place.contains("volume") { _ = try? tool("/usr/bin/hdiutil", "detach", "-quiet", "-force", volume.path) } }
         switch place {
+        case "a link with .. passes an open directory":
+            // The open directory is never left by name: the system goes up from where it went in.
+            let target = outside.url.appendingPathComponent("local")
+            try FileManager.default.moveItem(at: local, to: target)
+            try FileManager.default.createDirectory(at: outside.url.appendingPathComponent("x"), withIntermediateDirectories: true)
+            try open(outside.url.appendingPathComponent("x"))
+            try FileManager.default.createSymbolicLink(atPath: local.path, withDestinationPath: outside.url.path + "/x/../local")
+        case ".local/bin lies in an open directory whose name ends with a bar":
+            // A name that a list of checked directories with this separator would confuse with the home directory.
+            let barred = URL(fileURLWithPath: home.url.path + "|")
+            try FileManager.default.createDirectory(at: barred, withIntermediateDirectories: true)
+            try open(barred)
+            let bin = local.appendingPathComponent("bin")
+            try FileManager.default.moveItem(at: bin, to: barred.appendingPathComponent("bin"))
+            try FileManager.default.createSymbolicLink(atPath: bin.path, withDestinationPath: barred.path + "/bin")
         case "the home directory, as open as /tmp":
             // Others can not exchange what is there, but make what is not there yet.
             try FileManager.default.setAttributes([.posixPermissions: 0o1777], ofItemAtPath: home.url.path)
@@ -885,8 +944,9 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
                 local.appendingPathComponent("libexec").path
             case ".local", "a link on the way lies in an open directory", ".local is a link to an open directory",
                 ".local is a link into an open directory", ".local is a link to a name with a line break",
-                ".local lies on a volume without owners":
+                ".local lies on a volume without owners", "a link with .. passes an open directory":
                 local.path
+            case ".local/bin lies in an open directory whose name ends with a bar": local.appendingPathComponent("bin").path
             default: try FileManager.default.destinationOfSymbolicLink(atPath: home.active.path)
             }
         #expect(result.messages.contains("其他帳號可以改寫 \(named) 或"), "\(result.messages)")
@@ -901,7 +961,10 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
     @Test(arguments: [
         ("/dev/disk3s5 900 400 500 45% /System/Volumes/Data", "/dev/disk3s5 on /System/Volumes/Data (apfs, local)", true),
         ("map auto_home 0 0 0 100% /System/Volumes/Data/home", "map auto_home on /System/Volumes/Data/home (autofs)", true),
-        ("//person@server/all homes 9 4 5 45% /Volumes/h", "//person@server/all homes on /Volumes/h (smbfs, nodev)", true),
+        ("server:/homes 9 4 5 45% /Volumes/n", "server:/homes on /Volumes/n (nfs, nodev)", true),
+        // The computer itself makes up the owners and permissions of these.
+        ("//person@server/all homes 9 4 5 45% /Volumes/h", "//person@server/all homes on /Volumes/h (smbfs, nodev)", false),
+        ("https://server/dav 9 4 5 45% /Volumes/d", "https://server/dav on /Volumes/d (webdav, nodev)", false),
         ("/dev/disk9s1 9 4 5 45% /Volumes/v", "/dev/disk9s1 on /Volumes/v (hfs, local, noowners)", false),
         ("/dev/disk9s1 9 4 5 45% /Volumes/v", "/dev/disk9s1 on /Volumes/v (hfs, noowners, local)", false),
         ("/dev/disk9s1 9 4 5 45% /Volumes/v", "/dev/disk9s10 on /Volumes/w (apfs, local)", false),
@@ -917,39 +980,60 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(real.status == 0)
     }
 
-    // spec-example: claude-code-plugin / a launcher is killed while it waits for the lock
-    @Test func aKilledLauncherDoesNotKeepTheLock() throws {
+    // spec-example: claude-code-plugin / a launcher is killed
+    @Test(arguments: ["while it waits for the lock", "while it holds the lock and a program it started hangs"])
+    func aKilledLauncherDoesNotKeepTheLock(_ when: String) throws {
         let home = try Home()
         try home.install("0.3.2")
         let archive = try home.archive("0.4.0")
         let lock = home.libexec.appendingPathComponent(".che-vpn-install.lock")
-        let other = Process()
-        other.executableURL = URL(fileURLWithPath: "/usr/bin/lockf")
-        other.arguments = ["-k", lock.path, "/bin/sh", "-c", "touch '\(home.url.path)/held'; exec sleep 30"]
-        try other.run()
-        while !FileManager.default.fileExists(atPath: home.url.appendingPathComponent("held").path) { usleep(20_000) }
-        let killed = try home.run(delivers(archive) + accepts) { process in
-            // It waits for the lock once its pipe is there.
-            for _ in 0..<500 {
-                let names = (try? FileManager.default.subpathsOfDirectory(atPath: home.libexec.path)) ?? []
-                if names.contains(where: { $0.hasSuffix("/hold") }) { break }
+        let marker = "29.\(Int.random(in: 100...999))"
+        var other: Process?
+        var stubs = delivers(archive) + accepts
+        if when.contains("waits") {
+            let holder = Process()
+            holder.executableURL = URL(fileURLWithPath: "/usr/bin/lockf")
+            holder.arguments = ["-k", lock.path, "/bin/sleep", marker]
+            try holder.run()
+            other = holder
+        } else {
+            // A program that keeps running, with everything the launcher gives it, after the launcher is gone.
+            // Not the output for the server, which this test reads to its end.
+            stubs += "links_are_ours() { [ -z \"$HOLDER\" ] || { touch \"$HOME/hung\"; /bin/sleep \(marker) 3>&-; }; }; "
+        }
+        let killed = try home.run(stubs) { process in
+            for _ in 0..<1500 {
+                let waiting = when.contains("waits") && (try? tool("/usr/bin/pgrep", "-f", "lockf -s -k -t 60 \(lock.path)")) == 0
+                if waiting || FileManager.default.fileExists(atPath: home.url.appendingPathComponent("hung").path) { break }
                 usleep(20_000)
             }
             usleep(300_000)
             kill(process.processIdentifier, SIGKILL)
         }
         #expect(killed.status != 0 && killed.output.isEmpty)
-        kill(other.processIdentifier, SIGTERM)
-        // Its command keeps the lock until it ends too.
-        let sleeper = Process()
-        sleeper.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        sleeper.arguments = ["-P", String(other.processIdentifier)]
-        try sleeper.run()
-        sleeper.waitUntilExit()
-        other.waitUntilExit()
+        if let other { kill(other.processIdentifier, SIGTERM); other.waitUntilExit() }
+        defer { _ = try? tool("/usr/bin/pkill", "-f", "sleep \(marker)") }
+        // Free again on its own, before any other launcher could clean up after the killed one.
+        var free = false
+        for _ in 0..<50 where !free {
+            free = try tool("/usr/bin/lockf", "-s", "-t", "0", lock.path, "/usr/bin/true") == 0
+            if !free { usleep(100_000) }
+        }
+        #expect(free)
         let begin = ContinuousClock.now
         let next = try home.run(delivers(archive) + accepts)
         #expect(next.status == 0 && next.output == "SERVING 0.4.0\n", "\(next.messages)")
         #expect(ContinuousClock.now - begin < .seconds(20))
+    }
+
+    // spec-example: claude-code-plugin / links that lead nowhere
+    @Test(arguments: [".local", ".local/bin", ".local/libexec"]) func aLinkThatLeadsNowhereIsNamed(_ place: String) throws {
+        let home = try Home()
+        let item = home.url.appendingPathComponent(place)
+        try FileManager.default.createDirectory(at: item.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: item.path, withDestinationPath: home.url.path + "/gone")
+        let result = try home.run(delivers(try home.archive("0.4.0")) + accepts)
+        #expect(result.status == 1 && result.output.isEmpty)
+        #expect(result.messages.contains("\(item.path) 是指向不存在位置的連結"), "\(result.messages)")
     }
 }
