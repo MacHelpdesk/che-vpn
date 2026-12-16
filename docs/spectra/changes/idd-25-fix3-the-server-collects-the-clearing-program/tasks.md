@@ -4,6 +4,7 @@
 - [x] 1.2 The installed times are 38, 39 and 40 seconds and the call uses them; marker `spec-example: mcp-tools / fixed limit of the clearing`. Same requirement.
 - [x] 1.3 The real login program has marked its standard input while it clears, read from the test; marker `spec-example: mcp-tools / the lock stays with the program that clears`. Same requirement.
 - [x] 1.4 The test of the alarm stops when its program cannot be started; marker `spec-example: mcp-tools / a clearing nobody waits for`. Same requirement.
+- [x] 1.5 No signal is sent to a program that was collected; marker `spec-example: mcp-tools / a signal for the program that clears`. Same requirement.
 
 ## 2. Tests that follow their Example
 

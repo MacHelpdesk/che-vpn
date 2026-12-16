@@ -225,6 +225,21 @@ func aClearingThatDoesNotSucceedLeavesTheSettings(how: String) async throws {
     #expect(await home.settled(item.id))
 }
 
+// spec-example: mcp-tools / a signal for the program that clears
+@Test func noSignalIsSentToAProgramThatWasCollected() throws {
+    let input = open("/dev/null", O_RDONLY)
+    defer { close(input) }
+    let running = try #require(Child(URL(fileURLWithPath: "/bin/sleep"), ["30"], input: input))
+    #expect(running.end(by: .now) == nil)
+    #expect(running.signal(SIGTERM))
+    #expect(running.end() == .signalled(SIGTERM))
+    #expect(!running.signal(SIGKILL))
+    let done = try #require(Child(URL(fileURLWithPath: "/usr/bin/true"), [], input: input))
+    #expect(done.end() == .exited(0))
+    #expect(!done.signal(SIGTERM))
+    #expect(Child(URL(fileURLWithPath: "/nowhere/absent"), [], input: input) == nil)
+}
+
 /// Whether an open file of another program of this user is marked as not passed on. Nil when it cannot be read.
 private func marked(_ pid: pid_t, _ descriptor: Int32) -> Bool? {
     var info = vnode_fdinfo()
@@ -387,6 +402,8 @@ func theLoginProgramReportsBeforeItOpensADialog(open: Bool, outcome: AddOutcome,
         return (parts + [String(repeating: "b", count: left)]).joined(separator: ".") + end
     }
     #expect(name(253).utf8.count == 253 && name(254).utf8.count == 254)
+    // One rule names the account, the parameters and the fragment. It is compared whole.
+    let last = "不能含有帳號、密碼、問號之後的參數或 # 之後的片段。"
     let rows: [(reason: String, refused: [String], accepted: String)] = [
         ("網址要以 https:// 開頭", ["http://vpn.example.org/", "vpn.example.org", ""], "https://vpn.example.org/"),
         ("最長 2048 個字元", [long], String(long.prefix(2048))),
@@ -406,13 +423,9 @@ func theLoginProgramReportsBeforeItOpensADialog(open: Bool, outcome: AddOutcome,
         ("路徑只能有英文字母、數字與 . _ ~ - /", ["https://vpn.example.org/a%20b", "https://vpn.example.org/入口"], "https://vpn.example.org/a1._~-/b"),
         ("不能有連續的 /", ["https://vpn.example.org/a//b"], "https://vpn.example.org/a/b"),
         ("也不能有 . 與 .. 這種段落", ["https://vpn.example.org/a/../b", "https://vpn.example.org/./a"], "https://vpn.example.org/a..b"),
-        (
-            "不能含有帳號、密碼、問號之後的參數或 # 之後的片段。",
-            [
-                "https://user:secret@vpn.example.org/", "https://user@vpn.example.org/",
-                "https://vpn.example.org/?next=1", "https://vpn.example.org/#top",
-            ], "https://vpn.example.org/user/next/top"
-        ),
+        (last, ["https://user:secret@vpn.example.org/", "https://user@vpn.example.org/"], "https://vpn.example.org/user"),
+        (last, ["https://vpn.example.org/?next=1"], "https://vpn.example.org/next"),
+        (last, ["https://vpn.example.org/#top"], "https://vpn.example.org/top"),
     ]
     // The whole text, so that nothing added to it takes a rule back.
     #expect(

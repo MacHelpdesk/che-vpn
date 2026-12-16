@@ -166,9 +166,10 @@ struct Clearer: Sendable {
 /// A program this process started and collects itself. The number of a program belongs to it until it is collected,
 /// so a signal sent before that reaches this program or nobody. `Process` collects by itself, at a moment the caller
 /// does not know.
-struct Child {
+final class Child {
     enum Status: Equatable { case exited(Int32), signalled(Int32), lost }
     private let pid: pid_t
+    private var collected = false
 
     /// Nil when the program cannot be started. It gets `input` as its standard input and no other open file, its own
     /// process group as with `Process`, and no signal held back.
@@ -179,6 +180,8 @@ struct Child {
         var attributes: posix_spawnattr_t?
         guard posix_spawnattr_init(&attributes) == 0 else { return nil }
         defer { posix_spawnattr_destroy(&attributes) }
+        // With the end of a child ignored, the system collects it and its outcome is lost.
+        Darwin.signal(SIGCHLD, SIG_DFL)
         var none = sigset_t()
         sigemptyset(&none)
         var changed = sigset_t()
@@ -203,14 +206,20 @@ struct Child {
         pid = started
     }
 
-    /// Only before the program was collected, which `end` does.
-    func signal(_ number: Int32) { kill(pid, number) }
+    /// Sends nothing once the program was collected, which `end` does: its number can be another program's then.
+    @discardableResult
+    func signal(_ number: Int32) -> Bool {
+        guard !collected else { return false }
+        kill(pid, number)
+        return true
+    }
 
     /// Collects the program when it has ended by that instant. Nil when it still runs.
     func end(by instant: ContinuousClock.Instant) -> Status? {
         while true {
             var status: Int32 = 0
             let result = waitpid(pid, &status, WNOHANG)
+            if result == pid || (result < 0 && errno != EINTR) { collected = true }
             if result == pid { return Self.read(status) }
             if result < 0 && errno != EINTR { return .lost }
             if ContinuousClock.now >= instant { return nil }
@@ -224,6 +233,7 @@ struct Child {
         while true {
             var status: Int32 = 0
             let result = waitpid(pid, &status, 0)
+            if result == pid || (result < 0 && errno != EINTR) { collected = true }
             if result == pid { return Self.read(status) }
             if result < 0 && errno != EINTR { return .lost }
         }
