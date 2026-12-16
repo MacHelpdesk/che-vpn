@@ -4,6 +4,7 @@
 - [x] 1.2 A program is not asked to end before its time, and one that ignores the request is ended by force only while it runs; marker `spec-example: mcp-tools / the clearing program does not end`. Same requirement.
 - [x] 1.3 The real login program ends itself by its alarm although it was started with the alarm signal held back, in more than 38 and less than 50 seconds; marker `spec-example: mcp-tools / a clearing nobody waits for`. Same requirement.
 - [x] 1.4 The descriptor that carries the lock is marked so that no started program gets it; marker `spec-example: mcp-tools / the lock stays with the program that clears`. Same requirement.
+- [x] 1.5 `release` leaves a lock that was handed over; marker `spec-example: mcp-tools / a lock after its holder is done`, checked in the same test as 2.4. No requirement changes: the requirement "A lock is free when its holder is done" already says such a lock stays taken.
 
 ## 2. Tests that drive their Example
 

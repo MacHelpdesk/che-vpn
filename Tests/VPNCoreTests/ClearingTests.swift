@@ -405,6 +405,8 @@ func theLoginProgramReportsBeforeItOpensADialog(open: Bool, outcome: AddOutcome,
     lease = try Lease(file, wait: false)
     other = copy(of: lease!)
     _ = lease!.handOver()
+    lease!.release()
+    #expect(!free(), "giving it back by hand leaves a lock that was handed over")
     lease = nil
     #expect(!free(), "handed to a program that may still run")
     close(other)
