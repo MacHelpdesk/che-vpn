@@ -83,7 +83,7 @@ package final class Lease: Sendable {
     }
     /// Nothing happens to a lock that was handed to a program: the program would lose the lock as well.
     package func release() {
-        if !handedOver.withLock({ $0 }) { _ = flock(fd, LOCK_UN) }
+        handedOver.withLock { if !$0 { _ = flock(fd, LOCK_UN) } }
     }
     /// For the standard input of a program. The lock belongs to the open file, not to a process: the program then
     /// holds it too, and it stays taken until both have ended or closed the file.

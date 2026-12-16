@@ -58,7 +58,7 @@ private final class Home: Sendable {
     let program = home.url.appendingPathComponent("che-vpn")
     try FileManager.default.copyItem(at: products.appendingPathComponent("che-vpn").resolvingSymlinksInPath(), to: program)
     _ = try home.script(
-        "che-vpn-login", "echo \"$*\" >\"$HOME/asked\"; touch \"$HOME/started\"; while [ ! -e \"$HOME/go\" ]; do sleep 0.05; done")
+        "che-vpn-login", "echo \"$*\" >\"$HOME/asked\"; touch \"$HOME/started\"; n=0; while [ ! -e \"$HOME/go\" ] && [ $n -lt 2400 ]; do sleep 0.05; n=$((n+1)); done")
     let process = Process()
     process.executableURL = program
     process.arguments = [command, item.id]
@@ -79,8 +79,18 @@ private final class Home: Sendable {
     #expect(await home.settled(other.id))
     // The settings tell that the change was not made, and the same request completes it.
     #expect(try store.read().endpoints.first { $0.id == item.id }?.rememberLogin == true)
-    let again = API(store: store, launch: { _ in }, clear: { _, _ in })
-    #expect((await again.call("vpn_" + command, ["profile_id": .string(item.id)])).isError != true)
+    // The same command again, with the same programs. The stand-in ends at once now.
+    let again = Process()
+    again.executableURL = program
+    again.arguments = [command, item.id]
+    again.environment = home.environment
+    again.standardOutput = FileHandle.nullDevice
+    again.standardError = FileHandle.nullDevice
+    try again.run()
+    again.waitUntilExit()
+    #expect(again.terminationReason == .exit && again.terminationStatus == 0)
+    let entry = try store.read().endpoints.first { $0.id == item.id }
+    #expect(command == "forget" ? entry?.rememberLogin == false && entry?.askOnFirstLogin == false : entry == nil)
 }
 
 // spec-example: mcp-tools / the website data is gone
@@ -128,26 +138,33 @@ func aClearingThatDoesNotSucceedLeavesTheSettings(how: String) async throws {
         "clear",
         pid
             + [
-                "hangs": "exec sleep 60", "does not stop when asked to": "trap '' TERM; while :; do sleep 0.05 </dev/null; done",
+                "hangs": "exec sleep 60",
+                "does not stop when asked to": "trap '' TERM; n=0; while [ $n -lt 1200 ]; do sleep 0.05 </dev/null; n=$((n+1)); done",
                 "fails": "exit 1", "is ended by a signal": "kill -KILL $$",
             ][how, default: "exit 0"])
     let clearer = Clearer(
         executable: how == "is not there" ? home.url.appendingPathComponent("absent") : program,
-        limit: .seconds(how.contains("not stop") || how == "hangs" ? 2 : 60), grace: .milliseconds(500))
-    let waits = how.contains("not stop") || how == "hangs"
+        limit: .seconds(how.contains("not stop") || how == "hangs" ? 6 : 60), grace: .seconds(2))
+    // Asked to end after 2 seconds, ended by force after 4, answered within 6.
+    #expect(clearer.limit == .seconds(60) || (clearer.askAfter == .seconds(2) && clearer.forceAfter == .seconds(4)))
     for tool in ["vpn_forget", "vpn_remove"] {
         let api = API(store: store, launch: { _ in }, clear: { try clearer.run($0, holding: $1) })
         let start = ContinuousClock.now
         #expect(code(await api.call(tool, ["profile_id": .string(item.id)])) == "unavailable", "\(tool)")
         let time = ContinuousClock.now - start
         #expect(time < .seconds(30), "\(tool)")
-        // Not before the program was asked to end, which is two times the grace before the limit.
-        if waits { #expect(time >= .seconds(1), "\(tool) \(time)") }
+        // What the call itself took. One that ends when asked is answered before the end by force would come; one
+        // that ignores the request is answered after the end by force, and inside the limit.
+        if how == "hangs" { #expect(time >= .seconds(2) && time < .seconds(4), "\(tool) \(time)") }
+        if how.contains("not stop") { #expect(time >= .seconds(4) && time < .seconds(6), "\(tool) \(time)") }
         #expect(try store.read().endpoints.first { $0.id == item.id }?.rememberLogin == true, "\(tool)")
         if how != "is not there" {
             let text = try String(contentsOf: home.url.appendingPathComponent("pid"), encoding: .utf8)
             let child = try #require(Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)))
-            #expect(kill(child, 0) != 0, "\(tool)")
+            let left = kill(child, 0) == 0
+            #expect(!left, "\(tool)")
+            // A stand-in that is left over does not stay behind.
+            if left { kill(child, SIGKILL) }
         }
     }
     // Other connections can be used again.
@@ -186,9 +203,14 @@ func aClearingThatDoesNotSucceedLeavesTheSettings(how: String) async throws {
     defer { (arguments + environment).forEach { free($0) } }
     var pid: pid_t = 0
     let start = ContinuousClock.now
-    #expect(posix_spawn(&pid, path, &actions, &attributes, arguments, environment) == 0)
+    // Without a program there is nothing to wait for, and no number to send a signal to.
+    try #require(posix_spawn(&pid, path, &actions, &attributes, arguments, environment) == 0)
+    try #require(pid > 0)
     _ = lock?.handOver()
     lock = nil
+    // spec-example: mcp-tools / the lock stays with the program that clears
+    // The running program has marked its standard input, which carries the lock: read from outside.
+    #expect(await home.wait(.seconds(30)) { marked(pid, STDIN_FILENO) == true }, "the mark on the standard input")
     var status: Int32 = 0
     let ended = await home.wait(.seconds(50)) { waitpid(pid, &status, WNOHANG) == pid }
     let time = ContinuousClock.now - start
@@ -201,6 +223,14 @@ func aClearingThatDoesNotSucceedLeavesTheSettings(how: String) async throws {
     #expect(time > .seconds(38) && time < .seconds(50), "\(time)")
     settings.release()
     #expect(await home.settled(item.id))
+}
+
+/// Whether an open file of another program of this user is marked as not passed on. Nil when it cannot be read.
+private func marked(_ pid: pid_t, _ descriptor: Int32) -> Bool? {
+    var info = vnode_fdinfo()
+    let size = Int32(MemoryLayout<vnode_fdinfo>.size)
+    guard proc_pidfdinfo(pid, descriptor, PROC_PIDFDVNODEINFO, &info, size) == size else { return nil }
+    return info.pfi.fi_status & UInt32(PROC_FP_CLEXEC) != 0
 }
 
 // spec-example: mcp-tools / fixed limit of the clearing
@@ -231,19 +261,20 @@ func aClearingThatDoesNotSucceedLeavesTheSettings(how: String) async throws {
     let switching = Task.detached {
         let other = home.store
         while !Task.isCancelled {
-            if let id = current.id, (try? other.remember(id, enabled: true)) != nil { current.count() }
+            if let id = current.id, (try? other.remember(id, enabled: true)) != nil { current.count(id) }
         }
     }
     defer { switching.cancel() }
-    // The clearing waits until remembering was switched on once more: in every round a write of the other program
-    // lies between the check and the removal.
+    // The clearing waits until remembering was switched on once more for this connection: in every round the other
+    // program is writing while the removal runs. A removal in two writes is caught by chance, not in every round:
+    // nothing of this test lies between the two writes.
     let api = API(
         store: store, launch: { _ in },
-        clear: { _, _ in
-            let before = current.written
+        clear: { id, _ in
+            let before = current.written(id)
             let end = ContinuousClock.now.advanced(by: .seconds(20))
-            while current.written == before, ContinuousClock.now < end { usleep(200) }
-            if current.written == before { throw VPNError.unavailable }
+            while current.written(id) == before, ContinuousClock.now < end { usleep(200) }
+            if current.written(id) == before { throw VPNError.unavailable }
         })
     for round in 1...60 {
         let item = try store.add("https://vpn.example.org/portal")
@@ -256,13 +287,13 @@ func aClearingThatDoesNotSucceedLeavesTheSettings(how: String) async throws {
 private final class Current: @unchecked Sendable {
     private let lock = NSLock()
     private var value: String?
-    private var writes = 0
+    private var writes: [String: Int] = [:]
     var id: String? {
         get { lock.withLock { value } }
         set { lock.withLock { value = newValue } }
     }
-    var written: Int { lock.withLock { writes } }
-    func count() { lock.withLock { writes += 1 } }
+    func written(_ id: String) -> Int { lock.withLock { writes[id, default: 0] } }
+    func count(_ id: String) { lock.withLock { writes[id, default: 0] += 1 } }
 }
 
 // spec-example: mcp-tools / a management tool while a connection checks the version
@@ -375,10 +406,20 @@ func theLoginProgramReportsBeforeItOpensADialog(open: Bool, outcome: AddOutcome,
         ("路徑只能有英文字母、數字與 . _ ~ - /", ["https://vpn.example.org/a%20b", "https://vpn.example.org/入口"], "https://vpn.example.org/a1._~-/b"),
         ("不能有連續的 /", ["https://vpn.example.org/a//b"], "https://vpn.example.org/a/b"),
         ("也不能有 . 與 .. 這種段落", ["https://vpn.example.org/a/../b", "https://vpn.example.org/./a"], "https://vpn.example.org/a..b"),
-        ("不能含有帳號、密碼", ["https://user:secret@vpn.example.org/", "https://user@vpn.example.org/"], "https://vpn.example.org/user"),
-        ("問號之後的參數", ["https://vpn.example.org/?next=1"], "https://vpn.example.org/next"),
-        ("# 之後的片段", ["https://vpn.example.org/#top"], "https://vpn.example.org/top"),
+        (
+            "不能含有帳號、密碼、問號之後的參數或 # 之後的片段。",
+            [
+                "https://user:secret@vpn.example.org/", "https://user@vpn.example.org/",
+                "https://vpn.example.org/?next=1", "https://vpn.example.org/#top",
+            ], "https://vpn.example.org/user/next/top"
+        ),
     ]
+    // The whole text, so that nothing added to it takes a rule back.
+    #expect(
+        Endpoint.rules
+            == "網址要以 https:// 開頭，最長 2048 個字元。主機要寫完整名稱（例如 vpn.example.org），只能有英文字母、數字、點與連字號，全長最多 253 個字元；"
+            + "每一段最多 63 個，不能是空的，也不能以連字號開頭或結尾，最後一段不能以數字開頭。也可以用 IPv4 位址。有連接埠時要在 1 到 65535 之間，前面不能補 0。"
+            + "路徑只能有英文字母、數字與 . _ ~ - /，不能有連續的 /，也不能有 . 與 .. 這種段落。不能含有帳號、密碼、問號之後的參數或 # 之後的片段。")
     for row in rows {
         #expect(Endpoint.rules.contains(row.reason), "\(row.reason)")
         for address in row.refused { #expect(throws: VPNError.invalidURL, "\(address)") { try Endpoint(address) } }

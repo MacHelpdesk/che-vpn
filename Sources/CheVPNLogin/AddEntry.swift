@@ -12,6 +12,9 @@ enum AddDialog {
         start.advanced(by: .seconds(120))
     }
 
+    /// What the dialog says before it asks again: every rule of the validation.
+    static var refusal: String { "剛才的網址無法使用。" + Endpoint.rules + "\n\n" }
+
     static func run() -> Never {
         // A caller that stopped reading must not end this program between storing and exiting.
         signal(SIGPIPE, SIG_IGN)
@@ -34,8 +37,7 @@ enum AddDialog {
     private static func ask(_ store: Store, until deadline: ContinuousClock.Instant) -> AddExit {
         var refused = ""
         while true {
-            let remaining = (deadline - .now) / .seconds(1)
-            guard remaining > 0 else { return .timedOut }
+            guard ContinuousClock.now < deadline else { return .timedOut }
             let alert = NSAlert()
             alert.messageText = "新增 VPN 連線"
             alert.informativeText =
@@ -48,21 +50,23 @@ enum AddDialog {
             alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
             alert.window.initialFirstResponder = field
             alert.window.level = .floating
-            let timer = Timer(timeInterval: remaining, repeats: false) { _ in
-                MainActor.assumeIsolated { NSApp.abortModal() }
+            // Looked at every second, not set once for the rest of the time: a timer stands still while the
+            // computer sleeps, and the clock of the deadline does not.
+            let timer = Timer(timeInterval: 1, repeats: true) { _ in
+                if ContinuousClock.now >= deadline { MainActor.assumeIsolated { NSApp.abortModal() } }
             }
             RunLoop.main.add(timer, forMode: .common)
             NSApp.activate()
             let response = alert.runModal()
             timer.invalidate()
-            // The timer can be late, after the computer slept for one: the time is looked at again.
+            // The person can submit in the second before the timer looks: the time is looked at again.
             if response == .abort || ContinuousClock.now >= deadline { return .timedOut }
             guard response == .alertFirstButtonReturn else { return .cancelled }
             guard let result = try? AddEntry.submit(field.stringValue, store: store) else { return .failed }
             switch result {
             case .added(let id), .existing(let id): print(id)
             case .limit: break
-            case .invalid: refused = "剛才的網址無法使用。" + Endpoint.rules + "\n\n"
+            case .invalid: refused = refusal
             }
             if let exit = result.exit { return exit }
         }

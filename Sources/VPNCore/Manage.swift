@@ -128,49 +128,110 @@ package enum AlarmedClearing {
 /// Runs the login program to clear the website data of one connection, for a limited time.
 struct Clearer: Sendable {
     let executable: URL
-    /// The whole time until the caller has its answer. Longer than the 30 seconds the program gives the clearing, and
-    /// below the 60 seconds a client waits by default.
+    /// By this time the caller has its answer. Longer than the 30 seconds the program gives the clearing, and below
+    /// the 60 seconds a client waits by default.
     var limit: Duration = .seconds(AlarmedClearing.seconds)
-    /// How long a program that was asked to end may take before it is ended by force, and how long the end by force
-    /// may take.
+    /// How long a program that was asked to end may take before it is ended by force, and how long is left after
+    /// that for the system to end it.
     var grace: Duration = .seconds(1)
-    /// When the program is asked to end, and when it is ended by force. Both lie inside the limit.
+    /// When the program is asked to end, and when it is ended by force. Both are counted from its start.
     var askAfter: Duration { limit - grace * 2 }
     var forceAfter: Duration { limit - grace }
 
-    /// Returns when the data is cleared. Nothing is known about the data when it throws.
+    /// Returns when the data is cleared. Nothing is known about the data when it throws. Either way the program has
+    /// ended by then.
     func run(_ id: String, holding lock: Lease) throws {
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = ["--forget", id]
-        // The program holds the lock as well. Should this process be ended now, no connection starts before the
-        // clearing is over.
-        process.standardInput = lock.handOver()
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        let ended = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in ended.signal() }
-        do { try process.run() } catch {
+        // The program holds the lock as well, as its standard input. Should this process be ended now, no connection
+        // starts before the clearing is over.
+        let input = lock.handOver().fileDescriptor
+        let start = ContinuousClock.now
+        guard let program = Child(executable, ["--forget", id], input: input) else {
             lock.takeBack()
             throw VPNError.unavailable
         }
-        func ends(within time: Duration) -> Bool {
-            guard ended.wait(timeout: .now() + time / .seconds(1)) == .success else { return false }
-            lock.takeBack()
-            return true
+        defer { lock.takeBack() }
+        if let status = program.end(by: start.advanced(by: askAfter)) {
+            guard status == .exited(0) else { throw VPNError.unavailable }
+            return
         }
-        if !ends(within: askAfter) {
-            process.terminate()
-            if !ends(within: grace) {
-                // Only a program that still runs: the number of one that has ended can belong to another program.
-                // Between this look and the signal a moment is left in which the program can end, which Foundation
-                // gives no way to close.
-                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-                _ = ends(within: grace)
-            }
-            throw VPNError.unavailable
+        program.signal(SIGTERM)
+        if program.end(by: start.advanced(by: forceAfter)) == nil {
+            program.signal(SIGKILL)
+            program.end()
         }
-        guard process.terminationReason == .exit, process.terminationStatus == 0 else { throw VPNError.unavailable }
+        throw VPNError.unavailable
+    }
+}
+
+/// A program this process started and collects itself. The number of a program belongs to it until it is collected,
+/// so a signal sent before that reaches this program or nobody. `Process` collects by itself, at a moment the caller
+/// does not know.
+struct Child {
+    enum Status: Equatable { case exited(Int32), signalled(Int32), lost }
+    private let pid: pid_t
+
+    /// Nil when the program cannot be started. It gets `input` as its standard input and no other open file, its own
+    /// process group as with `Process`, and no signal held back.
+    init?(_ executable: URL, _ arguments: [String], input: Int32) {
+        var actions: posix_spawn_file_actions_t?
+        guard posix_spawn_file_actions_init(&actions) == 0 else { return nil }
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        var attributes: posix_spawnattr_t?
+        guard posix_spawnattr_init(&attributes) == 0 else { return nil }
+        defer { posix_spawnattr_destroy(&attributes) }
+        var none = sigset_t()
+        sigemptyset(&none)
+        var changed = sigset_t()
+        sigemptyset(&changed)
+        for signal in [SIGALRM, SIGTERM, SIGINT, SIGHUP, SIGPIPE] { sigaddset(&changed, signal) }
+        let flags = POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT
+        guard posix_spawn_file_actions_adddup2(&actions, input, STDIN_FILENO) == 0,
+            posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0) == 0,
+            posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0,
+            posix_spawnattr_setsigmask(&attributes, &none) == 0,
+            posix_spawnattr_setsigdefault(&attributes, &changed) == 0,
+            posix_spawnattr_setpgroup(&attributes, 0) == 0,
+            posix_spawnattr_setflags(&attributes, Int16(flags)) == 0
+        else { return nil }
+        let words = ([executable.path] + arguments).map { strdup($0) } + [nil]
+        let environment = ProcessInfo.processInfo.environment.map { strdup($0.key + "=" + $0.value) } + [nil]
+        defer { (words + environment).forEach { free($0) } }
+        var started: pid_t = 0
+        guard posix_spawn(&started, executable.path, &actions, &attributes, words, environment) == 0,
+            started > 0
+        else { return nil }
+        pid = started
+    }
+
+    /// Only before the program was collected, which `end` does.
+    func signal(_ number: Int32) { kill(pid, number) }
+
+    /// Collects the program when it has ended by that instant. Nil when it still runs.
+    func end(by instant: ContinuousClock.Instant) -> Status? {
+        while true {
+            var status: Int32 = 0
+            let result = waitpid(pid, &status, WNOHANG)
+            if result == pid { return Self.read(status) }
+            if result < 0 && errno != EINTR { return .lost }
+            if ContinuousClock.now >= instant { return nil }
+            usleep(10_000)
+        }
+    }
+
+    /// Waits for the end of the program and collects it. For a program that was ended by force.
+    @discardableResult
+    func end() -> Status {
+        while true {
+            var status: Int32 = 0
+            let result = waitpid(pid, &status, 0)
+            if result == pid { return Self.read(status) }
+            if result < 0 && errno != EINTR { return .lost }
+        }
+    }
+
+    private static func read(_ status: Int32) -> Status {
+        let signal = status & 0x7f
+        return signal == 0 ? .exited((status >> 8) & 0xff) : .signalled(signal)
     }
 }
 

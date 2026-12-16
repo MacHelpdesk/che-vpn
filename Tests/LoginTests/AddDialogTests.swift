@@ -2,6 +2,7 @@ import AppKit
 import Testing
 
 @testable import CheVPNLogin
+@testable import VPNCore
 
 // spec-example: mcp-tools / fixed limits of adding
 @MainActor
@@ -13,4 +14,10 @@ import Testing
     let items = MainMenu.make().items.compactMap(\.submenu).flatMap(\.items)
     let paste = items.first { $0.action == Selector(("paste:")) }
     #expect(paste?.keyEquivalent == "v" && paste?.keyEquivalentModifierMask == .command)
+}
+
+// spec-example: mcp-tools / reasons an address is not accepted
+@MainActor
+@Test func theDialogShowsEveryRuleWhenItAsksAgain() {
+    #expect(AddDialog.refusal.contains(Endpoint.rules))
 }
