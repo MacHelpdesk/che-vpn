@@ -6,6 +6,7 @@
 - [x] 1.4 A removal is completed while another program keeps switching remembering on; marker `spec-example: mcp-tools / remembering is switched on again and again during a removal`. Verified by the test failing with two writes. Requirement: The sign-in preference tools do what the terminal commands do.
 - [x] 1.5 Checking another connection is refused during a clearing; marker `spec-example: mcp-tools / a connection starts while website data is being cleared`. Verified by `swift test`. Requirement: The sign-in preference tools do what the terminal commands do.
 - [x] 1.6 The version check of `vpn_connect` concerns only its own connection; marker `spec-example: mcp-tools / a management tool while a connection checks the version`. Verified by `swift test`. Requirement: The sign-in preference tools do what the terminal commands do.
+- [x] 1.7 The real login program clears the data of one connection and leaves that of another (issue #28: it crashed every time, because asking for the identifiers does not set up WebKit); marker `spec-example: mcp-tools / the website data is gone`. Verified by the test failing without the line that sets up WebKit. Requirement: The sign-in preference tools do what the terminal commands do.
 
 ## 2. Adding
 

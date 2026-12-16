@@ -80,6 +80,37 @@ private final class Home: Sendable {
     #expect((await again.call("vpn_" + command, ["profile_id": .string(item.id)])).isError != true)
 }
 
+// spec-example: mcp-tools / the website data is gone
+@Test(arguments: ["forget", "remove"], [true, false])
+func theRealLoginProgramClearsTheWebsiteData(command: String, stored: Bool) async throws {
+    let home = try Home()
+    let store = home.store
+    let item = try store.add("https://vpn.example.org/portal")
+    let other = try store.add("https://other.example.org/")
+    for id in [item.id, other.id] { try store.remember(id, enabled: true) }
+    // Where WebKit keeps the data of this program, one directory for each connection.
+    let data = home.url.appendingPathComponent("Library/WebKit/che-vpn-login/WebsiteDataStore")
+    func directory(_ entry: Endpoint) -> URL { data.appendingPathComponent(entry.key.uuidString.lowercased()) }
+    for entry in stored ? [item, other] : [other] {
+        let cookies = directory(entry).appendingPathComponent("Cookies")
+        try FileManager.default.createDirectory(at: cookies, withIntermediateDirectories: true)
+        try Data("signed in".utf8).write(to: cookies.appendingPathComponent("Cookies.binarycookies"))
+    }
+    let process = Process()
+    process.executableURL = products.appendingPathComponent("che-vpn")
+    process.arguments = [command, item.id]
+    process.environment = home.environment
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    process.waitUntilExit()
+    #expect(process.terminationStatus == 0)
+    #expect(!FileManager.default.fileExists(atPath: directory(item).path))
+    #expect(FileManager.default.fileExists(atPath: directory(other).appendingPathComponent("Cookies/Cookies.binarycookies").path))
+    let entry = try store.read().endpoints.first { $0.id == item.id }
+    #expect(command == "forget" ? entry?.rememberLogin == false && entry?.askOnFirstLogin == false : entry == nil)
+}
+
 // spec-example: mcp-tools / the clearing program does not end
 @Test(arguments: ["hangs", "does not stop when asked to", "fails", "is ended by a signal", "is not there"])
 func aClearingThatDoesNotSucceedLeavesTheSettings(how: String) async throws {

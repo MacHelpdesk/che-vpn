@@ -277,6 +277,20 @@ No executable check: that the open dialog closes when its time is over, the text
 | `forget` | `busy` | preference `remember` | succeeds |
 | `remove` | `busy` | the connection is listed, preference `remember` | succeeds |
 
+#### Scenario: The login program clears the website data
+
+- **WHEN** `forget` or `remove` is run with the real login program on a connection that remembers its sign-in, while another connection has website data too
+- **THEN** the command succeeds, the data of the connection is gone and the data of the other one is still there
+
+##### Example: the website data is gone
+
+| Command | The connection has website data | Afterwards |
+| ------- | ------------------------------- | ---------- |
+| `forget` | yes | preference `private` |
+| `forget` | no | preference `private` |
+| `remove` | yes | the connection is gone |
+| `remove` | no | the connection is gone |
+
 #### Scenario: The clearing does not succeed
 
 - **WHEN** the program that clears the website data does what the Example lists
