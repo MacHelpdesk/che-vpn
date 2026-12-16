@@ -55,7 +55,8 @@ enum AddDialog {
             NSApp.activate()
             let response = alert.runModal()
             timer.invalidate()
-            if response == .abort { return .timedOut }
+            // The timer can be late, after the computer slept for one: the time is looked at again.
+            if response == .abort || ContinuousClock.now >= deadline { return .timedOut }
             guard response == .alertFirstButtonReturn else { return .cancelled }
             guard let result = try? AddEntry.submit(field.stringValue, store: store) else { return .failed }
             switch result {

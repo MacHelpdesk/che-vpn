@@ -107,18 +107,36 @@ package enum AlarmedClearing {
     /// For the first moment of the program. A signal ends it also when it is stuck, and the time does not follow the
     /// clock of the computer.
     package static func begin() {
+        keepToItself(STDIN_FILENO)
         signal(SIGALRM, SIG_DFL)
+        // A program can be started with the signal held back. Then the alarm would never end this one.
+        var alarms = sigset_t()
+        sigemptyset(&alarms)
+        sigaddset(&alarms, SIGALRM)
+        sigprocmask(SIG_UNBLOCK, &alarms, nil)
         alarm(UInt32(seconds))
+    }
+
+    /// The lock is the standard input of the program. Nothing the program starts gets it: the lock is free when this
+    /// program has ended, whatever it started.
+    package static func keepToItself(_ descriptor: Int32) {
+        let flags = fcntl(descriptor, F_GETFD)
+        if flags >= 0 { _ = fcntl(descriptor, F_SETFD, flags | FD_CLOEXEC) }
     }
 }
 
 /// Runs the login program to clear the website data of one connection, for a limited time.
 struct Clearer: Sendable {
     let executable: URL
-    /// Longer than the 30 seconds the program gives the clearing, and below the 60 seconds a client waits by default.
+    /// The whole time until the caller has its answer. Longer than the 30 seconds the program gives the clearing, and
+    /// below the 60 seconds a client waits by default.
     var limit: Duration = .seconds(AlarmedClearing.seconds)
-    /// How long a program that was asked to end may take, before it is ended by force.
-    var grace: Duration = .seconds(2)
+    /// How long a program that was asked to end may take before it is ended by force, and how long the end by force
+    /// may take.
+    var grace: Duration = .seconds(1)
+    /// When the program is asked to end, and when it is ended by force. Both lie inside the limit.
+    var askAfter: Duration { limit - grace * 2 }
+    var forceAfter: Duration { limit - grace }
 
     /// Returns when the data is cleared. Nothing is known about the data when it throws.
     func run(_ id: String, holding lock: Lease) throws {
@@ -141,10 +159,13 @@ struct Clearer: Sendable {
             lock.takeBack()
             return true
         }
-        if !ends(within: limit) {
+        if !ends(within: askAfter) {
             process.terminate()
             if !ends(within: grace) {
-                kill(process.processIdentifier, SIGKILL)
+                // Only a program that still runs: the number of one that has ended can belong to another program.
+                // Between this look and the signal a moment is left in which the program can end, which Foundation
+                // gives no way to close.
+                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
                 _ = ends(within: grace)
             }
             throw VPNError.unavailable

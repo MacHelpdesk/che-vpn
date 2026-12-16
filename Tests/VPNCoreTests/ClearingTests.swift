@@ -134,11 +134,15 @@ func aClearingThatDoesNotSucceedLeavesTheSettings(how: String) async throws {
     let clearer = Clearer(
         executable: how == "is not there" ? home.url.appendingPathComponent("absent") : program,
         limit: .seconds(how.contains("not stop") || how == "hangs" ? 2 : 60), grace: .milliseconds(500))
+    let waits = how.contains("not stop") || how == "hangs"
     for tool in ["vpn_forget", "vpn_remove"] {
         let api = API(store: store, launch: { _ in }, clear: { try clearer.run($0, holding: $1) })
         let start = ContinuousClock.now
         #expect(code(await api.call(tool, ["profile_id": .string(item.id)])) == "unavailable", "\(tool)")
-        #expect(ContinuousClock.now - start < .seconds(30), "\(tool)")
+        let time = ContinuousClock.now - start
+        #expect(time < .seconds(30), "\(tool)")
+        // Not before the program was asked to end, which is two times the grace before the limit.
+        if waits { #expect(time >= .seconds(1), "\(tool) \(time)") }
         #expect(try store.read().endpoints.first { $0.id == item.id }?.rememberLogin == true, "\(tool)")
         if how != "is not there" {
             let text = try String(contentsOf: home.url.appendingPathComponent("pid"), encoding: .utf8)
@@ -159,28 +163,64 @@ func aClearingThatDoesNotSucceedLeavesTheSettings(how: String) async throws {
     // Something holds the settings, so the program is stuck before it looks at the website data. Nobody ends it.
     let settings = try Lease(home.settings.appendingPathComponent("control.lock"))
     var lock: Lease? = try Lease(home.settings.appendingPathComponent("check.lock"))
-    let process = Process()
-    process.executableURL = products.appendingPathComponent("che-vpn-login")
-    process.arguments = ["--forget", item.id]
-    process.environment = home.environment
-    process.standardInput = lock?.handOver()
-    process.standardOutput = FileHandle.nullDevice
-    process.standardError = FileHandle.nullDevice
+    // Started with the alarm signal held back, as a program can be: the alarm still ends it. This process stays, which
+    // changes nothing: the program never looks at the one that started it.
+    let path = products.appendingPathComponent("che-vpn-login").path
+    var actions: posix_spawn_file_actions_t?
+    posix_spawn_file_actions_init(&actions)
+    defer { posix_spawn_file_actions_destroy(&actions) }
+    posix_spawn_file_actions_adddup2(&actions, try #require(lock).descriptor, STDIN_FILENO)
+    for descriptor in [STDOUT_FILENO, STDERR_FILENO] {
+        posix_spawn_file_actions_addopen(&actions, descriptor, "/dev/null", O_WRONLY, 0)
+    }
+    var attributes: posix_spawnattr_t?
+    posix_spawnattr_init(&attributes)
+    defer { posix_spawnattr_destroy(&attributes) }
+    var held = sigset_t()
+    sigemptyset(&held)
+    sigaddset(&held, SIGALRM)
+    posix_spawnattr_setsigmask(&attributes, &held)
+    posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT))
+    let arguments = [path, "--forget", item.id].map { strdup($0) } + [nil]
+    let environment = home.environment.map { strdup($0.key + "=" + $0.value) } + [nil]
+    defer { (arguments + environment).forEach { free($0) } }
+    var pid: pid_t = 0
     let start = ContinuousClock.now
-    try process.run()
+    #expect(posix_spawn(&pid, path, &actions, &attributes, arguments, environment) == 0)
+    _ = lock?.handOver()
     lock = nil
-    let ended = await home.wait(.seconds(70)) { !process.isRunning }
+    var status: Int32 = 0
+    let ended = await home.wait(.seconds(50)) { waitpid(pid, &status, WNOHANG) == pid }
     let time = ContinuousClock.now - start
-    if !ended { kill(process.processIdentifier, SIGKILL) }
-    #expect(ended && process.terminationReason == .uncaughtSignal && process.terminationStatus == SIGALRM)
-    #expect(time > .seconds(38), "\(time)")
+    if !ended {
+        kill(pid, SIGKILL)
+        waitpid(pid, &status, 0)
+    }
+    // Ended by a signal, and the signal is the alarm.
+    #expect(ended && status & 0x7f == SIGALRM, "\(status)")
+    #expect(time > .seconds(38) && time < .seconds(50), "\(time)")
     settings.release()
     #expect(await home.settled(item.id))
 }
 
 // spec-example: mcp-tools / fixed limit of the clearing
 @Test func theClearingHasFortySeconds() {
-    #expect(Clearer(executable: URL(fileURLWithPath: "/usr/bin/true")).limit == .seconds(40))
+    let clearer = Clearer(executable: URL(fileURLWithPath: "/usr/bin/true"))
+    #expect(clearer.askAfter == .seconds(38))
+    #expect(clearer.forceAfter == .seconds(39))
+    #expect(clearer.limit == .seconds(40))
+    #expect(AlarmedClearing.seconds == 40)
+}
+
+// spec-example: mcp-tools / the lock stays with the program that clears
+@Test func whatTheClearingProgramStartsDoesNotGetTheLock() throws {
+    var ends: [Int32] = [0, 0]
+    #expect(pipe(&ends) == 0)
+    defer { ends.forEach { close($0) } }
+    #expect(fcntl(ends[0], F_GETFD) & FD_CLOEXEC == 0)
+    AlarmedClearing.keepToItself(ends[0])
+    #expect(fcntl(ends[0], F_GETFD) & FD_CLOEXEC != 0)
+    #expect(fcntl(ends[1], F_GETFD) & FD_CLOEXEC == 0)
 }
 
 // spec-example: mcp-tools / remembering is switched on again and again during a removal
@@ -191,11 +231,20 @@ func aClearingThatDoesNotSucceedLeavesTheSettings(how: String) async throws {
     let switching = Task.detached {
         let other = home.store
         while !Task.isCancelled {
-            if let id = current.id { try? other.remember(id, enabled: true) }
+            if let id = current.id, (try? other.remember(id, enabled: true)) != nil { current.count() }
         }
     }
     defer { switching.cancel() }
-    let api = API(store: store, launch: { _ in }, clear: { _, _ in })
+    // The clearing waits until remembering was switched on once more: in every round a write of the other program
+    // lies between the check and the removal.
+    let api = API(
+        store: store, launch: { _ in },
+        clear: { _, _ in
+            let before = current.written
+            let end = ContinuousClock.now.advanced(by: .seconds(20))
+            while current.written == before, ContinuousClock.now < end { usleep(200) }
+            if current.written == before { throw VPNError.unavailable }
+        })
     for round in 1...60 {
         let item = try store.add("https://vpn.example.org/portal")
         try store.remember(item.id, enabled: true)
@@ -207,10 +256,13 @@ func aClearingThatDoesNotSucceedLeavesTheSettings(how: String) async throws {
 private final class Current: @unchecked Sendable {
     private let lock = NSLock()
     private var value: String?
+    private var writes = 0
     var id: String? {
         get { lock.withLock { value } }
         set { lock.withLock { value = newValue } }
     }
+    var written: Int { lock.withLock { writes } }
+    func count() { lock.withLock { writes += 1 } }
 }
 
 // spec-example: mcp-tools / a management tool while a connection checks the version
@@ -220,14 +272,39 @@ private final class Current: @unchecked Sendable {
     let connecting = try store.add("https://vpn.example.org/portal")
     let other = try store.add("https://other.example.org/")
     try store.setProtocol(connecting.id, to: .pulse)
-    #expect(try store.request(.connect, id: connecting.id).launch != nil)
+    // The check of vpn_connect itself, held open until the other calls are answered.
+    let check = Gate()
+    let api = API(
+        store: store, launch: { _ in },
+        preflight: { _, _ in
+            check.enter()
+            while !check.isOpen { try await Task.sleep(for: .milliseconds(10)) }
+        },
+        clear: { _, _ in })
+    let connect = Task { await api.call("vpn_connect", ["profile_id": .string(connecting.id)]) }
+    defer { check.open() }
+    #expect(await home.wait { check.entered })
     #expect(try store.read().session?.phase == .checkingPulse)
-    let api = API(store: store, launch: { _ in })
     for tool in ["vpn_forget", "vpn_remove"] {
         #expect(code(await api.call(tool, ["profile_id": .string(connecting.id)])) == "busy", "\(tool)")
     }
+    try store.remember(other.id, enabled: true)
     #expect(code(await api.call("vpn_forget", ["profile_id": .string(other.id)])) == "forgotten")
+    try store.remember(other.id, enabled: true)
     #expect(code(await api.call("vpn_remove", ["profile_id": .string(other.id)])) == "removed")
+    // The check was running all that time, and the connection goes on after it.
+    #expect(try store.read().session?.phase == .checkingPulse)
+    check.open()
+    #expect((await connect.value).isError != true)
+}
+private final class Gate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var inside = false
+    private var opened = false
+    var entered: Bool { lock.withLock { inside } }
+    var isOpen: Bool { lock.withLock { opened } }
+    func enter() { lock.withLock { inside = true } }
+    func open() { lock.withLock { opened = true } }
 }
 
 // spec-example: mcp-tools / the login program before its dialog opens
@@ -280,25 +357,25 @@ func theLoginProgramReportsBeforeItOpensADialog(open: Bool, outcome: AddOutcome,
     }
     #expect(name(253).utf8.count == 253 && name(254).utf8.count == 254)
     let rows: [(reason: String, refused: [String], accepted: String)] = [
-        ("https:// 開頭", ["http://vpn.example.org/", "vpn.example.org", ""], "https://vpn.example.org/"),
-        ("2048 個字元", [long], String(long.prefix(2048))),
-        ("完整名稱", ["https://vpn/"], "https://vpn.example.org/"),
+        ("網址要以 https:// 開頭", ["http://vpn.example.org/", "vpn.example.org", ""], "https://vpn.example.org/"),
+        ("最長 2048 個字元", [long], String(long.prefix(2048))),
+        ("主機要寫完整名稱", ["https://vpn/"], "https://vpn.example.org/"),
         ("全長最多 253 個字元", ["https://\(name(254))/"], "https://\(name(253))/"),
         ("每一段最多 63 個", ["https://\(String(repeating: "a", count: 64)).example.org/"], "https://\(String(repeating: "a", count: 63)).example.org/"),
         ("不能是空的", ["https://vpn..example.org/", "https://vpn.example.org./", "https://.example.org/"], "https://vpn.example.org/"),
         ("最後一段不能以數字開頭", ["https://vpn.example.1a/", "https://vpn.example.123/"], "https://vpn.1a.example/"),
         (
-            "英文字母、數字、點與連字號", ["https://vpn_a.example.org/", "https://入口.example.org/"],
+            "只能有英文字母、數字、點與連字號", ["https://vpn_a.example.org/", "https://入口.example.org/"],
             "https://vpn-a1.example.org/"
         ),
-        ("以連字號開頭或結尾", ["https://-vpn.example.org/", "https://vpn-.example.org/"], "https://v-p-n.example.org/"),
-        ("IPv4 位址", ["https://10.0.0.300/", "https://10.0.1/", "https://[::1]/"], "https://10.0.0.1/"),
-        ("1 到 65535", ["https://vpn.example.org:0/", "https://vpn.example.org:65536/"], "https://vpn.example.org:65535/"),
-        ("不能補 0", ["https://vpn.example.org:0443/"], "https://vpn.example.org:443/"),
+        ("也不能以連字號開頭或結尾", ["https://-vpn.example.org/", "https://vpn-.example.org/"], "https://v-p-n.example.org/"),
+        ("也可以用 IPv4 位址", ["https://10.0.0.300/", "https://10.0.1/", "https://[::1]/"], "https://10.0.0.1/"),
+        ("要在 1 到 65535 之間", ["https://vpn.example.org:0/", "https://vpn.example.org:65536/"], "https://vpn.example.org:65535/"),
+        ("前面不能補 0", ["https://vpn.example.org:0443/"], "https://vpn.example.org:443/"),
         ("路徑只能有英文字母、數字與 . _ ~ - /", ["https://vpn.example.org/a%20b", "https://vpn.example.org/入口"], "https://vpn.example.org/a1._~-/b"),
-        ("連續的 /", ["https://vpn.example.org/a//b"], "https://vpn.example.org/a/b"),
-        (". 與 ..", ["https://vpn.example.org/a/../b", "https://vpn.example.org/./a"], "https://vpn.example.org/a..b"),
-        ("帳號、密碼", ["https://user:secret@vpn.example.org/", "https://user@vpn.example.org/"], "https://vpn.example.org/user"),
+        ("不能有連續的 /", ["https://vpn.example.org/a//b"], "https://vpn.example.org/a/b"),
+        ("也不能有 . 與 .. 這種段落", ["https://vpn.example.org/a/../b", "https://vpn.example.org/./a"], "https://vpn.example.org/a..b"),
+        ("不能含有帳號、密碼", ["https://user:secret@vpn.example.org/", "https://user@vpn.example.org/"], "https://vpn.example.org/user"),
         ("問號之後的參數", ["https://vpn.example.org/?next=1"], "https://vpn.example.org/next"),
         ("# 之後的片段", ["https://vpn.example.org/#top"], "https://vpn.example.org/top"),
     ]
@@ -310,7 +387,7 @@ func theLoginProgramReportsBeforeItOpensADialog(open: Bool, outcome: AddOutcome,
 }
 
 // spec-example: mcp-tools / a lock after its holder is done
-@Test func aLockIsFreeWhenItsHolderIsDone() throws {
+@Test func aLockIsFreeWhenItsHolderIsDone() async throws {
     let home = try Home()
     _ = try home.store.read()
     let file = home.settings.appendingPathComponent("check.lock")
@@ -331,7 +408,8 @@ func theLoginProgramReportsBeforeItOpensADialog(open: Bool, outcome: AddOutcome,
     lease = nil
     #expect(!free(), "handed to a program that may still run")
     close(other)
-    #expect(free(), "that program has ended")
+    // Nothing unlocks this one. A program another test is starting has a copy for an instant.
+    #expect(await home.wait { free() }, "that program has ended")
 
     lease = try Lease(file, wait: false)
     other = copy(of: lease!)
