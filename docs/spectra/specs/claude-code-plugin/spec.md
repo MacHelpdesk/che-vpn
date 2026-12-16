@@ -184,6 +184,7 @@ No executable check: that the release of the publisher passes these checks needs
 | Environment |
 | ----------- |
 | an exported function with the name of a tool the launcher uses |
+| exported functions with the names of the tools of the process that holds the lock |
 | `BASH_ENV` with a file that defines such a function |
 
 #### Scenario: The release is downloaded
@@ -217,9 +218,9 @@ No executable check: that the release of the publisher passes these checks needs
 ---
 ### Requirement: The launcher replaces only what Che VPN installed
 
-The launcher SHALL use the layout of `make install`: a directory `che-vpn-build-` followed by sixteen hexadecimal digits in `~/.local/libexec`, the link `~/.local/libexec/che-vpn` to it, and the link `~/.local/bin/che-vpn` to the program. It SHALL replace these two links only when they are missing or point to such an installation, and SHALL decide this before it runs, downloads or changes anything; something else in their place SHALL NOT be run either, even when it says that it is a version that is new enough. The links SHALL be recognised whatever characters the path of the home directory has: the launcher SHALL read that path as `make install` writes it, without empty and `.` parts, with `..` and with a line break at the end of a name, and `make install` SHALL recognise the links of the launcher in turn. A directory of the same name that exists already SHALL pass the same checks of signatures and versions before it is used, and SHALL be refused when it is a link or when another account owns or can write anything in it; this SHALL be known before any program in it is run. Before the launcher runs the installed program for the first time, be it only to ask for its version, and before it installs, it SHALL check that no other account owns or can write `~/.local`, `~/.local/bin`, `~/.local/libexec` or anything in the active build directory, which SHALL hold no link, by permissions or by access rules, and that no other account can exchange an item on the way to them: it SHALL follow each path from the root through every link and check each directory it passes, also the one it goes up from for a part `..`. The system counts as trusted, and so does a directory on the way that is like `/tmp`, in which accounts can change only their own items; the home directory SHALL NOT be like that, because others could make what is missing in it. A disk on which owners are ignored, or on which this computer makes up owners and permissions (SMB, WebDAV, AFP, FAT, exFAT), SHALL count as changeable by others. The launcher SHALL check the same path that the system uses, also when a name ends with a line break. A rule that denies something, gives rights to the person, or lets others only read SHALL NOT stop the launcher. When a check itself fails, the place SHALL count as changeable. The message SHALL name the place and say how to take the permission away, whatever the language of the person; for a link that leads nowhere it SHALL say so. Otherwise it SHALL end with exit status 1, run nothing and install nothing. It SHALL NOT ask for a signature of an installed program, because one built with `make install` has none of the publisher.
+The launcher SHALL use the layout of `make install`: a directory `che-vpn-build-` followed by sixteen hexadecimal digits in `~/.local/libexec`, the link `~/.local/libexec/che-vpn` to it, and the link `~/.local/bin/che-vpn` to the program. It SHALL replace these two links only when they are missing or point to such an installation, and SHALL decide this before it runs, downloads or changes anything; something else in their place SHALL NOT be run either, even when it says that it is a version that is new enough. The links SHALL be recognised whatever characters the path of the home directory has: the launcher SHALL read that path as `make install` writes it, without empty and `.` parts, with `..` and with a line break at the end of a name, and `make install` SHALL recognise the links of the launcher in turn. A directory of the same name that exists already SHALL pass the same checks of signatures and versions before it is used, and SHALL be refused when it is a link or when another account owns or can write anything in it; this SHALL be known before any program in it is run. Before the launcher runs the installed program for the first time, be it only to ask for its version, and before it installs, it SHALL check that no other account owns or can write `~/.local`, `~/.local/bin`, `~/.local/libexec` or anything in the active build directory, which SHALL hold no link and no other disk, by permissions or by access rules, and that no other account can exchange an item on the way to them: it SHALL follow each path from the root through every link and check each directory it passes, also the one it goes up from for a part `..`. The system counts as trusted, and so does a directory on the way that is like `/tmp`, in which accounts can change only their own items; the home directory SHALL NOT be like that, because others could make what is missing in it. Only APFS, HFS and NFS disks and the places where homes from a server are mounted, with owners kept, SHALL count as keeping owners; every other kind of disk, on which this computer or a program makes up owners and permissions (SMB, WebDAV, AFP, FAT, exFAT, FUSE), SHALL count as changeable by others. The launcher SHALL check the same path that the system uses, also when a name ends with a line break. A rule that denies something, gives rights to the person, or lets others only read SHALL NOT stop the launcher. When a check itself fails, the place SHALL count as changeable. The message SHALL name the place and say how to take the permission away, whatever the language of the person; for a link that leads nowhere it SHALL say so. Otherwise it SHALL end with exit status 1, run nothing and install nothing. It SHALL NOT ask for a signature of an installed program, because one built with `make install` has none of the publisher.
 
-The change SHALL take effect in one step: when it fails, the version that was active before stays active, and no link is left that was not there before. Only one launcher at a time SHALL change the installation, and a version that another one installed meanwhile SHALL stay when it is the same or a newer one. The lock SHALL be free again soon after its launcher ends, however it ends, also when a program that the launcher started is still running; its empty file `~/.local/libexec/.che-vpn-install.lock` stays.
+The change SHALL take effect in one step: when it fails, the version that was active before stays active, and no link is left that was not there before. The link of the command SHALL therefore be made before the new version can be reached by any link. Only one launcher at a time SHALL change the installation, and a version that another one installed meanwhile SHALL stay when it is the same or a newer one. The lock SHALL be free again soon after its launcher ends, however it ends, also when a program that the launcher started is still running; but it SHALL stay taken while a program that moves something into place still runs. When the lock cannot be taken at all, the message SHALL say so and not name another launcher; its empty file `~/.local/libexec/.che-vpn-install.lock` stays.
 
 #### Scenario: Something else is in the place of a link
 
@@ -291,14 +292,15 @@ The change SHALL take effect in one step: when it fails, the version that was ac
 
 #### Scenario: Links are left over
 
-- **WHEN** the two links lead to the directory of this release, which is not there, and they could not be replaced
-- **THEN** the release is installed in that directory, the links stay as they are and the new version is started
+- **WHEN** links lead to the directory of this release, which is not there
+- **THEN** the result is the one of the Example, and links that lead there are not replaced
 
 ##### Example: links left over
 
 | Before | Started | Links afterwards |
 | ------ | ------- | ---------------- |
 | only the links of the release that is downloaded | 0.4.0 | as before |
+| only the link of the version, and the link of the command cannot be made | nothing, exit status 1 | as before, leading nowhere |
 
 #### Scenario: A link leads nowhere
 
@@ -361,12 +363,13 @@ The change SHALL take effect in one step: when it fails, the version that was ac
 | a directory with a line break at the end of its name, which `~/.local` links to |
 | a directory that a link from `~/.local` goes up from with `..` |
 | a directory whose name is that of the home directory with a vertical bar added, which `~/.local/bin` links into |
+| a disk mounted inside the active build directory |
 | `~/.local`, on a disk that ignores owners |
 
 #### Scenario: A launcher is killed
 
 - **WHEN** a launcher is ended with KILL in the situation of the Example
-- **THEN** the lock is free again within five seconds without another launcher, and the next launcher installs without waiting
+- **THEN** the lock is free again within fifteen seconds without another launcher, and the next launcher starts 0.4.0 without waiting
 
 ##### Example: a launcher is killed
 
@@ -374,6 +377,18 @@ The change SHALL take effect in one step: when it fails, the version that was ac
 | --------- | ---------- |
 | it waits for the lock, which another program holds until it ends | the next launcher installs and starts 0.4.0 |
 | it holds the lock, and a program that it started keeps running | the next launcher installs and starts 0.4.0 |
+| the program that replaces the link of the version is still running | the lock stays taken until that program ends, and the link is then the new one |
+
+#### Scenario: The lock cannot be taken
+
+- **WHEN** the launcher has to install and the lock cannot be taken for a reason other than another launcher
+- **THEN** it ends with exit status 1, installs nothing and says that the installation directory cannot be locked
+
+##### Example: the lock cannot be taken
+
+| Lock file |
+| --------- |
+| exists, and cannot be read |
 
 #### Scenario: The disk is of another kind
 
@@ -389,6 +404,10 @@ The change SHALL take effect in one step: when it fails, the version that was ac
 | a server with NFS | `nfs, nodev` | yes |
 | a server with SMB, with a space in its name | `smbfs, nodev` | no |
 | a server with WebDAV | `webdav, nodev` | no |
+| a server with AFP | `afpfs, nodev` | no |
+| a disk with FAT | `msdos, local` | no |
+| a disk with exFAT | `exfat, local` | no |
+| a FUSE disk | `macfuse, nodev` | no |
 | an external one | `hfs, local, noowners` | no |
 | an external one | `hfs, noowners, local` | no |
 | one that the system does not list | none | no |
