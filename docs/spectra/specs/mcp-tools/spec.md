@@ -77,13 +77,13 @@ The six tools added for managing connections SHALL carry the hints of the Exampl
 
 The 45 seconds are below the 60 seconds after which Codex gives up on a tool call by default (https://developers.openai.com/codex/config-reference, `mcp_servers.<id>.tool_timeout_sec`, read 2026-12-15), so a client is answered before it stops waiting.
 
-The dialog SHALL accept the paste shortcut, SHALL say that a VPN entry is being added, SHALL accept an address only under the rules of the terminal command `add`, SHALL name every reason for which an address is not accepted and ask again, and SHALL close by itself 120 seconds after it opened, also when the clock of the computer is set in that time. Only one add dialog SHALL be open at a time: the program holds the lock file `add.lock` in the settings directory while its dialog is open, and a second program that cannot take the lock SHALL end at once and report that another dialog is open.
+The dialog SHALL accept the paste shortcut, SHALL say that a VPN entry is being added, SHALL accept an address only under the rules of the terminal command `add`, SHALL name every reason for which an address is not accepted and ask again, and SHALL close by itself 120 seconds after it opened, also when the clock of the computer is set in that time. An address that is submitted after that time SHALL NOT be stored. Only one add dialog SHALL be open at a time: the program holds the lock file `add.lock` in the settings directory while its dialog is open, and a second program that cannot take the lock SHALL end at once and report that another dialog is open.
 
 The login program and the server SHALL use one list of exit statuses. An outcome SHALL be read from the exit status only when the program ended by itself; a program ended by a signal SHALL be reported as `unavailable`.
 
 The program started for `vpn_add` SHALL use the settings directory of the process that started it. A reply `unavailable` SHALL NOT claim that the settings are unchanged, because the outcome of the program is then unknown.
 
-No executable check: that the open dialog closes when its time is over, the text of the dialog apart from the reasons, the question it asks again, its place in front of other windows and that it keeps the lock for as long as it is open need a window of the login program and are reviewed by reading Sources/CheVPNLogin/AddEntry.swift. The lock itself, the length of both waits and the paste shortcut of the menu are covered by the Examples below. The decision the dialog makes and the outcomes it reports are covered by the Examples below.
+No executable check: that the open dialog closes when its time is over, that an address submitted after that time is not stored, with which exit status the program ends once its dialog was open, the text of the dialog apart from the reasons, the question it asks again, its place in front of other windows and that it keeps the lock for as long as it is open need a window of the login program and are reviewed by reading Sources/CheVPNLogin/AddEntry.swift. The lock itself, the length of both waits and the paste shortcut of the menu are covered by the Examples below. The decision the dialog makes and the exit status that belongs to each outcome are covered by the Examples below.
 
 #### Scenario: The add program reports an outcome
 
@@ -242,7 +242,7 @@ No executable check: that the open dialog closes when its time is over, the text
 ---
 ### Requirement: The sign-in preference tools do what the terminal commands do
 
-`vpn_preference` SHALL report the preference of a connection as `ask`, `remember` or `private` in the field `preference` of the reply and SHALL change nothing. `vpn_remember` SHALL switch the preference to `remember`. `vpn_forget` SHALL, when the connection remembers its sign-in, clear the website data of that connection through the login program and then switch the preference to `private`; when it does not, it SHALL only switch the preference to `private`. `vpn_remove` SHALL do what `vpn_forget` does when the connection remembers its sign-in, and then remove the connection. A connection that is neither disconnected nor failed SHALL be reported as `busy` by `vpn_remember`, `vpn_forget` and `vpn_remove`, and nothing SHALL change. An identifier that is not configured SHALL be reported as `notFound`. From the check that the connection is not in use until the preference is written or the connection is removed, `vpn_forget` and `vpn_remove` SHALL keep every connection from starting and from being checked: a request to connect or to check any connection in that time SHALL be reported as `busy`. Whether website data has to be cleared SHALL be decided from the preference read inside that time. The change of the settings SHALL be a single write, so that a preference changed by another program in that time cannot stop it half-way. They SHALL themselves be reported as `busy` while `vpn_check` or another such change is running. The version check that `vpn_connect` makes at its start is a part of that connection: it makes the connection busy, and no other one. A change that was written SHALL be reported as done even when the status of the connection can no longer be read for the reply. When clearing the website data fails, the action SHALL stop with `unavailable` and the preference and the connection SHALL stay as they were. The clearing SHALL be ended, by force if needed, when it takes longer than 40 seconds, and then counts as failed. The program SHALL end itself after the same time, also when it is stuck, because the process that started it can be gone. The program that clears SHALL hold the lock together with the process that started it, so that no connection starts before the clearing is over, also when that process is ended in the meantime. In that case nobody writes the change: the preference and the connection SHALL stay as they were although the website data may be gone, which `vpn_preference` and `vpn_list` show, and the same request SHALL complete the change.
+`vpn_preference` SHALL report the preference of a connection as `ask`, `remember` or `private` in the field `preference` of the reply and SHALL change nothing. `vpn_remember` SHALL switch the preference to `remember`. `vpn_forget` SHALL, when the connection remembers its sign-in, clear the website data of that connection through the login program and then switch the preference to `private`; when it does not, it SHALL only switch the preference to `private`. `vpn_remove` SHALL do what `vpn_forget` does when the connection remembers its sign-in, and then remove the connection. A connection that is neither disconnected nor failed SHALL be reported as `busy` by `vpn_remember`, `vpn_forget` and `vpn_remove`, and nothing SHALL change. An identifier that is not configured SHALL be reported as `notFound`. From the check that the connection is not in use until the preference is written or the connection is removed, `vpn_forget` and `vpn_remove` SHALL keep every connection from starting and from being checked: a request to connect or to check any connection in that time SHALL be reported as `busy`. Whether website data has to be cleared SHALL be decided from the preference read inside that time. The change of the settings SHALL be a single write, so that a preference changed by another program in that time cannot stop it half-way. They SHALL themselves be reported as `busy` while `vpn_check` or another such change is running. The version check that `vpn_connect` makes at its start is a part of that connection: during it `vpn_remember`, `vpn_forget` and `vpn_remove` SHALL report that connection as `busy` and SHALL work on every other connection. A change that was written SHALL be reported as done even when the status of the connection can no longer be read for the reply. When clearing the website data fails, the action SHALL stop with `unavailable` and the preference and the connection SHALL stay as they were. The clearing SHALL be answered within 40 seconds: the program is asked to end 38 seconds after it was started, it is ended by force one second later when it still runs, and the clearing then counts as failed. The server SHALL look whether the program still runs before it ends it by force. The program SHALL end itself 40 seconds after its start, also when it is stuck and also when it was started with the alarm signal held back, because the process that started it can be gone. The program that clears SHALL hold the lock together with the process that started it, so that no connection starts before the clearing is over, also when that process is ended in the meantime. Nothing the program that clears starts SHALL get the lock. That the server looks at the program before the end by force, and that the program marks its standard input at its start, cannot be seen from outside and are reviewed by reading Sources/VPNCore/Manage.swift; the mark itself is covered by an Example below. In that case nobody writes the change: the preference and the connection SHALL stay as they were although the website data may be gone, and the same request SHALL complete the change. `vpn_preference` shows that the preference was not written and `vpn_list` that the connection was not removed; neither shows whether the website data is gone.
 
 #### Scenario: The preference of a connection is read and changed
 
@@ -329,7 +329,7 @@ No executable check: that the open dialog closes when its time is over, the text
 
 #### Scenario: A connection checks the version at its start
 
-- **WHEN** `vpn_forget` or `vpn_remove` is called while `vpn_connect` checks the version for a connection
+- **WHEN** `vpn_forget` or `vpn_remove` is called while the version check of `vpn_connect` is running for a connection
 - **THEN** only that connection is in use
 
 ##### Example: a management tool while a connection checks the version
@@ -337,8 +337,8 @@ No executable check: that the open dialog closes when its time is over, the text
 | Call | Connection | Reply code |
 | ---- | ---------- | ---------- |
 | `vpn_forget`, `vpn_remove` | the one that connects | `busy` |
-| `vpn_forget` | another one | `forgotten` |
-| `vpn_remove` | another one | `removed` |
+| `vpn_forget` | another one, which remembers its sign-in | `forgotten` |
+| `vpn_remove` | another one, which remembers its sign-in | `removed` |
 
 #### Scenario: The server ends while website data is being cleared
 
@@ -375,22 +375,22 @@ No executable check: that the open dialog closes when its time is over, the text
 
 | Program |
 | ------- |
-| runs longer than its limit |
-| runs longer than its limit and ignores the request to end |
+| runs until it is asked to end, and is not asked before that time |
+| ignores the request to end, and is ended by force |
 | ends with exit status 1 |
 | is ended by a signal |
 | is not there |
 
 #### Scenario: Nobody waits for a clearing that is stuck
 
-- **WHEN** the real login program is asked to clear, cannot read the settings because another program holds them, and the process that started it is gone
+- **WHEN** the real login program is asked to clear, cannot read the settings because another program holds them, and nothing else ends it
 - **THEN** the program ends itself, and the lock that keeps connections from starting is free again
 
 ##### Example: a clearing nobody waits for
 
 | The program is stuck | Ends after | Ended by |
 | -------------------- | ---------- | -------- |
-| before it looks at the website data | 40 seconds | its own alarm |
+| before it looks at the website data, and was started with the alarm signal held back | more than 38 and less than 50 seconds | its own alarm |
 
 #### Scenario: The limit of the clearing is fixed
 
@@ -401,7 +401,23 @@ No executable check: that the open dialog closes when its time is over, the text
 
 | Value | Setting |
 | ----- | ------- |
-| longest time for the program that clears | 40 seconds |
+| the program that clears is asked to end after | 38 seconds |
+| it is ended by force after | 39 seconds |
+| longest time until the clearing is answered | 40 seconds |
+| the program ends itself after | 40 seconds |
+
+#### Scenario: The program that clears starts another program
+
+- **WHEN** the program that clears has marked the descriptor that carries the lock
+- **THEN** a program it starts does not get that descriptor
+
+##### Example: the lock stays with the program that clears
+
+| Descriptor | Marked as not passed on |
+| ---------- | ----------------------- |
+| the one that carries the lock, before the mark | no |
+| the one that carries the lock, after the mark | yes |
+| another one | no |
 
 ---
 ### Requirement: The protocol tool reads or chooses the tunnel protocol
