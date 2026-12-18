@@ -1,9 +1,13 @@
 SHELL := /bin/sh
-.PHONY: build test install
+.PHONY: build test install release-sign release-notarize release-finish release-signed
+# The steps of a release follow each other, also with make -j.
+.NOTPARALLEL:
+# The programs of a release run on both kinds of Mac.
+UNIVERSAL := swift build -c release --arch arm64 --arch x86_64
 
 build:
 	swift build -c release
-	/usr/bin/python3 scripts/package.py
+	.build/release/che-vpn-package stage
 
 test:
 	# The tests of the plugin start many programs. Some of the others measure time.
@@ -15,4 +19,22 @@ test:
 
 install:
 	swift build -c release
-	/usr/bin/python3 scripts/package.py --install
+	.build/release/che-vpn-package stage --install
+
+# A release, in three steps. Only the second one sends anything away: the programs go to the notary service of Apple.
+#   DEVELOPER_ID    the Developer ID Application identity of the publisher, as codesign takes it
+#   NOTARY_PROFILE  the name of the notarytool profile in the keychain
+release-sign:
+	@test -n "$(DEVELOPER_ID)" || { echo "請設定 DEVELOPER_ID（Developer ID Application 憑證）。" >&2; exit 1; }
+	$(UNIVERSAL)
+	"$$($(UNIVERSAL) --show-bin-path)/che-vpn-package" release-sign --identity "$(DEVELOPER_ID)" \
+		--products "$$($(UNIVERSAL) --show-bin-path)"
+
+release-notarize:
+	@test -n "$(NOTARY_PROFILE)" || { echo "請設定 NOTARY_PROFILE（鑰匙圈裡的公證設定名稱）。" >&2; exit 1; }
+	"$$($(UNIVERSAL) --show-bin-path)/che-vpn-package" release-notarize --profile "$(NOTARY_PROFILE)"
+
+release-finish:
+	"$$($(UNIVERSAL) --show-bin-path)/che-vpn-package" release-finish
+
+release-signed: release-sign release-notarize release-finish

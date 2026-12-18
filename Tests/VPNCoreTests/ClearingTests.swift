@@ -133,20 +133,22 @@ func aClearingThatDoesNotSucceedLeavesTheSettings(how: String) async throws {
     let other = try store.add("https://other.example.org/")
     try store.remember(item.id, enabled: true)
     // What the stand-in starts itself does not get its standard input, which is the lock.
-    let pid = "echo $$ >'\(home.url.path)/pid'; "
+    // Ignoring the request comes first: on a busy computer the request can arrive before anything else was done.
+    let pid = (how.contains("not stop") ? "trap '' TERM; " : "") + "echo $$ >'\(home.url.path)/pid'; "
     let program = try home.script(
         "clear",
         pid
             + [
                 "hangs": "exec sleep 60",
-                "does not stop when asked to": "trap '' TERM; n=0; while [ $n -lt 1200 ]; do sleep 0.05 </dev/null; n=$((n+1)); done",
+                "does not stop when asked to": "n=0; while [ $n -lt 1200 ]; do sleep 0.05 </dev/null; n=$((n+1)); done",
                 "fails": "exit 1", "is ended by a signal": "kill -KILL $$",
             ][how, default: "exit 0"])
     let clearer = Clearer(
         executable: how == "is not there" ? home.url.appendingPathComponent("absent") : program,
-        limit: .seconds(how.contains("not stop") || how == "hangs" ? 6 : 60), grace: .seconds(2))
-    // Asked to end after 2 seconds, ended by force after 4, answered within 6.
-    #expect(clearer.limit == .seconds(60) || (clearer.askAfter == .seconds(2) && clearer.forceAfter == .seconds(4)))
+        limit: .seconds(how.contains("not stop") || how == "hangs" ? 12 : 60), grace: .seconds(4))
+    // Asked to end after 4 seconds, ended by force after 8, answered within 12. Seconds, not parts of one: the
+    // stand-in has to be running before it is asked, also on a busy computer.
+    #expect(clearer.limit == .seconds(60) || (clearer.askAfter == .seconds(4) && clearer.forceAfter == .seconds(8)))
     for tool in ["vpn_forget", "vpn_remove"] {
         let api = API(store: store, launch: { _ in }, clear: { try clearer.run($0, holding: $1) })
         let start = ContinuousClock.now
@@ -155,8 +157,8 @@ func aClearingThatDoesNotSucceedLeavesTheSettings(how: String) async throws {
         #expect(time < .seconds(30), "\(tool)")
         // What the call itself took. One that ends when asked is answered before the end by force would come; one
         // that ignores the request is answered after the end by force, and inside the limit.
-        if how == "hangs" { #expect(time >= .seconds(2) && time < .seconds(4), "\(tool) \(time)") }
-        if how.contains("not stop") { #expect(time >= .seconds(4) && time < .seconds(6), "\(tool) \(time)") }
+        if how == "hangs" { #expect(time >= .seconds(4) && time < .seconds(8), "\(tool) \(time)") }
+        if how.contains("not stop") { #expect(time >= .seconds(8) && time < .seconds(12), "\(tool) \(time)") }
         #expect(try store.read().endpoints.first { $0.id == item.id }?.rememberLogin == true, "\(tool)")
         if how != "is not there" {
             let text = try String(contentsOf: home.url.appendingPathComponent("pid"), encoding: .utf8)

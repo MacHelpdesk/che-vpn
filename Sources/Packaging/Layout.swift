@@ -1,0 +1,131 @@
+import CryptoKit
+import Foundation
+
+/// The names under which the three programs are signed. The launcher of the plugin asks for the same ones.
+package enum Identity {
+    package static let cli = "org.psychquant.che-vpn.cli"
+    package static let login = "org.psychquant.che-vpn.login"
+    package static let tunnel = "org.psychquant.che-vpn.tunnel"
+}
+
+/// How the programs are signed: for this Mac only, or with the Developer ID of the publisher for a release.
+package enum Signing: Equatable {
+    case local
+    case developerID(String)
+
+    func arguments(_ name: String) -> [String] {
+        switch self {
+        case .local: ["--force", "--sign", "-", "--identifier", name]
+        // The hardened runtime and a time stamp of Apple are what the notary service asks for.
+        case .developerID(let identity):
+            ["--force", "--sign", identity, "--identifier", name, "--options", "runtime", "--timestamp"]
+        }
+    }
+}
+
+/// The layout that is installed and released: the program `che-vpn` beside the application `Che VPN.app`.
+package enum Layout {
+    static let programs = [
+        "che-vpn": ["VPNCore", "CheVPN"],
+        "che-vpn-login": ["VPNCore", "CheVPNLogin", "NativePulse", "LocalChannel"],
+        "che-vpn-tunnel": ["CheVPNTunnel", "NativePulse", "LocalChannel"],
+    ]
+
+    package static func application(_ root: URL) -> URL { root.appendingPathComponent("Che VPN.app") }
+
+    /// Refuses programs that are older than their sources: never a new helper together with an old program.
+    package static func fresh(project: URL, products: URL) throws {
+        let files = FileManager.default
+        for (program, modules) in programs.sorted(by: { $0.key < $1.key }) {
+            var newest = Date.distantPast
+            for module in modules {
+                let directory = project.appendingPathComponent("Sources").appendingPathComponent(module)
+                let found = files.enumerator(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
+                while let file = found?.nextObject() as? URL {
+                    guard ["swift", "c", "h"].contains(file.pathExtension) else { continue }
+                    let changed = try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+                    newest = max(newest, changed ?? .distantPast)
+                }
+            }
+            let built = products.appendingPathComponent(program)
+            let values = try? built.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
+            guard values?.isRegularFile == true, let date = values?.contentModificationDate, date >= newest else {
+                throw Refusal("請先完成 swift build -c release。")
+            }
+        }
+    }
+
+    /// Puts the three programs, the icon and the description of the application into `root`, and signs them.
+    package static func assemble(project: URL, products: URL, into root: URL, signing: Signing) throws {
+        let files = FileManager.default
+        try fresh(project: project, products: products)
+        let app = application(root)
+        let mac = app.appendingPathComponent("Contents/MacOS")
+        let resources = app.appendingPathComponent("Contents/Resources")
+        try files.createDirectory(at: mac, withIntermediateDirectories: true)
+        try files.createDirectory(at: resources, withIntermediateDirectories: false)
+        try Data(contentsOf: project.appendingPathComponent("Resources/CheVPN.icns"))
+            .write(to: resources.appendingPathComponent("CheVPN.icns"))
+        for (name, directory) in [("che-vpn", root), ("che-vpn-login", mac), ("che-vpn-tunnel", mac)] {
+            let target = directory.appendingPathComponent(name)
+            // The bytes only: no attribute of the built file comes along.
+            try Data(contentsOf: products.appendingPathComponent(name)).write(to: target)
+            try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: target.path)
+        }
+        let words = try Tool.run(root.appendingPathComponent("che-vpn").path, ["--version"]).text.split(separator: " ")
+        guard words.count == 2, words[0] == "che-vpn" else { throw Refusal("che-vpn --version 的輸出不是預期的格式。") }
+        let version = words[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        let info: [String: Any] = [
+            "CFBundleDevelopmentRegion": "zh_TW", "CFBundleName": "Che VPN", "CFBundleDisplayName": "Che VPN",
+            "CFBundlePackageType": "APPL", "CFBundleIconFile": "CheVPN.icns", "CFBundleExecutable": "che-vpn-login",
+            "CFBundleIdentifier": Identity.login, "CFBundleShortVersionString": version, "CFBundleVersion": "5",
+            "NSHighResolutionCapable": true, "LSMinimumSystemVersion": "14.0", "NSPrincipalClass": "NSApplication",
+            "NSSupportsAutomaticTermination": false, "NSSupportsSuddenTermination": false,
+        ]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: app.appendingPathComponent("Contents/Info.plist"))
+        // From the inside out: the signature of the application covers the helper as it is then.
+        try sign(mac.appendingPathComponent("che-vpn-tunnel"), Identity.tunnel, signing)
+        try sign(root.appendingPathComponent("che-vpn"), Identity.cli, signing)
+        try sign(app, Identity.login, signing)
+    }
+
+    static func sign(_ item: URL, _ name: String, _ signing: Signing) throws {
+        try Tool.run("/usr/bin/codesign", signing.arguments(name) + [item.path])
+    }
+
+    /// Sixteen hexadecimal digits over the names and the contents: the same build gets the same directory.
+    package static func digest(_ root: URL) throws -> String {
+        var names: [String] = []
+        let found = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey])
+        let base = root.resolvingSymlinksInPath().path
+        while let file = found?.nextObject() as? URL {
+            guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
+            names.append(String(file.resolvingSymlinksInPath().path.dropFirst(base.count + 1)))
+        }
+        var hash = SHA256()
+        for name in names.sorted() {
+            hash.update(data: Data(name.utf8))
+            hash.update(data: try Data(contentsOf: root.appendingPathComponent(name)))
+        }
+        return String(hash.finalize().map { String(format: "%02x", $0) }.joined().prefix(16))
+    }
+
+    /// Assembles, checks, and keeps the result as `.build/che-vpn-build-<digest>`, to which `.build/package` leads.
+    package static func stage(project: URL, products: URL, signing: Signing = .local) throws -> URL {
+        let files = FileManager.default
+        let build = project.appendingPathComponent(".build")
+        let scratch = build.appendingPathComponent(".che-vpn-stage-\(UUID().uuidString)")
+        try files.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: scratch) }
+        let root = scratch.appendingPathComponent("output")
+        try assemble(project: project, products: products, into: root, signing: signing)
+        try BundleCheck.run(root)
+        let artifact = build.appendingPathComponent("che-vpn-build-" + (try digest(root)))
+        if !files.fileExists(atPath: artifact.path) { try files.moveItem(at: root, to: artifact) }
+        try Links.put(
+            build.appendingPathComponent("package").path, to: artifact.path,
+            permitted: { Links.parent($0) == build.path && Links.name($0).hasPrefix("che-vpn-build-") })
+        return artifact
+    }
+}

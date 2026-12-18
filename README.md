@@ -107,7 +107,7 @@ Codex 的註冊不受影響，兩邊可以同時使用同一份安裝。停用�
 ```sh
 make test
 make build
-/usr/bin/python3 scripts/test_bundle.py .build/package
+.build/release/che-vpn-package check .build/package
 /usr/bin/python3 scripts/test_mcp.py .build/package/che-vpn
 /usr/bin/python3 scripts/test_flow.py .build/package/che-vpn
 ```
@@ -115,3 +115,23 @@ make build
 測試使用合成資料與本機通訊，不會登入 VPN 或取用真實密碼。詳見 [安全與儲存設計](docs/security.md)。
 
 先中斷現有連線。若要保留程式但停用 AI 操作，Codex 執行 `codex mcp remove che-vpn`；Claude Code 啟動時不加 `--plugin-dir`，或在上架後從 `/plugin` 停用或移除。兩者都會留下程式與設定。移除前可先用 `che-vpn remove ID` 清除各組設定，並在「鑰匙圈存取」處理不再需要的項目。程式位於 `~/.local/libexec/che-vpn-build-*`，由 `~/.local/libexec/che-vpn` 及 `~/.local/bin/che-vpn` 連結。Claude Code 的 plugin 另外留下空的鎖檔 `~/.local/libexec/.che-vpn-install.lock`；下載被強制中斷時，還可能留下 `~/.local/libexec/.che-vpn-download.*`。只刪除這些專屬項目。
+
+## 發版（維護者）
+
+發布檔是一個壓縮檔 `che-vpn-<版本>-macos.zip`，最上層只有 `che-vpn` 與 `Che VPN.app`。三個程式都是 arm64 加 x86_64 的通用執行檔，各自以自己的識別名稱用 Developer ID 簽章並開啟強化執行環境，整包送 Apple 公證，公證票證附在 `Che VPN.app` 上。plugin 的啟動程式只安裝符合這些條件的發布檔。
+
+需要鑰匙圈裡的 Developer ID Application 憑證，以及用 `xcrun notarytool store-credentials` 存好的公證設定。分三步，只有第二步會把程式上傳到 Apple：
+
+```sh
+make release-sign DEVELOPER_ID="<憑證的名稱或 SHA-1>"    # 建置、簽章、本機檢查
+make release-notarize NOTARY_PROFILE="<公證設定的名稱>"   # 上傳到 Apple 公證並等待結果
+make release-finish                                        # 附上票證、重新壓縮、照啟動程式的條件檢查
+```
+
+`make release-signed` 依序做完三步。結果在 `.build/dist/`，旁邊有 SHA-256。發布到 GitHub 時，tag 是 `v<版本>`，檔名照上面的格式，plugin 才找得到。
+
+打包、檢查與安裝都由 `che-vpn-package` 執行（`Sources/Packaging`），它不在安裝的內容裡。
+
+## 授權
+
+MIT，見 [LICENSE](LICENSE)。
