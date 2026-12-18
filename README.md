@@ -25,7 +25,14 @@ codex mcp get che-vpn
 
 ### 在 Claude Code 使用
 
-plugin 放在這個 repo 的 `plugin/`。它還沒有上架，所以要取得這個 repo 之後從裡面載入。不必先建置：沒有安裝 Che VPN 時，plugin 第一次啟動會下載發布檔並安裝，不需要 Swift 工具鏈。
+從 marketplace 安裝 plugin。不必先建置，也不需要 Swift 工具鏈：沒有安裝 Che VPN 時，plugin 第一次啟動會下載發布檔並安裝。
+
+```sh
+claude plugin marketplace add PsychQuant/psychquant-claude-plugins
+claude plugin install che-vpn@psychquant-claude-plugins
+```
+
+plugin 的檔案在這個 repo 的 `plugin/`。開發時可以不經 marketplace，直接從 repo 載入：
 
 ```sh
 claude --plugin-dir ./plugin
@@ -38,7 +45,7 @@ plugin 啟動時會看 `~/.local/bin/che-vpn` 的版本：
 - 任何一步失敗就停下並寫出原因，不會改用舊版，也不會覆寫不是 Che VPN 建立的檔案。原因可以在 Claude Code 的 `/mcp` 看到。
 - 家目錄、`~/.local` 裡相關的目錄或程式若有其他帳號能改寫，也會停下，連已安裝的版本都不啟動。若你的終端機把 `umask` 設成 `002`，`make install` 裝出來的檔案群組可以改寫，就會遇到；用 `chmod go-w ~/.local ~/.local/bin ~/.local/libexec` 與 `chmod -R go-w ~/.local/libexec/che-vpn-build-*` 修正。家目錄在外接磁碟上時，若那個磁碟設成忽略擁有者，也會停下；用 `sudo diskutil enableOwnership` 加上磁碟的位置修正。家目錄在 SMB、WebDAV、AFP、FAT、exFAT 或 FUSE 的磁碟上時不能使用：那類磁碟的擁有者與權限是這台電腦或某個程式編出來的，看不出實際上誰能改寫。
 
-第一次下載可能比 Claude Code 等待 MCP 伺服器啟動的時間久。被中斷的下載不會接續，所以遇到時請用 `MCP_TIMEOUT` 放寬時間再啟動一次，例如 `MCP_TIMEOUT=120000 claude --plugin-dir ./plugin`。
+第一次下載可能比 Claude Code 等待 MCP 伺服器啟動的時間久。被中斷的下載不會接續，所以遇到時請用 `MCP_TIMEOUT` 放寬時間再啟動一次，例如 `MCP_TIMEOUT=120000 claude`。
 
 Codex 的註冊不受影響，兩邊可以同時使用同一份安裝。停用與移除的方式見[測試與移除](#測試與移除)。
 
@@ -114,7 +121,7 @@ make build
 
 測試使用合成資料與本機通訊，不會登入 VPN 或取用真實密碼。詳見 [安全與儲存設計](docs/security.md)。
 
-先中斷現有連線。若要保留程式但停用 AI 操作，Codex 執行 `codex mcp remove che-vpn`；Claude Code 啟動時不加 `--plugin-dir`，或在上架後從 `/plugin` 停用或移除。兩者都會留下程式與設定。移除前可先用 `che-vpn remove ID` 清除各組設定，並在「鑰匙圈存取」處理不再需要的項目。程式位於 `~/.local/libexec/che-vpn-build-*`，由 `~/.local/libexec/che-vpn` 及 `~/.local/bin/che-vpn` 連結。Claude Code 的 plugin 另外留下空的鎖檔 `~/.local/libexec/.che-vpn-install.lock`；下載被強制中斷時，還可能留下 `~/.local/libexec/.che-vpn-download.*`。只刪除這些專屬項目。
+先中斷現有連線。若要保留程式但停用 AI 操作，Codex 執行 `codex mcp remove che-vpn`；Claude Code 從 `/plugin` 停用或移除（用 `--plugin-dir` 載入的，啟動時不加它）。兩者都會留下程式與設定。移除前可先用 `che-vpn remove ID` 清除各組設定，並在「鑰匙圈存取」處理不再需要的項目。程式位於 `~/.local/libexec/che-vpn-build-*`，由 `~/.local/libexec/che-vpn` 及 `~/.local/bin/che-vpn` 連結。Claude Code 的 plugin 另外留下空的鎖檔 `~/.local/libexec/.che-vpn-install.lock`；下載被強制中斷時，還可能留下 `~/.local/libexec/.che-vpn-download.*`。只刪除這些專屬項目。
 
 ## 發版（維護者）
 

@@ -8,7 +8,7 @@
 
 ### 新增
 
-- Claude Code 的 plugin（`plugin/`）。啟動時使用已安裝的 Che VPN；沒有安裝或版本較舊時，下載同一版的發布檔，驗證簽章與公證後安裝。plugin 還沒有上架，要從這個 repo 載入。版本改為 0.4.0。(#2)
+- Claude Code 的 plugin（`plugin/`）。啟動時使用已安裝的 Che VPN；沒有安裝或版本較舊時，下載同一版的發布檔，驗證簽章與公證後安裝。可以從 `psychquant-claude-plugins` 這個 marketplace 安裝。版本改為 0.4.0。(#2)
 - 終端機獨有的六個動作可以透過 MCP 使用：`vpn_add`、`vpn_remove`、`vpn_forget`、`vpn_remember`、`vpn_preference`、`vpn_protocol`。`vpn_add` 不收引數，開啟本機視窗由本人貼上網址，網址不經過 AI；視窗拒收網址時列出全部的規則，開啟兩分鐘後自動關閉，這個期限不受系統時鐘調整影響。這六個終端機指令的用法與成功時的輸出不變。(#2, #25)
 
 - 發布檔的製作：`make release-sign`、`make release-notarize`、`make release-finish`（或 `make release-signed` 一次做完）建出 arm64 加 x86_64 的通用執行檔，用 Developer ID 簽章、送 Apple 公證，並照 plugin 啟動程式的條件檢查壓縮檔。(#2)
