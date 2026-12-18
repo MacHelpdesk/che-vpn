@@ -2,7 +2,7 @@
 
 在 macOS 用自然語言管理 Pulse VPN。Che VPN 自行處理 TLS、IF-T 訊息、EAP 驗證和 IPv4 通道。執行時無須安裝 Ivanti、OpenConnect 或 Homebrew。網站登入與兩步驟驗證留在 Mac 上。
 
-目前是 **0.4.0 本機開發版**。0.3 系列已在一組獲授權的入口完成原生交握、網站登入、EAP 和雙向傳輸。伺服器的驗證方式可能不同，請先看 [支援範圍與實測結果](docs/compatibility.md)。
+目前的版本是 **0.4.0**，[發布檔](https://github.com/PsychQuant/che-vpn/releases/tag/v0.4.0)經過 Developer ID 簽章與 Apple 公證。0.3 系列已在一組獲授權的入口完成原生交握、網站登入、EAP 和雙向傳輸。伺服器的驗證方式可能不同，請先看 [支援範圍與實測結果](docs/compatibility.md)。
 
 ## 安裝與第一次使用
 
@@ -25,7 +25,7 @@ codex mcp get che-vpn
 
 ### 在 Claude Code 使用
 
-plugin 放在這個 repo 的 `plugin/`。它還沒有上架，簽章公證的版本也還沒有發布，所以目前要先照上面的步驟用 `make install` 裝好，再從這個 repo 載入 plugin：
+plugin 放在這個 repo 的 `plugin/`。它還沒有上架，所以要取得這個 repo 之後從裡面載入。不必先建置：沒有安裝 Che VPN 時，plugin 第一次啟動會下載發布檔並安裝，不需要 Swift 工具鏈。
 
 ```sh
 claude --plugin-dir ./plugin

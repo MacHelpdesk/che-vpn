@@ -90,7 +90,7 @@ The launcher SHALL read the version of the program at `~/.local/bin/che-vpn`. Wh
 
 Before it installs a release the launcher SHALL check that the archive contains only the program `che-vpn` and the application `Che VPN.app`, without links, with names made only of ASCII letters, digits, the space and the characters `.`, `_`, `+` and `-`, without a part `.` or `..`, and without a name that stands for two items, capital and small letters being the same; that the three programs are present; that each carries a Developer ID signature of the publisher's team `6W377FS7BS` under its own identifier; that the program and the application are notarized; and that both the program and the application are of the version that was asked for, because an older part can carry a good signature too. Nobody but the owner SHALL be able to change an installed file, and the three programs SHALL be executable: the permissions in the archive are covered by no signature and SHALL NOT be kept. The download SHALL use HTTPS only. When a check fails, the launcher SHALL end with exit status 1, SHALL start no program, an older installed one included, SHALL leave the installation as it was, SHALL remove what it downloaded, also when it was moved to its place already and is not active, (the directories `~/.local/bin` and `~/.local/libexec` MAY stay, empty) and SHALL say what failed and where the manual installation is described. There SHALL be no setting of the launcher that skips a check, and neither personal settings of the tools the launcher uses nor functions and start files of the shell in the environment SHALL change what a check sees.
 
-No executable check: that the release of the publisher passes these checks needs a signed and notarized release, which the third part of issue #2 creates.
+No executable check: that a release of the publisher passes these checks needs the certificate and the notary service. It was run once for version 0.4.0 on 2026-12-18: the launcher, unchanged, downloaded the release from GitHub into an empty home directory, installed it, and the server answered. A new release is checked by `che-vpn-package release-finish` with the same requirement before it is published.
 
 #### Scenario: A release does not pass
 
@@ -214,6 +214,15 @@ No executable check: that the release of the publisher passes these checks needs
 | INT | nothing | nothing |
 | HUP | nothing | nothing |
 | KILL | its download directory | nothing; the download directory of a launcher that still runs is kept |
+
+
+<!-- @trace
+source: idd-2-fix8-the-release-exists
+updated: 2026-12-18
+code:
+  - CHANGELOG.md
+  - README.md
+-->
 
 ---
 ### Requirement: The launcher replaces only what Che VPN installed
