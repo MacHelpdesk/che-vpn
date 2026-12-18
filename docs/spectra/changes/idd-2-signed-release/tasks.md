@@ -12,6 +12,7 @@
 - [x] 2.1 The arguments for codesign; marker `spec-example: packaging / how the programs are signed`. Requirement: A release is an archive the launcher accepts.
 - [x] 2.2 The names in the archive; marker `spec-example: packaging / names in the archive of a release`. Same requirement.
 - [x] 2.3 The requirement, team and names are those of the launcher; marker `spec-example: packaging / what the launcher asks of a release`. Same requirement.
+- [x] 2.5 What a release is refused for; marker `spec-example: packaging / what a release is refused for`. Same requirement.
 - [x] 2.4 `make release-sign`, `release-notarize`, `release-finish` and `release-signed`.
 
 ## 3. License and texts

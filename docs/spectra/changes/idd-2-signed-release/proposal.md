@@ -29,5 +29,5 @@ The plugin downloads a release that does not exist yet. The launcher that is alr
 - Affected specs: packaging (new), claude-code-plugin
 - Affected code:
   - New: Sources/Packaging/Tool.swift, Sources/Packaging/Layout.swift, Sources/Packaging/Links.swift, Sources/Packaging/BundleCheck.swift, Sources/Packaging/Release.swift, Sources/CheVPNPackage/main.swift, Tests/PackagingTests/PackagingTests.swift, LICENSE
-  - Modified: Package.swift, Makefile, README.md, CHANGELOG.md, Tests/VPNCoreTests/PluginTests.swift
+  - Modified: Package.swift, Makefile, README.md, CHANGELOG.md, Tests/VPNCoreTests/PluginTests.swift, Tests/VPNCoreTests/ClearingTests.swift (a stand-in gets more time on a busy computer), plugin/scripts/serve.sh (a comment)
   - Removed: scripts/package.py, scripts/test_bundle.py

@@ -64,8 +64,8 @@ package enum Layout {
         let resources = app.appendingPathComponent("Contents/Resources")
         try files.createDirectory(at: mac, withIntermediateDirectories: true)
         try files.createDirectory(at: resources, withIntermediateDirectories: false)
-        try files.copyItem(
-            at: project.appendingPathComponent("Resources/CheVPN.icns"), to: resources.appendingPathComponent("CheVPN.icns"))
+        try Data(contentsOf: project.appendingPathComponent("Resources/CheVPN.icns"))
+            .write(to: resources.appendingPathComponent("CheVPN.icns"))
         for (name, directory) in [("che-vpn", root), ("che-vpn-login", mac), ("che-vpn-tunnel", mac)] {
             let target = directory.appendingPathComponent(name)
             // The bytes only: no attribute of the built file comes along.

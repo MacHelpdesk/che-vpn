@@ -108,8 +108,7 @@ func theHomeDirectoryIsWrittenAsTheLauncherReadsIt(given: String, written: Strin
             == ["--force", "--sign", "ABC", "--identifier", "a.b", "--options", "runtime", "--timestamp"])
 }
 
-// spec-example: packaging / names in the archive of a release
-@Test(arguments: [
+private let archives: [([String], Bool)] = [
     (["che-vpn", "Che VPN.app/", "Che VPN.app/Contents/Info.plist", "Che VPN.app/Contents/_CodeSignature/CodeResources"], true),
     (["che-vpn"], true),
     ([], false),
@@ -119,9 +118,13 @@ func theHomeDirectoryIsWrittenAsTheLauncherReadsIt(given: String, written: Strin
     (["che-vpn", "Che VPN.app/../x"], false),
     (["/che-vpn"], false),
     (["che-vpn", "CHE-VPN"], false),
+    (["Che VPN.app/Contents/a", "Che VPN.app/Contents/A"], false),
     (["Che VPN.app/Contents/MacOS/che-vpn-login", "Che VPN.app/Contents/MacOS/che-vpn-login/"], false),
     (["che-vpn", "Che VPN.app/Contents/入口"], false),
-])
+]
+
+// spec-example: packaging / names in the archive of a release
+@Test(arguments: archives)
 func onlyTheNamesTheLauncherAcceptsAreInARelease(names: [String], accepted: Bool) {
     #expect(Release.accepted(names: names) == accepted)
 }
@@ -138,6 +141,7 @@ func onlyTheNamesTheLauncherAcceptsAreInARelease(names: [String], accepted: Bool
     }
     #expect(try said("printf %s \"$REPO\"") == "PsychQuant/che-vpn")
     #expect(Release.name("0.4.0") == "che-vpn-0.4.0-macos.zip")
+    #expect(try said("declare -f download").contains("/releases/download/v$1/che-vpn-$1-macos.zip"))
     // The three names are the ones the launcher asks for, in its own check.
     let verify = try said("declare -f verify")
     for name in [Identity.cli, Identity.login, Identity.tunnel] { #expect(verify.contains(name)) }
@@ -147,4 +151,31 @@ func onlyTheNamesTheLauncherAcceptsAreInARelease(names: [String], accepted: Bool
 @Test func aLayoutWithoutItsProgramsIsRefused() throws {
     let scratch = try Scratch()
     #expect(throws: Refusal("版面檢查沒有通過：缺少執行檔 che-vpn")) { try BundleCheck.run(scratch.url) }
+}
+
+// spec-example: packaging / what a release is refused for
+@Test func aReleaseIsRefusedBeforeItIsSignedOrPublished() throws {
+    let scratch = try Scratch()
+    let files = FileManager.default
+    // Programs for one kind of Mac only: refused before anything is signed.
+    let products = try scratch.directory("products")
+    for program in ["che-vpn", "che-vpn-login", "che-vpn-tunnel"] {
+        // What the tests are built from is for this kind of Mac only.
+        let built = repository.appendingPathComponent(".build/debug/che-vpn")
+        try files.copyItem(at: built, to: products.appendingPathComponent(program))
+    }
+    #expect(try Release.architectures(products.appendingPathComponent("che-vpn")).count == 1)
+    #expect(throws: Refusal("che-vpn 不是 arm64 加 x86_64 的通用執行檔。請用 make release-sign 建置。")) {
+        try Release.sign(project: scratch.url, products: products, identity: "-")
+    }
+    #expect(!files.fileExists(atPath: scratch.url.appendingPathComponent(".build/release-work").path))
+    // A link in what was unpacked.
+    let unpacked = try scratch.directory("unpacked/Che VPN.app")
+    #expect(try Release.plainItems(unpacked.deletingLastPathComponent()))
+    try files.createSymbolicLink(atPath: unpacked.appendingPathComponent("link").path, withDestinationPath: "/usr/bin/true")
+    #expect(try !Release.plainItems(unpacked.deletingLastPathComponent()))
+    // The answer of the notary service.
+    #expect(Release.accepted(answer: "  id: 1\n  status: Accepted\n"))
+    #expect(!Release.accepted(answer: "  id: 1\n  status: Invalid\n"))
+    #expect(!Release.accepted(answer: "  message: status: Accepted is what was hoped for\n  status: In Progress\n"))
 }

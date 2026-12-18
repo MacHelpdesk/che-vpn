@@ -68,7 +68,7 @@ No executable check: that the staged layout has the same contents as the Python 
 
 ### Requirement: A release is an archive the launcher accepts
 
-`che-vpn-package release-sign` SHALL sign the three programs with the Developer ID of the publisher, each under the name the launcher asks for, with the hardened runtime and a time stamp, SHALL refuse programs that are not built for both arm64 and x86_64, and SHALL send nothing away apart from the request for the time stamp. `release-notarize` SHALL send one archive of the whole layout to the notary service and SHALL stop unless the answer is that it was accepted. `release-finish` SHALL attach the ticket to the application, pack the layout again as `che-vpn-<version>-macos.zip` with `che-vpn` and `Che VPN.app` at its top, and SHALL check that archive as it will be downloaded: its names, its version, the layout, the requirement of the launcher for each program, and the notarization of `che-vpn` and of the application.
+`che-vpn-package release-sign` SHALL refuse programs that are not built for both arm64 and x86_64 before it signs anything, SHALL sign the three programs with the Developer ID of the publisher, each under the name the launcher asks for, with the hardened runtime and a time stamp, and SHALL send nothing away apart from the request for the time stamp. `release-notarize` SHALL send one archive of the whole layout to the notary service and SHALL stop unless the answer is that it was accepted. `release-finish` SHALL attach the ticket to the application, pack the layout again as `che-vpn-<version>-macos.zip` with `che-vpn` and `Che VPN.app` at its top, and SHALL check that archive as it will be downloaded: its names, that it holds only files and directories, its version, the requirement of the launcher for each program and the notarization of `che-vpn` and of the application, and only then the layout, for which the programs are run.
 
 No executable check: signing with the Developer ID, the notary service and the ticket need the certificate and the account of the publisher. They are run once by the maintainer for each release, and `release-finish` checks the result.
 
@@ -102,6 +102,7 @@ No executable check: signing with the Developer ID, the notary service and the t
 | a name with `..` | no |
 | `/che-vpn` | no |
 | `che-vpn` and `CHE-VPN` | no |
+| two names in the application that differ only in capital letters | no |
 | one name as a file and as a directory | no |
 | a name with characters outside ASCII | no |
 
@@ -116,4 +117,19 @@ No executable check: signing with the Developer ID, the notary service and the t
 | ----- | --------------- | ---------------- |
 | team | `TEAM` | the same |
 | requirement for each of the three names | `requirement <name>` | the same text |
-| archive of version 0.4.0 | `che-vpn-0.4.0-macos.zip` | the same |
+| archive of version 0.4.0 | `che-vpn-0.4.0-macos.zip`, as `download` asks for it | the same |
+
+#### Scenario: A release cannot be made or published
+
+- **WHEN** the Example holds
+- **THEN** the step stops as the Example says
+
+##### Example: what a release is refused for
+
+| What | Outcome |
+| ---- | ------- |
+| the programs are built for one kind of Mac only | `release-sign` refuses, and nothing was signed |
+| the unpacked archive holds a link | not only files and directories: refused |
+| the notary service answers `status: Accepted` | accepted |
+| the notary service answers `status: Invalid` | not accepted |
+| the answer names `status: Accepted` in a message, and the status is `In Progress` | not accepted |

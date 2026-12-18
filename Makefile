@@ -1,5 +1,7 @@
 SHELL := /bin/sh
 .PHONY: build test install release-sign release-notarize release-finish release-signed
+# The steps of a release follow each other, also with make -j.
+.NOTPARALLEL:
 # The programs of a release run on both kinds of Mac.
 UNIVERSAL := swift build -c release --arch arm64 --arch x86_64
 

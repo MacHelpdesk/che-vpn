@@ -18,7 +18,8 @@ package enum Tool {
 
     /// The output goes to files: a pipe that nobody reads stops a program that writes much.
     package static func result(
-        _ program: String, _ arguments: [String], input: Data? = nil, directory: URL? = nil, limit: TimeInterval = 600
+        _ program: String, _ arguments: [String], input: Data? = nil, directory: URL? = nil, limit: TimeInterval = 600,
+        environment: [String: String]? = nil
     ) throws -> Output {
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-tool-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
@@ -30,6 +31,7 @@ package enum Tool {
         process.executableURL = URL(fileURLWithPath: program)
         process.arguments = arguments
         process.currentDirectoryURL = directory
+        if let environment { process.environment = environment }
         process.standardInput = try FileHandle(forReadingFrom: files[0])
         process.standardOutput = try FileHandle(forWritingTo: files[1])
         process.standardError = try FileHandle(forWritingTo: files[2])
@@ -38,7 +40,10 @@ package enum Tool {
         do { try process.run() } catch { throw Refusal("無法執行 \(program)。") }
         if ended.wait(timeout: .now() + limit) != .success {
             process.terminate()
-            _ = ended.wait(timeout: .now() + 5)
+            if ended.wait(timeout: .now() + 5) != .success {
+                kill(process.processIdentifier, SIGKILL)
+                ended.wait()
+            }
             throw Refusal("\(program) 在 \(Int(limit)) 秒內沒有結束。")
         }
         return Output(
@@ -49,9 +54,10 @@ package enum Tool {
     /// For a tool that has to succeed.
     @discardableResult
     package static func run(
-        _ program: String, _ arguments: [String], directory: URL? = nil, limit: TimeInterval = 600
+        _ program: String, _ arguments: [String], directory: URL? = nil, limit: TimeInterval = 600,
+        environment: [String: String]? = nil
     ) throws -> Output {
-        let output = try result(program, arguments, directory: directory, limit: limit)
+        let output = try result(program, arguments, directory: directory, limit: limit, environment: environment)
         guard output.status == 0 else {
             let name = ([program] + arguments.prefix(3)).joined(separator: " ")
             throw Refusal("\(name) 失敗（\(output.status)）。\n" + output.messages + output.text)
