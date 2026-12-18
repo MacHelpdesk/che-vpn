@@ -771,7 +771,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             try FileManager.default.createSymbolicLink(atPath: local.path, withDestinationPath: elsewhere.path)
         }
         if name == "links of make install" {
-            // Python keeps exactly two slashes at the start of a path, and so do the links that make install writes.
+            // make install keeps exactly two slashes at the start of a path in its links.
             for link in [home.active, home.command] {
                 let target = try FileManager.default.destinationOfSymbolicLink(atPath: link.path)
                 try FileManager.default.removeItem(at: link)
@@ -785,7 +785,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             return
         }
         if name.contains("..") {
-            // make install keeps the .. in its links, as Python does.
+            // make install keeps the .. in its links.
             try FileManager.default.createDirectory(at: outer.url.appendingPathComponent("x"), withIntermediateDirectories: true)
             let given = outer.url.path + "/x/../" + name
             for link in [home.active, home.command] {
