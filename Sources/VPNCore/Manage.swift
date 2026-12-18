@@ -11,6 +11,23 @@ package enum AddResult: Equatable, Sendable {
     case added(String), existing(String), invalid, limit
 }
 
+/// The exit status of the login program in its add mode, for the program and for the one that started it.
+package enum AddExit: Int32 {
+    case added = 0, failed = 1, cancelled = 2, existing = 3, timedOut = 4, limit = 5, busy = 6
+}
+
+extension AddResult {
+    /// Nil when the dialog asks again.
+    package var exit: AddExit? {
+        switch self {
+        case .added: .added
+        case .existing: .existing
+        case .limit: .limit
+        case .invalid: nil
+        }
+    }
+}
+
 package enum AddEntry {
     /// The decision of the add dialog, without a window. Only an accepted address is stored.
     package static func submit(_ text: String, store: Store) throws -> AddResult {
@@ -60,8 +77,9 @@ struct AddLauncher: Sendable {
         }
         // A signal number is not an exit status: 2, 3 and 4 would read as outcomes of the dialog.
         guard process.terminationReason == .exit else { return .unavailable }
-        switch process.terminationStatus {
-        case 0, 3:
+        let status = AddExit(rawValue: process.terminationStatus)
+        switch status {
+        case .added, .existing:
             // What the program printed is in the pipe by now. Waiting for the end of the stream could last longer
             // than the program, when a child of it still holds the stream open.
             let descriptor = output.fileHandleForReading.fileDescriptor
@@ -70,13 +88,160 @@ struct AddLauncher: Sendable {
             let count = max(0, read(descriptor, &buffer, buffer.count))
             let id = String(decoding: buffer[..<count], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             guard id.wholeMatch(of: /vpn_[a-f0-9]{16}/) != nil else { return .unavailable }
-            return process.terminationStatus == 0 ? .added(id) : .existing(id)
-        case 2: return .cancelled
-        case 4: return .timedOut
-        case 5: return .limit
-        case 6: return .busy
-        default: return .unavailable
+            return status == .added ? .added(id) : .existing(id)
+        case .cancelled: return .cancelled
+        case .timedOut: return .timedOut
+        case .limit: return .limit
+        case .busy: return .busy
+        case .failed, nil: return .unavailable
         }
+    }
+}
+
+/// Clears the website data of a connection. The lock is the one that keeps connections from starting.
+typealias Clear = @Sendable (String, Lease) throws -> Void
+
+/// The program that clears ends itself as well: the process that started it can be gone, and it holds the lock.
+package enum AlarmedClearing {
+    static let seconds = 40
+    /// For the first moment of the program. A signal ends it also when it is stuck, and the time does not follow the
+    /// clock of the computer.
+    package static func begin() {
+        keepToItself(STDIN_FILENO)
+        signal(SIGALRM, SIG_DFL)
+        // A program can be started with the signal held back. Then the alarm would never end this one.
+        var alarms = sigset_t()
+        sigemptyset(&alarms)
+        sigaddset(&alarms, SIGALRM)
+        sigprocmask(SIG_UNBLOCK, &alarms, nil)
+        alarm(UInt32(seconds))
+    }
+
+    /// The lock is the standard input of the program. Nothing the program starts gets it: the lock is free when this
+    /// program has ended, whatever it started.
+    package static func keepToItself(_ descriptor: Int32) {
+        let flags = fcntl(descriptor, F_GETFD)
+        if flags >= 0 { _ = fcntl(descriptor, F_SETFD, flags | FD_CLOEXEC) }
+    }
+}
+
+/// Runs the login program to clear the website data of one connection, for a limited time.
+struct Clearer: Sendable {
+    let executable: URL
+    /// By this time the caller has its answer. Longer than the 30 seconds the program gives the clearing, and below
+    /// the 60 seconds a client waits by default.
+    var limit: Duration = .seconds(AlarmedClearing.seconds)
+    /// How long a program that was asked to end may take before it is ended by force, and how long is left after
+    /// that for the system to end it.
+    var grace: Duration = .seconds(1)
+    /// When the program is asked to end, and when it is ended by force. Both are counted from its start.
+    var askAfter: Duration { limit - grace * 2 }
+    var forceAfter: Duration { limit - grace }
+
+    /// Returns when the data is cleared. Nothing is known about the data when it throws. Either way the program has
+    /// ended by then.
+    func run(_ id: String, holding lock: Lease) throws {
+        // The program holds the lock as well, as its standard input. Should this process be ended now, no connection
+        // starts before the clearing is over.
+        let input = lock.handOver().fileDescriptor
+        let start = ContinuousClock.now
+        guard let program = Child(executable, ["--forget", id], input: input) else {
+            lock.takeBack()
+            throw VPNError.unavailable
+        }
+        defer { lock.takeBack() }
+        if let status = program.end(by: start.advanced(by: askAfter)) {
+            guard status == .exited(0) else { throw VPNError.unavailable }
+            return
+        }
+        program.signal(SIGTERM)
+        if program.end(by: start.advanced(by: forceAfter)) == nil {
+            program.signal(SIGKILL)
+            program.end()
+        }
+        throw VPNError.unavailable
+    }
+}
+
+/// A program this process started and collects itself. The number of a program belongs to it until it is collected,
+/// so a signal sent before that reaches this program or nobody. `Process` collects by itself, at a moment the caller
+/// does not know.
+final class Child {
+    enum Status: Equatable { case exited(Int32), signalled(Int32), lost }
+    private let pid: pid_t
+    private var collected = false
+
+    /// Nil when the program cannot be started. It gets `input` as its standard input and no other open file, its own
+    /// process group as with `Process`, and no signal held back.
+    init?(_ executable: URL, _ arguments: [String], input: Int32) {
+        var actions: posix_spawn_file_actions_t?
+        guard posix_spawn_file_actions_init(&actions) == 0 else { return nil }
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        var attributes: posix_spawnattr_t?
+        guard posix_spawnattr_init(&attributes) == 0 else { return nil }
+        defer { posix_spawnattr_destroy(&attributes) }
+        // With the end of a child ignored, the system collects it and its outcome is lost.
+        Darwin.signal(SIGCHLD, SIG_DFL)
+        var none = sigset_t()
+        sigemptyset(&none)
+        var changed = sigset_t()
+        sigemptyset(&changed)
+        for signal in [SIGALRM, SIGTERM, SIGINT, SIGHUP, SIGPIPE] { sigaddset(&changed, signal) }
+        let flags = POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT
+        guard posix_spawn_file_actions_adddup2(&actions, input, STDIN_FILENO) == 0,
+            posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0) == 0,
+            posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0,
+            posix_spawnattr_setsigmask(&attributes, &none) == 0,
+            posix_spawnattr_setsigdefault(&attributes, &changed) == 0,
+            posix_spawnattr_setpgroup(&attributes, 0) == 0,
+            posix_spawnattr_setflags(&attributes, Int16(flags)) == 0
+        else { return nil }
+        let words = ([executable.path] + arguments).map { strdup($0) } + [nil]
+        let environment = ProcessInfo.processInfo.environment.map { strdup($0.key + "=" + $0.value) } + [nil]
+        defer { (words + environment).forEach { free($0) } }
+        var started: pid_t = 0
+        guard posix_spawn(&started, executable.path, &actions, &attributes, words, environment) == 0,
+            started > 0
+        else { return nil }
+        pid = started
+    }
+
+    /// Sends nothing once the program was collected, which `end` does: its number can be another program's then.
+    @discardableResult
+    func signal(_ number: Int32) -> Bool {
+        guard !collected else { return false }
+        kill(pid, number)
+        return true
+    }
+
+    /// Collects the program when it has ended by that instant. Nil when it still runs.
+    func end(by instant: ContinuousClock.Instant) -> Status? {
+        while true {
+            var status: Int32 = 0
+            let result = waitpid(pid, &status, WNOHANG)
+            if result == pid || (result < 0 && errno != EINTR) { collected = true }
+            if result == pid { return Self.read(status) }
+            if result < 0 && errno != EINTR { return .lost }
+            if ContinuousClock.now >= instant { return nil }
+            usleep(10_000)
+        }
+    }
+
+    /// Waits for the end of the program and collects it. For a program that was ended by force.
+    @discardableResult
+    func end() -> Status {
+        while true {
+            var status: Int32 = 0
+            let result = waitpid(pid, &status, 0)
+            if result == pid || (result < 0 && errno != EINTR) { collected = true }
+            if result == pid { return Self.read(status) }
+            if result < 0 && errno != EINTR { return .lost }
+        }
+    }
+
+    private static func read(_ status: Int32) -> Status {
+        let signal = status & 0x7f
+        return signal == 0 ? .exited((status >> 8) & 0xff) : .signalled(signal)
     }
 }
 
@@ -140,8 +305,8 @@ extension API {
     /// date, and the website data would stay behind. The change is one write: with two, another program could
     /// switch remembering on in between and make the second one fail.
     private func afterClearing(_ id: String, write: () throws -> Void) throws {
-        try store.whileIdle(id) { entry in
-            if entry.rememberLogin { try clear(id) }
+        try store.whileIdle(id) { entry, lock in
+            if entry.rememberLogin { try clear(id, lock) }
             try write()
         }
     }

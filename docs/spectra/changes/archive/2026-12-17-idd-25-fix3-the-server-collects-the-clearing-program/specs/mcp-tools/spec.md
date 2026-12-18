@@ -1,0 +1,365 @@
+## MODIFIED Requirements
+
+### Requirement: Adding a connection takes the address from the person on this computer
+
+`vpn_add` SHALL start the login program in its add mode. The address SHALL be typed or pasted by the person into the dialog of that program; it SHALL NOT be an argument of the tool and SHALL NOT appear in the reply. `vpn_add` SHALL wait for the program for at most 45 seconds. When the program ends in that time, the reply SHALL have the code of the Example for the outcome the program reports, and for a new or already configured connection it SHALL carry the status of that connection. When the program is still running after 45 seconds, the reply SHALL have the code `add_pending`, the dialog SHALL stay open, and the reply SHALL say that the list of connections shows the result.
+
+The 45 seconds are below the 60 seconds after which Codex gives up on a tool call by default (https://developers.openai.com/codex/config-reference, `mcp_servers.<id>.tool_timeout_sec`, read 2026-12-15), so a client is answered before it stops waiting.
+
+The dialog SHALL accept the paste shortcut, SHALL say that a VPN entry is being added, SHALL accept an address only under the rules of the terminal command `add`, SHALL name every reason for which an address is not accepted and ask again, and SHALL close by itself 120 seconds after it opened, also when the clock of the computer is set in that time, and within about a second after the computer woke from a sleep that outlasted it. An address that is submitted after that time SHALL NOT be stored. Only one add dialog SHALL be open at a time: the program holds the lock file `add.lock` in the settings directory while its dialog is open, and a second program that cannot take the lock SHALL end at once and report that another dialog is open.
+
+The login program and the server SHALL use one list of exit statuses. An outcome SHALL be read from the exit status only when the program ended by itself; a program ended by a signal SHALL be reported as `unavailable`.
+
+The program started for `vpn_add` SHALL use the settings directory of the process that started it. A reply `unavailable` SHALL NOT claim that the settings are unchanged, because the outcome of the program is then unknown.
+
+No executable check: that the open dialog closes when its time is over, that an address submitted after that time is not stored, with which exit status the program ends once its dialog was open, the text of the dialog apart from the reasons, the question it asks again, its place in front of other windows and that it keeps the lock for as long as it is open need a window of the login program and are reviewed by reading Sources/CheVPNLogin/AddEntry.swift. The lock itself, the length of both waits and the paste shortcut of the menu are covered by the Examples below. The decision the dialog makes and the exit status that belongs to each outcome are covered by the Examples below.
+
+#### Scenario: The add program reports an outcome
+
+- **WHEN** `vpn_add` is called and the login program reports an outcome
+- **THEN** the reply has the code, the error flag and the connections of the Example, its text contains no address, the text of `add_pending` and `unavailable` names `vpn_list`, and the text of `unavailable` does not say that the settings are unchanged
+
+##### Example: replies of vpn_add
+
+| Outcome of the login program | Reply code | Error | Connections in the reply |
+| ---------------------------- | ---------- | ----- | ------------------------ |
+| added, identifier of the new connection | `added` | no | that connection |
+| the address was already configured, its identifier | `already_configured` | no | that connection |
+| the person cancelled | `add_cancelled` | no | none |
+| the dialog timed out | `add_timeout` | yes | none |
+| still open after the wait | `add_pending` | no | none |
+| sixty-four connections are already configured | `add_limit` | yes | none |
+| another add dialog is open | `busy` | yes | none |
+| the program could not be run | `unavailable` | yes | none |
+| added, but the identifier is not a configured connection | `unavailable` | yes | none |
+
+#### Scenario: The person submits an address in the dialog
+
+- **WHEN** the text of the dialog is submitted
+- **THEN** the result is the one of the Example, and only an accepted address is stored
+
+##### Example: address submitted in the dialog
+
+| Submitted text | Settings before | Result |
+| -------------- | --------------- | ------ |
+| `https://vpn.example.org/portal` | no connection | added |
+| `https://vpn.example.org/portal` | the settings directory does not exist yet | added |
+| `https://vpn.example.org/portal` | that address is configured | existing, the same identifier |
+| two spaces, `https://vpn.example.org/portal`, a line break | that address is configured | existing, the same identifier |
+| `https://vpn.example.org/portal` | sixty-four other connections | limit reached, nothing stored |
+| `http://vpn.example.org/portal` | no connection | not accepted, nothing stored |
+| `https://user:secret@vpn.example.org/` | no connection | not accepted, nothing stored |
+| `https://vpn.example.org/portal?next=1` | no connection | not accepted, nothing stored |
+| empty | no connection | not accepted, nothing stored |
+
+#### Scenario: The add program ends, or does not end in time
+
+- **WHEN** the program started for `vpn_add` ends in one of the ways of the Example
+- **THEN** the outcome is the one of the Example
+
+##### Example: exit status of the add program
+
+| How the program ends | Standard output | Outcome |
+| -------------------- | --------------- | ------- |
+| exit status 0 | an identifier | added, that identifier |
+| exit status 3 | an identifier | already configured, that identifier |
+| exit status 2 | nothing | cancelled |
+| exit status 4 | nothing | timed out |
+| exit status 5 | nothing | limit reached |
+| exit status 6 | nothing | another dialog is open |
+| exit status 1 | nothing | unavailable |
+| exit status 0 | text that is not an identifier | unavailable |
+| exit status 0, while a child of the program still holds the output open | an identifier | added, that identifier, without waiting for the child |
+| ended by signal 2 | nothing | unavailable |
+| ended by signal 4 | nothing | unavailable |
+| still running when the wait is over | nothing | pending, and the program is left running |
+| the file is not there | — | unavailable |
+
+#### Scenario: The address is not accepted
+
+- **WHEN** an address breaks one of the rules of the Example
+- **THEN** it is refused, the reasons in the dialog name the rule, and an address that keeps the rule is accepted
+
+##### Example: reasons an address is not accepted
+
+| Rule named in the dialog | Refused | Accepted |
+| ------------------------ | ------- | -------- |
+| begins with `https://` | `http://vpn.example.org/`; without a scheme; empty | `https://vpn.example.org/` |
+| at most 2048 characters | 2072 characters | 2048 characters |
+| the full name of the host | `https://vpn/` | `https://vpn.example.org/` |
+| a host of at most 253 characters | 254 characters | 253 characters |
+| parts of at most 63 characters | 64 characters | 63 characters |
+| no empty part | `https://vpn..example.org/`, `https://vpn.example.org./`, `https://.example.org/` | `https://vpn.example.org/` |
+| no digit at the start of the last part | `https://vpn.example.1a/`, `https://vpn.example.123/` | `https://vpn.1a.example/` |
+| letters, digits, dots and hyphens | `https://vpn_a.example.org/`, Chinese characters | `https://vpn-a1.example.org/` |
+| no hyphen at the start or the end of a part | `https://-vpn.example.org/`, `https://vpn-.example.org/` | `https://v-p-n.example.org/` |
+| or an IPv4 address | `https://10.0.0.300/`, `https://10.0.1/`, `https://[::1]/` | `https://10.0.0.1/` |
+| a port from 1 to 65535 | 0, 65536 | 65535 |
+| no zero in front of the port | `:0443` | `:443` |
+| the characters of the path | `%20`, Chinese characters | letters, digits and `. _ ~ - /` |
+| no two slashes in a row | `/a//b` | `/a/b` |
+| no part `.` or `..` | `/a/../b`, `/./a` | `/a..b` |
+| no account or password | `user:secret@`, `user@` | `/user` |
+| no parameters | `?next=1` | `/next` |
+| no fragment | `#top` | `/top` |
+
+#### Scenario: The outcome of a submitted address is reported
+
+- **WHEN** the login program ends with the exit status for the result of a submitted address
+- **THEN** the server reads the outcome of the Example
+
+##### Example: outcome of a submitted address
+
+| Result | Outcome the server reads |
+| ------ | ------------------------ |
+| added | added, the identifier |
+| the address was already configured | already configured, the identifier |
+| sixty-four connections are already configured | limit reached |
+| not accepted | the program does not end; the dialog asks again |
+
+#### Scenario: The login program cannot open its dialog
+
+- **WHEN** the login program is started in its add mode in the situation of the Example
+- **THEN** it ends before it opens a window, and the server reads the outcome of the Example
+
+##### Example: the login program before its dialog opens
+
+| Situation | Exit status | Outcome |
+| --------- | ----------- | ------- |
+| another program holds `add.lock` | 6 | another dialog is open |
+| the settings directory can be read by others | 1 | unavailable |
+
+#### Scenario: vpn_add runs end to end with a stand-in program
+
+- **WHEN** `vpn_add` is called on a server whose login program is a stand-in that stores a fixed address in the temporary settings and exits with status 0
+- **THEN** the reply has the code `added`, and `vpn_list` has one more connection
+
+##### Example: vpn_add over stdio
+
+| Call | Reply code | Connections listed afterwards |
+| ---- | ---------- | ----------------------------- |
+| `vpn_add` | `added` | one more than before, the new identifier among them |
+| `vpn_add` again, the stand-in exits with 3 | `already_configured` | unchanged |
+
+#### Scenario: A second add program starts while a dialog is open
+
+- **WHEN** a program asks for the lock of the add dialog
+- **THEN** it gets the lock only when no other program holds it
+
+##### Example: one add dialog at a time
+
+| Step | Action | Result |
+| ---- | ------ | ------ |
+| 1 | the first program asks for `add.lock` | it holds the lock |
+| 2 | a second program asks | no lock |
+| 3 | another tool changes the settings while the lock is held | the change is stored |
+| 4 | the first program lets go, and a program asks again | it holds the lock |
+
+#### Scenario: The limits of adding are fixed
+
+- **WHEN** the installed values are read
+- **THEN** they are the ones of the Example
+
+##### Example: fixed limits of adding
+
+| Value | Setting |
+| ----- | ------- |
+| longest wait of `vpn_add` for the program | 45 seconds |
+| time after which the dialog closes, on a clock that does not follow the time of the computer | 120 seconds |
+| shortcut of "paste" in the menu of the login program | Command-V |
+
+---
+
+### Requirement: The sign-in preference tools do what the terminal commands do
+
+`vpn_preference` SHALL report the preference of a connection as `ask`, `remember` or `private` in the field `preference` of the reply and SHALL change nothing. `vpn_remember` SHALL switch the preference to `remember`. `vpn_forget` SHALL, when the connection remembers its sign-in, clear the website data of that connection through the login program and then switch the preference to `private`; when it does not, it SHALL only switch the preference to `private`. `vpn_remove` SHALL do what `vpn_forget` does when the connection remembers its sign-in, and then remove the connection. A connection that is neither disconnected nor failed SHALL be reported as `busy` by `vpn_remember`, `vpn_forget` and `vpn_remove`, and nothing SHALL change. An identifier that is not configured SHALL be reported as `notFound`. From the check that the connection is not in use until the preference is written or the connection is removed, `vpn_forget` and `vpn_remove` SHALL keep every connection from starting and from being checked: a request to connect or to check any connection in that time SHALL be reported as `busy`. A connection for which `vpn_connect` was already checking the version when that time began goes on, and its login program can start during it: the website data of two connections is kept apart. Whether website data has to be cleared SHALL be decided from the preference read inside that time. The change of the settings SHALL be a single write, so that a preference changed by another program in that time cannot stop it half-way. They SHALL themselves be reported as `busy` while `vpn_check` or another such change is running. The version check that `vpn_connect` makes at its start is a part of that connection: during it `vpn_remember`, `vpn_forget` and `vpn_remove` SHALL report that connection as `busy` and SHALL work on every other connection. A change that was written SHALL be reported as done even when the status of the connection can no longer be read for the reply. When clearing the website data fails, the action SHALL stop with `unavailable` and the preference and the connection SHALL stay as they were. The program that clears SHALL be asked to end 38 seconds after it was started and SHALL be ended by force 39 seconds after it was started when it still runs, both counted from its start on a clock that does not follow the time of the computer; the clearing then counts as failed. The server SHALL answer only when the program has ended: that is within 40 seconds when the system ends the program in the second that is left after the end by force, and later otherwise, because the program holds the lock until then. The server SHALL start the program and collect it itself, and SHALL send no signal to a program it has collected, so that no signal reaches another program. That both moments are counted from the start, and not one from the other, is reviewed by reading `Clearer.run` in Sources/VPNCore/Manage.swift. The program SHALL end itself 40 seconds after its start, also when it is stuck and also when it was started with the alarm signal held back, because the process that started it can be gone. The program that clears SHALL hold the lock together with the process that started it, so that no connection starts before the clearing is over, also when that process is ended in the meantime. Nothing the program that clears starts SHALL get the lock. When the process that started the clearing is ended in the meantime, nobody writes the change: the preference and the connection SHALL stay as they were although the website data may be gone, and the same request SHALL complete the change. `vpn_preference` shows that the preference was not written and `vpn_list` that the connection was not removed; neither shows whether the website data is gone.
+
+#### Scenario: The preference of a connection is read and changed
+
+- **WHEN** the tools are called one after the other on one connection
+- **THEN** each reply and the state afterwards are the ones of the Example
+
+##### Example: sign-in preference step by step
+
+| Step | Call | Reply code | `preference` afterwards | Website data cleared |
+| ---- | ---- | ---------- | ----------------------- | -------------------- |
+| 1 | `vpn_preference` on a new connection | `preference` | `ask` | no |
+| 2 | `vpn_remember` | `remember_enabled` | `remember` | no |
+| 3 | `vpn_preference` | `preference` | `remember` | no |
+| 4 | `vpn_forget` | `forgotten` | `private` | yes, for this connection |
+| 5 | `vpn_forget` again | `forgotten` | `private` | no |
+| 6 | `vpn_remove` | `removed` | the connection is gone | no |
+
+#### Scenario: A management tool cannot do its work
+
+- **WHEN** a tool is called on a connection that is in use, is unknown, or whose website data cannot be cleared
+- **THEN** the reply is the error of the Example and the settings are unchanged
+
+##### Example: refused management calls
+
+| State | Call | Reply code | Afterwards |
+| ----- | ---- | ---------- | ---------- |
+| the connection is connecting | `vpn_remember` | `busy` | preference unchanged |
+| the connection is connecting and remembers its sign-in | `vpn_forget` | `busy` | preference `remember`, data not cleared |
+| the connection is connecting | `vpn_remove` | `busy` | the connection is still listed |
+| the connection is connecting | `vpn_protocol` with `mode` = `pulse` | `busy` | protocol unchanged |
+| no such identifier | `vpn_remove` | `notFound` | nothing changed |
+| no such identifier | `vpn_preference` | `notFound` | nothing changed |
+| the connection remembers its sign-in and clearing fails | `vpn_remove` | `unavailable` | the connection is still listed, preference `remember` |
+| the connection remembers its sign-in | `vpn_remove` | `removed` | data cleared, the connection is gone |
+
+#### Scenario: Another program asks to connect while website data is being cleared
+
+- **WHEN** a request to connect arrives after the busy check of `vpn_forget` or `vpn_remove` and before the settings are written
+- **THEN** the request is refused and the change is completed
+
+##### Example: a connection starts while website data is being cleared
+
+| Call | Request to connect this connection during the clearing | Request to connect another one | Request to check another one | Reply code | Afterwards |
+| ---- | ------------------------------------------------------ | ------------------------------ | ---------------------------- | ---------- | ---------- |
+| `vpn_forget` | `busy` | `busy` | `busy` | `forgotten` | preference `private`; a new request to connect starts |
+| `vpn_remove` | `busy` | `busy` | `busy` | `removed` | the connection is gone; a request to connect the other one starts |
+
+#### Scenario: A version check is running
+
+- **WHEN** `vpn_forget` or `vpn_remove` is called while `vpn_check` runs
+- **THEN** the call is refused, nothing is changed, and the same call works after the check
+
+##### Example: a management tool during a version check
+
+| Call | Preference | Reply code during the check | Afterwards |
+| ---- | ---------- | --------------------------- | ---------- |
+| `vpn_forget` | `remember` | `busy` | website data not cleared, preference `remember`; the same call after the check succeeds and clears |
+| `vpn_remove` | `remember` | `busy` | website data not cleared, preference `remember`; the same call after the check succeeds and clears |
+| `vpn_forget` | `ask` | `busy` | preference `ask`; the same call after the check succeeds and clears nothing |
+| `vpn_remove` | `ask` | `busy` | preference `ask`; the same call after the check succeeds and clears nothing |
+
+#### Scenario: Another program switches remembering on while website data is being cleared
+
+- **WHEN** the preference is set to `remember` by another program after the clearing has begun and before the settings are written
+- **THEN** the change is completed as requested
+
+##### Example: remembering is switched on while website data is being cleared
+
+| Call | Reply code | Afterwards |
+| ---- | ---------- | ---------- |
+| `vpn_forget` | `forgotten` | preference `private` |
+| `vpn_remove` | `removed` | the connection is gone |
+
+#### Scenario: Another program keeps switching remembering on during a removal
+
+- **WHEN** another program sets the preference to `remember` again and again while `vpn_remove` runs
+- **THEN** the removal is completed, whenever the preference was written
+
+##### Example: remembering is switched on again and again during a removal
+
+| Rounds | Reply code of each | Connections afterwards |
+| ------ | ------------------ | ---------------------- |
+| 60, each with a new connection | `removed` | none |
+
+#### Scenario: A connection checks the version at its start
+
+- **WHEN** `vpn_forget` or `vpn_remove` is called while the version check of `vpn_connect` is running for a connection
+- **THEN** only that connection is in use
+
+##### Example: a management tool while a connection checks the version
+
+| Call | Connection | Reply code |
+| ---- | ---------- | ---------- |
+| `vpn_forget`, `vpn_remove` | the one that connects | `busy` |
+| `vpn_forget` | another one, which remembers its sign-in | `forgotten` |
+| `vpn_remove` | another one, which remembers its sign-in | `removed` |
+
+#### Scenario: The server ends while website data is being cleared
+
+- **WHEN** the process that runs `forget` or `remove` is ended with KILL while the website data is being cleared
+- **THEN** no connection starts and none is checked until the clearing is over, the settings are unchanged, and the same request completes the change
+
+##### Example: the server ends while website data is being cleared
+
+| Command | Request to connect or check another connection during the clearing | Settings after the clearing | The same request again |
+| ------- | ------------------------------------------------------------------ | --------------------------- | ---------------------- |
+| `forget` | `busy` | preference `remember` | succeeds |
+| `remove` | `busy` | the connection is listed, preference `remember` | succeeds |
+
+#### Scenario: The login program clears the website data
+
+- **WHEN** `forget` or `remove` is run with the real login program on a connection that remembers its sign-in, while another connection has website data too
+- **THEN** the command succeeds, the data of the connection is gone and the data of the other one is still there
+
+##### Example: the website data is gone
+
+| Command | The connection has website data | Afterwards |
+| ------- | ------------------------------- | ---------- |
+| `forget` | yes | preference `private` |
+| `forget` | no | preference `private` |
+| `remove` | yes | the connection is gone |
+| `remove` | no | the connection is gone |
+
+#### Scenario: The clearing does not succeed
+
+- **WHEN** the program that clears the website data does what the Example lists
+- **THEN** `vpn_forget` and `vpn_remove` reply `unavailable`, the settings are unchanged, the program is not running any more, and another connection can start
+
+##### Example: the clearing program does not end
+
+| Program | The call is answered |
+| ------- | -------------------- |
+| runs until it is asked to end | after the request to end and before the end by force would come |
+| ignores the request to end | after the end by force and inside the limit |
+| ends with exit status 1 | without waiting for the request to end |
+| is ended by a signal | without waiting for the request to end |
+| is not there | without waiting for the request to end |
+
+#### Scenario: Nobody waits for a clearing that is stuck
+
+- **WHEN** the real login program is asked to clear, cannot read the settings because another program holds them, and nothing else ends it
+- **THEN** the program ends itself, and the lock that keeps connections from starting is free again
+
+##### Example: a clearing nobody waits for
+
+| The program is stuck | Ends after | Ended by |
+| -------------------- | ---------- | -------- |
+| before it looks at the website data, and was started with the alarm signal held back | more than 38 and less than 50 seconds | its own alarm |
+
+#### Scenario: The limit of the clearing is fixed
+
+- **WHEN** the installed value is read
+- **THEN** it is the one of the Example
+
+##### Example: fixed limit of the clearing
+
+| Value | Setting |
+| ----- | ------- |
+| the program that clears is asked to end after | 38 seconds |
+| it is ended by force after | 39 seconds |
+| the clearing is answered, when the system ends the program at once | within 40 seconds |
+| the program ends itself after | 40 seconds |
+
+#### Scenario: The program that clears starts another program
+
+- **WHEN** the program that clears has marked the descriptor that carries the lock
+- **THEN** a program it starts does not get that descriptor
+
+##### Example: the lock stays with the program that clears
+
+| Descriptor | Marked as not passed on |
+| ---------- | ----------------------- |
+| the one that carries the lock, before the mark | no |
+| the one that carries the lock, after the mark | yes |
+| another one | no |
+| the standard input of the real login program after its start, read from another program | yes |
+
+#### Scenario: A signal is meant for the program that clears
+
+- **WHEN** the server sends a signal to a program it started
+- **THEN** the signal is sent while the program was not collected, and nothing is sent afterwards
+
+##### Example: a signal for the program that clears
+
+| The program | Collected | A signal |
+| ----------- | --------- | -------- |
+| runs | no | is sent, and ends it |
+| was ended by that signal | yes | is not sent |
+| has ended by itself | yes | is not sent |
+| cannot be started | there is no program | cannot be sent |

@@ -128,16 +128,8 @@ public enum Command {
         return FileManager.default.fileExists(atPath: app.path) ? app : base.appendingPathComponent("che-vpn-login")
     }
 
-    private static func clearWebsiteData(_ id: String) throws {
-        let task = Process()
-        task.executableURL = try loginProgram()
-        task.arguments = ["--forget", id]
-        task.standardInput = FileHandle.nullDevice
-        task.standardOutput = FileHandle.nullDevice
-        task.standardError = FileHandle.nullDevice
-        try task.run()
-        task.waitUntilExit()
-        if task.terminationStatus != 0 { throw VPNError.unavailable }
+    private static func clearWebsiteData(_ id: String, holding lock: Lease) throws {
+        try Clearer(executable: loginProgram()).run(id, holding: lock)
     }
 
     private static func launchLogin(_ run: UUID) throws {

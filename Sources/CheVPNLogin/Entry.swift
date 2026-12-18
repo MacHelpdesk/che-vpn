@@ -16,8 +16,11 @@ struct LoginApp {
             return
         }
         if args.count == 2, args[0] == "--forget" {
+            AlarmedClearing.begin()
             guard let key = try? Store.local.forgetIdentifier(args[1]) else { exit(1) }
             _ = NSApplication.shared
+            // Asking for the identifiers does not set up WebKit, and crashes when nothing else has. Making a store does.
+            _ = WKWebsiteDataStore.nonPersistent()
             Task { @MainActor in
                 do {
                     if await WKWebsiteDataStore.allDataStoreIdentifiers.contains(key) {

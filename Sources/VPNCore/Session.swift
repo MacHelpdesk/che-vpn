@@ -243,14 +243,14 @@ extension Store {
 
     /// Runs a change during which no connection can start: a start of any connection takes the same lock file.
     /// Busy when this connection is in use, or when a check or another such change holds the file.
-    /// The change gets the entry as it is once the lock is held.
-    func whileIdle<T>(_ id: String, _ change: (Endpoint) throws -> T) throws -> T {
+    /// The change gets the entry as it is once the lock is held, and the lock, to hand it to a program it starts.
+    func whileIdle<T>(_ id: String, _ change: (Endpoint, Lease) throws -> T) throws -> T {
         _ = try read()
         let lease = try Lease(checkFile, wait: false)
         return try withExtendedLifetime(lease) {
             _ = try forgetIdentifier(id)
             guard let entry = try read().endpoints.first(where: { $0.id == id }) else { throw VPNError.notFound }
-            return try change(entry)
+            return try change(entry, lease)
         }
     }
 
