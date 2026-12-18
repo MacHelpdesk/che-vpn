@@ -21,7 +21,7 @@
 - 已連上的連線被閘道結束時，回報 `sessionTimedOut`、`sessionReplaced` 或 `sessionEnded`，不再回報 `gatewayDenied`；視窗標題是「Che VPN 連線已結束」。通知裡有數字時，狀態多一個 `gateway_error_type` 欄位，視窗的診斷代碼也附上這個數字。斷線後恢復時被閘道拒絕，回報 `sessionEnded`。(#3)
 - 連線被閘道結束（收到結束通知，或恢復時被閘道拒絕）、而網路設定還原又失敗時，失敗代碼仍是 `networkCleanup`，狀態另外多一個 `ended_by` 欄位（`sessionTimedOut`、`sessionReplaced` 或 `sessionEnded`），有數字時也帶 `gateway_error_type`；視窗與說明這個失敗的回覆（`vpn_status`、`vpn_wait`、被拒絕的 `vpn_connect`）在還原失敗的說明之後，多一句閘道先前結束了連線與原因，診斷代碼同時列出兩個代碼。先前只回報 `networkCleanup`。(#7)
 - 閘道送出結束通知後立刻關閉連線、送出資料先以連線中斷或傳輸錯誤失敗時，先等最多半秒讓已經到達的通知被讀完，讀到了就回報連線結束與原因，不再當成斷網而進入恢復。送出失敗被歸成逾時或憑證錯誤時不等。沒有對真的閘道測過。(#5)
-- 打包與安裝（`make build`、`make install`）改由 Swift 寫的 `che-vpn-package` 執行，不再需要 Python；安裝出來的內容與連結的寫法不變。(#2)
+- 打包與安裝（`make build`、`make install`）改由 Swift 寫的 `che-vpn-package` 執行，不再需要 Python；安裝出來的內容與連結的寫法不變。`scripts/package.py` 與 `scripts/test_bundle.py` 已移除，檢查一個建置結果改用 `che-vpn-package check <目錄>`。(#2)
 
 ### 文件
 
