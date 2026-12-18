@@ -1,0 +1,79 @@
+import Foundation
+
+/// The links of an installation. Paths are compared as they are written: nothing is resolved or tidied, because the
+/// launcher of the plugin compares them the same way.
+package enum Links {
+    /// A path with two slashes at the start is the same as with one, as the plugin writes it. A path without a slash
+    /// at the start is relative to the link, and so another place.
+    package static func same(_ a: String, _ b: String) -> Bool {
+        guard a.hasPrefix("/"), b.hasPrefix("/") else { return a == b }
+        return "/" + a.drop { $0 == "/" } == "/" + b.drop { $0 == "/" }
+    }
+
+    static func trimmed(_ path: String) -> Substring {
+        var rest = Substring(path)
+        while rest.count > 1, rest.hasSuffix("/") { rest = rest.dropLast() }
+        return rest
+    }
+    package static func name(_ path: String) -> String {
+        let rest = trimmed(path)
+        return String(rest[(rest.lastIndex(of: "/").map { rest.index(after: $0) } ?? rest.startIndex)...])
+    }
+    package static func parent(_ path: String) -> String {
+        let rest = trimmed(path)
+        guard let slash = rest.lastIndex(of: "/") else { return "." }
+        let head = trimmed(String(rest[..<slash]))
+        return head.isEmpty ? "/" : String(head)
+    }
+
+    /// Makes `destination` a link to `target` in one step. A file is never replaced, and a link only when
+    /// `permitted` says that what it holds was put there by an installation of Che VPN.
+    package static func put(_ destination: String, to target: String, permitted: (String) -> Bool) throws {
+        let files = FileManager.default
+        if let held = try? files.destinationOfSymbolicLink(atPath: destination) {
+            guard permitted(held) else { throw Refusal("保留原有連結，未覆寫 \(destination)") }
+        } else if (try? files.attributesOfItem(atPath: destination)) != nil {
+            throw Refusal("保留原有檔案，未覆寫 \(destination)")
+        }
+        let pending = parent(destination) + "/.che-vpn-" + UUID().uuidString.lowercased()
+        try files.createSymbolicLink(atPath: pending, withDestinationPath: target)
+        guard rename(pending, destination) == 0 else {
+            try? files.removeItem(atPath: pending)
+            throw Refusal("無法更新連結 \(destination)")
+        }
+    }
+}
+
+/// `make install`: a copy in `~/.local/libexec`, the link `che-vpn` beside it, and the command in `~/.local/bin`.
+package enum Installation {
+    /// The home directory as it is written into the links. Empty parts and "." are dropped, ".." stays, and exactly
+    /// two slashes at the start stay two: the launcher of the plugin reads the links with the same rule.
+    package static func tidy(_ path: String) -> String {
+        let parts = path.split(separator: "/").filter { $0 != "." }
+        let lead = path.hasPrefix("//") && !path.hasPrefix("///") ? "//" : path.hasPrefix("/") ? "/" : ""
+        let joined = lead + parts.joined(separator: "/")
+        return joined.isEmpty ? "." : joined
+    }
+    package static var home: String { tidy(ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()) }
+
+    @discardableResult
+    package static func install(
+        _ root: URL, home: String = Installation.home, check: (URL) throws -> Void = BundleCheck.run
+    ) throws -> String {
+        let files = FileManager.default
+        let home = tidy(home)
+        let base = home + "/.local/libexec"
+        let destination = base + "/" + root.lastPathComponent
+        let active = base + "/che-vpn"
+        let command = home + "/.local/bin/che-vpn"
+        try files.createDirectory(atPath: base, withIntermediateDirectories: true)
+        try files.createDirectory(atPath: home + "/.local/bin", withIntermediateDirectories: true)
+        if !files.fileExists(atPath: destination) { try files.copyItem(atPath: root.path, toPath: destination) }
+        try check(URL(fileURLWithPath: destination))
+        try Links.put(active, to: destination) {
+            Links.same(Links.parent($0), base) && Links.name($0).hasPrefix("che-vpn-build-")
+        }
+        try Links.put(command, to: active + "/che-vpn") { Links.same($0, active + "/che-vpn") }
+        return command
+    }
+}

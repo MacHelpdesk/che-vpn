@@ -9,6 +9,9 @@
 - Claude Code 的 plugin（`plugin/`）。啟動時使用已安裝的 Che VPN；沒有安裝或版本較舊時，下載同一版的發布檔，驗證簽章與公證後安裝。發布檔與上架尚未提供。版本改為 0.4.0。(#2)
 - 終端機獨有的六個動作可以透過 MCP 使用：`vpn_add`、`vpn_remove`、`vpn_forget`、`vpn_remember`、`vpn_preference`、`vpn_protocol`。`vpn_add` 不收引數，開啟本機視窗由本人貼上網址，網址不經過 AI；視窗拒收網址時列出全部的規則，開啟兩分鐘後自動關閉，這個期限不受系統時鐘調整影響。這六個終端機指令的用法與成功時的輸出不變。(#2, #25)
 
+- 發布檔的製作：`make release-sign`、`make release-notarize`、`make release-finish`（或 `make release-signed` 一次做完）建出 arm64 加 x86_64 的通用執行檔，用 Developer ID 簽章、送 Apple 公證，並照 plugin 啟動程式的條件檢查壓縮檔。(#2)
+- 授權條款：MIT。(#2)
+
 ### 變更
 
 - 還沒有設定任何連線時，`vpn_list` 與 `che-vpn list` 的說明文字同時寫出 `vpn_add` 與 `che-vpn add` 兩種新增方式。(#2)
@@ -18,6 +21,7 @@
 - 已連上的連線被閘道結束時，回報 `sessionTimedOut`、`sessionReplaced` 或 `sessionEnded`，不再回報 `gatewayDenied`；視窗標題是「Che VPN 連線已結束」。通知裡有數字時，狀態多一個 `gateway_error_type` 欄位，視窗的診斷代碼也附上這個數字。斷線後恢復時被閘道拒絕，回報 `sessionEnded`。(#3)
 - 連線被閘道結束（收到結束通知，或恢復時被閘道拒絕）、而網路設定還原又失敗時，失敗代碼仍是 `networkCleanup`，狀態另外多一個 `ended_by` 欄位（`sessionTimedOut`、`sessionReplaced` 或 `sessionEnded`），有數字時也帶 `gateway_error_type`；視窗與說明這個失敗的回覆（`vpn_status`、`vpn_wait`、被拒絕的 `vpn_connect`）在還原失敗的說明之後，多一句閘道先前結束了連線與原因，診斷代碼同時列出兩個代碼。先前只回報 `networkCleanup`。(#7)
 - 閘道送出結束通知後立刻關閉連線、送出資料先以連線中斷或傳輸錯誤失敗時，先等最多半秒讓已經到達的通知被讀完，讀到了就回報連線結束與原因，不再當成斷網而進入恢復。送出失敗被歸成逾時或憑證錯誤時不等。沒有對真的閘道測過。(#5)
+- 打包與安裝（`make build`、`make install`）改由 Swift 寫的 `che-vpn-package` 執行，不再需要 Python；安裝出來的內容與連結的寫法不變。(#2)
 
 ### 文件
 

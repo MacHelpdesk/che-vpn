@@ -1,0 +1,61 @@
+import Foundation
+
+/// Checks a staged or installed layout without opening the login page.
+package enum BundleCheck {
+    static func need(_ holds: Bool, _ what: String) throws {
+        if !holds { throw Refusal("版面檢查沒有通過：\(what)") }
+    }
+
+    package static func run(_ root: URL) throws {
+        let files = FileManager.default
+        let cli = root.appendingPathComponent("che-vpn")
+        let app = Layout.application(root)
+        let login = app.appendingPathComponent("Contents/MacOS/che-vpn-login")
+        let tunnel = app.appendingPathComponent("Contents/MacOS/che-vpn-tunnel")
+        for program in [cli, login, tunnel] {
+            var directory: ObjCBool = false
+            try need(
+                files.fileExists(atPath: program.path, isDirectory: &directory) && !directory.boolValue
+                    && files.isExecutableFile(atPath: program.path), "缺少執行檔 \(program.lastPathComponent)")
+        }
+        let data = try Data(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
+        let info = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] ?? [:]
+        try need(info["CFBundleExecutable"] as? String == "che-vpn-login", "應用程式的執行檔名稱")
+        let icon = app.appendingPathComponent("Contents/Resources")
+            .appendingPathComponent(info["CFBundleIconFile"] as? String ?? "missing.icns")
+        try need((try? Data(contentsOf: icon))?.starts(with: Data("icns".utf8)) == true, "缺少應用程式圖示")
+        try need(info["CFBundleIdentifier"] as? String == Identity.login, "應用程式的識別名稱")
+        try Tool.run("/usr/bin/codesign", ["--verify", "--strict", "--deep", app.path])
+        try Tool.run("/usr/bin/codesign", ["--verify", "--strict", cli.path])
+
+        let check = try Tool.result(tunnel.path, ["--check"], limit: 8)
+        try need(check.status == 0 && check.text.trimmingCharacters(in: .whitespacesAndNewlines) == "che-vpn/3", "通道程式的版本")
+        let refused = try Tool.result(tunnel.path, ["--prepare-pulse"], limit: 5)
+        try need(refused.status == 64 && refused.out.isEmpty && refused.error.isEmpty, "通道程式沒有拒絕空的輸入")
+        let ready = try Tool.result(login.path, ["--check"], limit: 10)
+        try need(
+            ready.status == 0 && ready.text.trimmingCharacters(in: .whitespacesAndNewlines) == "Che VPN login ready",
+            "登入程式無法啟動")
+        let version = info["CFBundleShortVersionString"] as? String ?? ""
+        let reported = try Tool.result(cli.path, ["--version"], limit: 8)
+        try need(
+            reported.status == 0 && reported.text.trimmingCharacters(in: .whitespacesAndNewlines) == "che-vpn " + version,
+            "che-vpn 的版本與應用程式不同")
+        try need(try Tool.result(login.path, ["--session", "invalid"], limit: 8).status != 0, "登入程式接受了無效的工作階段")
+
+        for program in [cli, login, tunnel] {
+            let name = program.lastPathComponent
+            let linked = try Tool.run("/usr/bin/otool", ["-L", program.path]).text.lowercased()
+            let foreign = ["ivanti", "pulse secure", "openconnect", "gnutls", "/opt/homebrew/", "/usr/local/"]
+            try need(!foreign.contains { linked.contains($0) }, "\(name) 連結了外部的函式庫")
+            if program != cli {
+                try need(linked.contains("network.framework") && linked.contains("security.framework"), "\(name) 的系統框架")
+            }
+            let imports = try Tool.run("/usr/bin/nm", ["-u", program.path]).text
+            try need(imports.contains("_SecItemCopyMatching") == (program == login), "\(name) 讀取鑰匙圈的範圍")
+            if program == cli { try need(!linked.contains("webkit.framework"), "che-vpn 連結了 WebKit") }
+            let mode = (try files.attributesOfItem(atPath: program.path)[.posixPermissions] as? NSNumber)?.intValue ?? 0o7777
+            try need(mode & 0o6022 == 0, "\(name) 的權限")
+        }
+    }
+}

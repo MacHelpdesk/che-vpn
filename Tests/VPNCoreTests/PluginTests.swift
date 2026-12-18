@@ -804,42 +804,6 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(result.status == 0 && result.output == "SERVING 0.4.0\n", "\(result.messages)")
     }
 
-    // spec-example: claude-code-plugin / home directories
-    @Test func makeInstallRecognisesTheLinksOfTheLauncher() throws {
-        // make install keeps two slashes at the start; the launcher writes one. A link written without any is not
-        // the same place and stays.
-        let outer = try Home()
-        let check = """
-            import os, sys
-            from pathlib import Path
-            sys.path.insert(0, sys.argv[1])
-            import package
-            package.run = lambda *arguments: None
-            def install(name, target):
-                home = Path(sys.argv[2]) / name
-                os.environ["HOME"] = "//" + str(home).lstrip("/")
-                base = home / ".local/libexec"
-                (home / ".local/bin").mkdir(parents=True)
-                (base / "che-vpn-build-1111111111111111").mkdir(parents=True)
-                (base / "che-vpn").symlink_to(target(base / "che-vpn-build-1111111111111111"))
-                (home / ".local/bin/che-vpn").symlink_to(str(base / "che-vpn" / "che-vpn"))
-                root = Path(sys.argv[2]) / name / "che-vpn-build-2222222222222222"
-                root.mkdir()
-                (root / "che-vpn").write_text("x")
-                try:
-                    package.install(root)
-                except SystemExit:
-                    return None
-                return os.readlink(base / "che-vpn")
-            assert install("launcher", str).endswith("che-vpn-build-2222222222222222")
-            assert install("relative", lambda p: str(p).lstrip("/")) is None
-            """
-        let result = try outer.execute(
-            "/usr/bin/python3", ["-B", "-c", check, repository.appendingPathComponent("scripts").path, outer.url.path],
-            environment: [:])
-        #expect(result.status == 0, "\(result.messages)")
-    }
-
     // spec-example: claude-code-plugin / others can write what would be run
     @Test(arguments: ["0.3.2", "0.4.0", "none", "not even .local"], [
         "", ".local", ".local/bin", ".local/libexec", "the installed program", "another file beside it",
