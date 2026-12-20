@@ -58,6 +58,7 @@ private let many = String(repeating: "名", count: 40)
         ("user@\u{301}lab", nil, nil), ("vpn.\u{301}example.\u{301}org", nil, nil), ("vpn。example。org", nil, nil),
         ("vpn．example．org", nil, nil), ("https：／／vpn", nil, nil), ("１０.０.０.１", nil, nil), ("lab∕3F", nil, nil),
         ("fe80::1", nil, nil), ("Lab 10:30", nil, nil), ("Lab: 3F", nil, "Lab: 3F"), ("臺大.總區", nil, nil),
+        ("vpn\u{0D4E}.example\u{0D4E}.org", nil, nil), ("user@\u{1F3FB}lab", nil, nil),
         ("\u{301}lab", nil, nil), ("\u{301}\u{301}\u{301}", nil, nil),
         ("https://vpn.example.org", nil, nil), ("lab/3F", nil, nil), ("lab\\3F", nil, nil), ("user@lab", nil, nil),
         ("lab\n3F", nil, nil), ("lab\u{202E}3F", nil, nil), ("lab\u{200B}3F", nil, nil), ("lab\u{7}", nil, nil),
@@ -156,6 +157,13 @@ private let many = String(repeating: "名", count: 40)
         #expect(listed.compactMap { text($0["id"]) }.count == 2, "\(stored)")
         // A stored text is left as it is, code point by code point; what is not a text is read as no name.
         #expect(try points(names(store)) == points([stored as? String, nil]), "\(stored)")
+        // What is not a text is gone after the next write of the file.
+        if !(stored is String) {
+            let file = store.directory.appendingPathComponent("state.json")
+            #expect(try String(contentsOf: file, encoding: .utf8).contains("\"name\""), "\(stored)")
+            try store.setProtocol(store.read().endpoints[0].id, to: .pulse)
+            #expect(try !String(contentsOf: file, encoding: .utf8).contains("\"name\""), "\(stored)")
+        }
     }
 }
 
@@ -387,8 +395,6 @@ private let many = String(repeating: "名", count: 40)
     #expect(profiles?.first?["id"] as? String == id && profiles?.first?["name"] as? String == "臺大")
     let refused = try run(["rename", id, "vpn.example.org"])
     #expect(try reply(refused.out)["code"] as? String == "invalidName" && refused.status == 1)
-    // The name is set again for the rows that follow.
-    #expect(try run(["rename", id, "臺大"]).status == 0)
     let missing = try run(["rename", id])
     #expect(missing.out.isEmpty && !missing.err.isEmpty && missing.status == 1)
     let kept = try reply(run(["list"]).out)["profiles"] as? [[String: Any]]

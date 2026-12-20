@@ -26,18 +26,24 @@ package enum ProfileName {
         else { throw VPNError.invalidName }
         // What looks for an address reads the skeleton: wide and compatibility forms folded, marks taken away. A
         // wide sign, or a mark put after a sign, then hides nothing.
-        let skeleton = String(
-            String.UnicodeScalarView(name.precomposedStringWithCompatibilityMapping.unicodeScalars.filter { !mark($0) }))
-        guard !["://", "@", "\\", "/", "\u{2044}", "\u{2215}", "::"].contains(where: skeleton.contains) else {
+        // Read code point by code point: a character as a person sees it can hold a sign together with a code point
+        // that joins it (a prepended letter, a skin-tone modifier), and would then never be compared on its own.
+        let skeleton = Array(name.precomposedStringWithCompatibilityMapping.unicodeScalars.filter { !mark($0) })
+        func holds(_ sequence: String) -> Bool {
+            let wanted = Array(sequence.unicodeScalars)
+            return skeleton.indices.contains { skeleton[$0...].starts(with: wanted) }
+        }
+        guard !["://", "@", "\\", "/", "\u{2044}", "\u{2215}", "::"].contains(where: holds) else {
             throw VPNError.invalidName
         }
         // A dot or a colon between letters, digits or hyphens is how a host name, an address and `v1.2` are
         // written, in every script and also in the middle of other text.
-        let characters = Array(skeleton)
-        func word(_ character: Character) -> Bool { character.isLetter || character.isNumber || character == "-" }
-        for index in characters.indices.dropFirst().dropLast()
-        where [".", "\u{3002}", ":"].contains(characters[index]) {
-            if word(characters[index - 1]) && word(characters[index + 1]) { throw VPNError.invalidName }
+        func word(_ scalar: Unicode.Scalar) -> Bool {
+            scalar == "-" || scalar.properties.isAlphabetic || scalar.properties.numericType != nil
+        }
+        for index in skeleton.indices.dropFirst().dropLast()
+        where [".", "\u{3002}", ":"].contains(skeleton[index]) {
+            if word(skeleton[index - 1]) && word(skeleton[index + 1]) { throw VPNError.invalidName }
         }
         return name
     }

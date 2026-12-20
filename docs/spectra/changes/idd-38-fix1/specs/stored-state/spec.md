@@ -4,14 +4,14 @@
 
 A stored connection SHALL have an optional name. A name SHALL be accepted only when all rules of this requirement hold, whichever way it is set (the tool `vpn_rename`, the terminal command `rename`, the add dialog), and the accepted name SHALL be stored trimmed of leading and trailing white space and in Unicode normalization form C.
 
-The rules are applied to the stored form (trimmed, normalization form C). The rules that look for an address are applied to its skeleton: the stored form in normalization form KC with every combining mark (general categories Mn, Mc and Me) removed, so that a wide letter, a wide sign or a mark put after a character does not hide what the text says.
+The rules are applied to the stored form (trimmed, normalization form C). The rules that look for an address are applied to its skeleton: the stored form in normalization form KC with every combining mark (general categories Mn, Mc and Me) removed, read code point by code point, so that a wide letter, a wide sign, a mark put after a character or a code point that joins its neighbour into one character does not hide what the text says.
 
 - The stored form has 1 to 40 characters, counted as a person counts them (extended grapheme clusters), and at most 80 Unicode code points, so that a character cannot be made long with combining marks.
 - The stored form does not begin with a combining mark.
 - The stored form has no code point of the Unicode general categories Cc, Cf, Cs, Co, Cn, Zl or Zp, no code point with the property Default_Ignorable_Code_Point, no variation selector and not U+2800. This excludes control characters, line breaks, direction controls, zero-width characters and other code points nobody sees, and therefore also emoji that are joined with U+200D or carry U+FE0F.
 - The only spaces of the stored form are U+0020 and U+3000.
 - The skeleton does not contain `://`, `@`, `\`, or a slash (`/`, U+2044 or U+2215).
-- The skeleton has no dot (`.` or U+3002) and no `:` that stands between two characters out of the letters, the digits and `-`, and it does not contain `::`. Letters and digits are those of every script. This refuses a host name, an international host name, an IPv4 and an IPv6 address and a text such as `v1.2`, also in the middle of other text and also when they are written with wide characters.
+- The skeleton has no dot (`.` or U+3002) and no `:` that stands between two characters out of the letters, the digits and `-`, and it does not contain `::`. Letters and digits are those of every script: a code point that is alphabetic or has a numeric type. This refuses a host name, an international host name, an IPv4 and an IPv6 address and a text such as `v1.2`, also in the middle of other text and also when they are written with wide characters.
 - No other connection of the same state file has, as the name it shows, the same name. Two names are the same when they are equal after normalization form KC and folding of case and of wide and narrow forms; `Lab Ⅱ` and `Lab II`, and `Lab²` and `Lab2`, are therefore the same name. Setting the name a connection already has SHALL be accepted.
 
 A text that passes these rules can still be an account name or a password, or one sentence that reads as an instruction: the rules cannot tell. The text of the rules SHALL say that a name must not hold an address, an account name or a password, SHALL state the limit of 80 code points, and SHALL say that names which differ only in case, in width or in a compatibility form count as the same.
@@ -60,6 +60,8 @@ A name SHALL NOT identify a connection in any command or tool: connections are a
 | `Lab 10:30` | none | refused | nothing stored |
 | `Lab: 3F` | none | accepted | `Lab: 3F` |
 | `臺大.總區` | none | refused | nothing stored |
+| `vpn`, U+0D4E, `.example`, U+0D4E, `.org` (a letter that joins the dot after it) | none | refused | nothing stored |
+| `user@`, U+1F3FB, `lab` (a modifier after the sign) | none | refused | nothing stored |
 | U+0301, `lab` | none | refused | nothing stored |
 | three times U+0301 | none | refused | nothing stored |
 | `https://vpn.example.org` | none | refused | nothing stored |
@@ -112,7 +114,7 @@ The name SHALL be stored under the key `name` of its connection in the state fil
 
 A name in the state file that is not in the form in which names are stored (the file was edited by hand, or written by another program: a text the rules of a name refuse, a text with white space at either end, or a text that is not in normalization form C) SHALL NOT appear in any reply: its connection SHALL be listed without a name, the file SHALL still be read, and the stored text SHALL be left as it is until a name is set or cleared for that connection. The form is compared code point by code point: a text that is only canonically equivalent to its stored form is not in the stored form. A name that is not shown SHALL NOT keep another connection from getting that name.
 
-A `name` in the state file that is not a text (a number, a list, an object) SHALL be read as no name: the file SHALL still be read and every connection listed. Such a value is not kept when the file is written again.
+A `name` in the state file that is not a text (a number, a list, an object) SHALL be read as no name: the file SHALL still be read and every connection listed. Such a value SHALL NOT be kept when the file is written again: after the next write the connection has no `name` key.
 
 Known limitation: two connections to which another program gave the same name are both shown with it; the rule against a name twice is applied only when a name is set.
 
