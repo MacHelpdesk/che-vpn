@@ -11,7 +11,7 @@ enum VPNError: String, Error, Sendable {
 package enum ProfileName {
     /// What `stored` accepts, for the person whose name was refused. Change both together.
     package static let rules =
-        "名稱去掉頭尾空白後要有 1 到 40 個字元。不能有換行、控制字元或看不見的格式字元（以零寬連接符號組成的表情符號因此也不行）。不能含有 ://、/、\\ 或 @。不能是主機名稱的寫法：只有英文字母、數字、點與連字號，而且含有點。不能與另一組連線的名稱相同（不分大小寫）。名稱會顯示給 AI，請勿放入網址、帳號或密碼。"
+        "名稱去掉頭尾空白後要有 1 到 40 個字元，而且不能靠疊加符號變長。空白只能用一般空格或全形空格。不能有換行、控制字元或看不見的字元（以零寬連接符號或變體選擇符號組成的表情符號因此也不行）。不能含有 ://、/、\\ 或 @。英文字母、數字或連字號之間不能有點，所以主機名稱、IP 位址與 v1.2 這種寫法都不行。不能與另一組連線的名稱相同（不分大小寫與全形半形）。名稱會顯示給 AI，請勿放入網址、帳號或密碼。"
 
     /// The form in which a name is stored, or nil for a text that means "no name". Throws for a text the rules
     /// refuse. Whether another connection has the name is decided where the other connections are known.
@@ -20,24 +20,35 @@ package enum ProfileName {
         if name.isEmpty { return nil }
         // Counted as a person counts: one for a letter with its accents, one for a character of several code points.
         guard name.count <= 40,
-            name.unicodeScalars.allSatisfy({ !refused.contains($0.properties.generalCategory) }),
+            // A character can carry any number of combining marks: the length is bounded in code points as well.
+            name.unicodeScalars.count <= 80,
+            name.unicodeScalars.allSatisfy(allowed),
             !["://", "/", "\\", "@"].contains(where: name.contains),
-            // The way a host name is written: `vpn.example.org`, and `v1.2` as well. A space or a letter outside
-            // ASCII makes it a label again.
-            !(name.contains(".") && name.wholeMatch(of: /[A-Za-z0-9.-]+/) != nil)
+            // A dot between ASCII letters, digits or hyphens is how a host name, an address and `v1.2` are written,
+            // also in the middle of other text.
+            name.firstMatch(of: /[A-Za-z0-9-]\.[A-Za-z0-9-]/) == nil
         else { throw VPNError.invalidName }
         return name
     }
 
-    /// Control characters, line and paragraph separators, and the characters nobody sees: direction controls,
-    /// zero-width characters, unpaired surrogates, private-use and unassigned code points.
-    private static let refused: Set<Unicode.GeneralCategory> = [
-        .control, .format, .surrogate, .privateUse, .unassigned, .lineSeparator, .paragraphSeparator,
-    ]
+    /// Refuses what nobody sees: control characters, line and paragraph separators, direction controls, zero-width
+    /// characters, variation selectors, every other code point a renderer leaves out, the blank Braille pattern,
+    /// unpaired surrogates, private-use and unassigned code points; and every space but the plain and the wide one.
+    private static func allowed(_ scalar: Unicode.Scalar) -> Bool {
+        let properties = scalar.properties
+        switch properties.generalCategory {
+        case .control, .format, .surrogate, .privateUse, .unassigned, .lineSeparator, .paragraphSeparator: return false
+        case .spaceSeparator: return scalar == " " || scalar == "\u{3000}"
+        default: return !properties.isDefaultIgnorableCodePoint && !properties.isVariationSelector && scalar != "\u{2800}"
+        }
+    }
 
-    /// Two names are the same name: equal without regard to case, in the form in which names are stored.
+    /// Two names are the same name: equal without regard to case and to wide or narrow forms.
     static func same(_ a: String, _ b: String) -> Bool {
-        a.precomposedStringWithCanonicalMapping.lowercased() == b.precomposedStringWithCanonicalMapping.lowercased()
+        func key(_ text: String) -> String {
+            text.precomposedStringWithCompatibilityMapping.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
+        }
+        return key(a) == key(b)
     }
 
     /// The name as a reply may carry it: nothing for a stored text that the rules refuse, because another program

@@ -6,11 +6,14 @@ A stored connection SHALL have an optional name. A name SHALL be accepted only w
 
 The rules, applied to the trimmed text:
 
-- It has 1 to 40 characters, counted as a person counts them (extended grapheme clusters).
-- It has no character of the Unicode general categories Cc, Cf, Cs, Co, Cn, Zl or Zp. This excludes control characters, line breaks, direction controls and zero-width characters, and therefore also emoji that are joined with U+200D.
+- It has 1 to 40 characters, counted as a person counts them (extended grapheme clusters), and at most 80 Unicode code points, so that a character cannot be made long with combining marks.
+- It has no code point of the Unicode general categories Cc, Cf, Cs, Co, Cn, Zl or Zp, no code point with the property Default_Ignorable_Code_Point, no variation selector and not U+2800. This excludes control characters, line breaks, direction controls, zero-width characters and other code points nobody sees, and therefore also emoji that are joined with U+200D or carry U+FE0F.
+- Its only spaces are U+0020 and U+3000.
 - It does not contain `://`, `/`, `\` or `@`.
-- It is not a host name: a text that consists only of ASCII letters, digits, `.` and `-` and contains at least one `.` SHALL be refused.
-- No other connection of the same state file has the same name. Two names are the same when they are equal after normalization form C and lower-casing. Setting the name a connection already has SHALL be accepted.
+- It has no `.` that stands between two characters out of the ASCII letters, the digits and `-`. This refuses a host name, an IPv4 address and a text such as `v1.2`, also in the middle of other text.
+- No other connection of the same state file has the same name. Two names are the same when they are equal after normalization form KC and folding of case and of wide and narrow forms. Setting the name a connection already has SHALL be accepted.
+
+A text that passes these rules can still be an account name or a password: the rules cannot tell, and the text of the rules SHALL say that a name must not hold an address, an account name or a password.
 
 One text SHALL state these rules for the person, and it SHALL be the text shown wherever a name is refused.
 
@@ -33,7 +36,17 @@ A name SHALL NOT identify a connection in any command or tool: connections are a
 | `e` followed by U+0301 | none | accepted | U+00E9 |
 | `vpn.example.org` | none | refused | nothing stored |
 | `v1.2` | none | refused | nothing stored |
-| `NTU v1.2` | none | accepted | `NTU v1.2` |
+| `NTU v1.2` | none | refused | nothing stored |
+| `NTU vpn.example.org` | none | refused | nothing stored |
+| `(10.0.0.1:443)` | none | refused | nothing stored |
+| `Dr. Lin` | none | accepted | `Dr. Lin` |
+| `臺大　總區` (a wide space) | none | accepted | `臺大　總區` |
+| `臺大`, U+00A0, `總區` | none | refused | nothing stored |
+| `a` followed by one hundred times U+0301 | none | refused | nothing stored |
+| `lab`, U+FE0F | none | refused | nothing stored |
+| `lab`, U+3164 | none | refused | nothing stored |
+| `lab`, U+2800 | none | refused | nothing stored |
+| `ＮＴＵ` (wide letters) | `ntu` on another connection | refused | nothing stored |
 | `https://vpn.example.org` | none | refused | nothing stored |
 | `lab/3F` | none | refused | nothing stored |
 | `lab\3F` | none | refused | nothing stored |

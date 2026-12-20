@@ -46,7 +46,10 @@ private let many = String(repeating: "名", count: 40)
     let rows: [(String, String?, String?)] = [
         ("臺大", nil, "臺大"), ("  NTU VPN\n", nil, "NTU VPN"), ("Lab (3F) - backup", nil, "Lab (3F) - backup"),
         (many, nil, many), (many + "名", nil, nil), ("e\u{301}", nil, "\u{e9}"),
-        ("vpn.example.org", nil, nil), ("v1.2", nil, nil), ("NTU v1.2", nil, "NTU v1.2"),
+        ("vpn.example.org", nil, nil), ("v1.2", nil, nil), ("NTU v1.2", nil, nil), ("NTU vpn.example.org", nil, nil),
+        ("(10.0.0.1:443)", nil, nil), ("Dr. Lin", nil, "Dr. Lin"), ("臺大\u{3000}總區", nil, "臺大\u{3000}總區"),
+        ("臺大\u{A0}總區", nil, nil), ("a" + String(repeating: "\u{301}", count: 100), nil, nil), ("lab\u{FE0F}", nil, nil),
+        ("lab\u{3164}", nil, nil), ("lab\u{2800}", nil, nil), ("ＮＴＵ", "ntu", nil),
         ("https://vpn.example.org", nil, nil), ("lab/3F", nil, nil), ("lab\\3F", nil, nil), ("user@lab", nil, nil),
         ("lab\n3F", nil, nil), ("lab\u{202E}3F", nil, nil), ("lab\u{200B}3F", nil, nil), ("lab\u{7}", nil, nil),
         ("ntu", "NTU", nil),
@@ -73,7 +76,7 @@ private let many = String(repeating: "名", count: 40)
     #expect(try store.setName(item.id, to: "NTU") == "NTU")
     #expect(try names(store) == ["NTU"])
     // The text of the rules names every rule a person can break.
-    for part in ["40", "換行", "://", "@", "主機名稱", "不分大小寫"] { #expect(ProfileName.rules.contains(part), "\(part)") }
+    for part in ["40", "換行", "://", "@", "主機名稱", "不分大小寫", "網址、帳號或密碼"] { #expect(ProfileName.rules.contains(part), "\(part)") }
     #expect(VPNError.invalidName.message.contains(ProfileName.rules))
 }
 

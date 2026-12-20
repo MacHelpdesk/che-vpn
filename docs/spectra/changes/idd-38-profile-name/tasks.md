@@ -24,8 +24,8 @@
 
 ## 4. Texts
 
-- [ ] 4.1 [after: 2.6] README.md lists `vpn_rename` and `che-vpn rename`, says that `list` and `status` show the name, and says to restart the AI client after an update so that no older server drops the names; docs/security.md says that a name reaches the AI and what it must not hold; CHANGELOG.md has the entry under the unreleased heading; verification: content review against the two delta specs.
+- [x] 4.1 [after: 2.6] README.md lists `vpn_rename` and `che-vpn rename`, says that `list` and `status` show the name, and says to restart the AI client after an update so that no older server drops the names; docs/security.md says that a name reaches the AI and what it must not hold; CHANGELOG.md has the entry under the unreleased heading; verification: content review against the two delta specs.
 
 ## 5. Checks
 
-- [ ] 5.1 [after: 4.1] `make test` passes on the branch; verification: its exit status is 0.
+- [x] 5.1 [after: 4.1] `make test` passes on the branch; verification: its exit status is 0.
