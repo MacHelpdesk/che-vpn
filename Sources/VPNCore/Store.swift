@@ -3,7 +3,57 @@ import Foundation
 import os
 
 enum VPNError: String, Error, Sendable {
-    case invalidURL, unsafeStorage, invalidStorage, notFound, busy, invalidArguments, unavailable
+    case invalidURL, unsafeStorage, invalidStorage, notFound, busy, invalidArguments, unavailable, invalidName
+}
+
+/// The name a person gives a connection, so that it can be told apart in a list. One place decides what a name is:
+/// the tool, the terminal command and the add dialog all ask here.
+package enum ProfileName {
+    /// What `stored` accepts, for the person whose name was refused. Change both together.
+    package static let rules =
+        "名稱去掉頭尾空白後要有 1 到 40 個字元。不能有換行、控制字元或看不見的格式字元（以零寬連接符號組成的表情符號因此也不行）。不能含有 ://、/、\\ 或 @。不能是主機名稱的寫法：只有英文字母、數字、點與連字號，而且含有點。不能與另一組連線的名稱相同（不分大小寫）。名稱會顯示給 AI，請勿放入網址、帳號或密碼。"
+
+    /// The form in which a name is stored, or nil for a text that means "no name". Throws for a text the rules
+    /// refuse. Whether another connection has the name is decided where the other connections are known.
+    package static func stored(_ text: String) throws -> String? {
+        let name = text.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        if name.isEmpty { return nil }
+        // Counted as a person counts: one for a letter with its accents, one for a character of several code points.
+        guard name.count <= 40,
+            name.unicodeScalars.allSatisfy({ !refused.contains($0.properties.generalCategory) }),
+            !["://", "/", "\\", "@"].contains(where: name.contains),
+            // The way a host name is written: `vpn.example.org`, and `v1.2` as well. A space or a letter outside
+            // ASCII makes it a label again.
+            !(name.contains(".") && name.wholeMatch(of: /[A-Za-z0-9.-]+/) != nil)
+        else { throw VPNError.invalidName }
+        return name
+    }
+
+    /// Control characters, line and paragraph separators, and the characters nobody sees: direction controls,
+    /// zero-width characters, unpaired surrogates, private-use and unassigned code points.
+    private static let refused: Set<Unicode.GeneralCategory> = [
+        .control, .format, .surrogate, .privateUse, .unassigned, .lineSeparator, .paragraphSeparator,
+    ]
+
+    /// Two names are the same name: equal without regard to case, in the form in which names are stored.
+    static func same(_ a: String, _ b: String) -> Bool {
+        a.precomposedStringWithCanonicalMapping.lowercased() == b.precomposedStringWithCanonicalMapping.lowercased()
+    }
+
+    /// The name as a reply may carry it: nothing for a stored text that the rules refuse, because another program
+    /// or a person can have written the file.
+    static func shown(_ text: String?) -> String? {
+        guard let text, (try? stored(text)) == text else { return nil }
+        return text
+    }
+
+    /// Refuses a name that another connection of these already has. `index` is the connection that gets the name.
+    static func free(_ name: String, in endpoints: [Endpoint], except index: Int?) throws {
+        let taken = endpoints.enumerated().contains { offset, entry in
+            offset != index && entry.name.map { same($0, name) } == true
+        }
+        if taken { throw VPNError.invalidName }
+    }
 }
 
 package enum VPNProtocol: String, Codable, Sendable {
@@ -18,6 +68,8 @@ package struct Endpoint: Codable, Sendable {
     package let key: UUID
     var loginPreference: Bool?
     var selectedProtocol: VPNProtocol?
+    /// The name the person gave. Absent for a connection without one.
+    package var name: String?
     package var transport: VPNProtocol { selectedProtocol ?? .auto }
     package var rememberLogin: Bool { loginPreference == true }
     package var askOnFirstLogin: Bool { loginPreference == nil }
@@ -180,14 +232,32 @@ package struct Store: Sendable {
 
     func add(_ text: String) throws -> Endpoint { try insert(text).0 }
 
-    /// Adds the address, or finds the connection that already has it. The flag says which.
-    func insert(_ text: String) throws -> (Endpoint, Bool) {
-        let candidate = try Endpoint(text)
+    /// Adds the address, or finds the connection that already has it. The flag says which. A connection that is
+    /// already configured keeps its name; the offered name is not even looked at then.
+    func insert(_ text: String, name: String = "") throws -> (Endpoint, Bool) {
+        var candidate = try Endpoint(text)
         return try update { value in
             if let old = value.endpoints.first(where: { $0.url == candidate.url }) { return (old, false) }
+            // The name is looked at only now: a refused name stores nothing, the address included.
+            if let label = try ProfileName.stored(name) {
+                try ProfileName.free(label, in: value.endpoints, except: nil)
+                candidate.name = label
+            }
             guard value.endpoints.count < 64 else { throw VPNError.invalidArguments }
             value.endpoints.append(candidate)
             return (candidate, true)
+        }
+    }
+
+    /// Sets the name of a connection, or clears it for a text that means "no name". Returns the stored name.
+    /// Allowed in every state: a name changes nothing about a session.
+    func setName(_ id: String, to text: String) throws -> String? {
+        let name = try ProfileName.stored(text)
+        return try update { value in
+            guard let index = value.endpoints.firstIndex(where: { $0.id == id }) else { throw VPNError.notFound }
+            if let name { try ProfileName.free(name, in: value.endpoints, except: index) }
+            value.endpoints[index].name = name
+            return name
         }
     }
 

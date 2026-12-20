@@ -36,7 +36,8 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
 }
 
 // spec-example: mcp-tools / tools and their arguments
-@Test func theServerListsFifteenToolsWithAClosedSetOfArguments() {
+// spectra-scenario: mcp-tools / A client lists the tools / tools and their arguments
+@Test func theServerListsSixteenToolsWithAClosedSetOfArguments() {
     let expected: [String: (Set<String>, Set<String>)] = [
         "vpn_list": ([], []), "vpn_add": ([], []),
         "vpn_status": (["profile_id"], ["profile_id"]), "vpn_check": (["profile_id"], ["profile_id"]),
@@ -48,10 +49,11 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
         "vpn_remove": (["profile_id"], ["profile_id"]), "vpn_forget": (["profile_id"], ["profile_id"]),
         "vpn_remember": (["profile_id"], ["profile_id"]), "vpn_preference": (["profile_id"], ["profile_id"]),
         "vpn_protocol": (["profile_id", "mode"], ["profile_id"]),
+        "vpn_rename": (["profile_id", "name"], ["profile_id", "name"]),
     ]
     let tools = Operation.allCases.map(\.tool)
     #expect(Set(tools.map(\.name)) == Set(expected.keys))
-    #expect(tools.count == 15)
+    #expect(tools.count == 16)
     for tool in tools {
         let found = schema(tool)
         #expect(found.properties == expected[tool.name]?.0, "\(tool.name)")
@@ -60,6 +62,7 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
     }
 }
 
+// spectra-scenario: mcp-tools / A call carries an argument the tool does not have / refused arguments
 // spec-example: mcp-tools / refused arguments
 @Test func aCallWithAnArgumentTheToolDoesNotHaveIsRefused() async throws {
     let (store, dir) = temporaryStore()
@@ -78,6 +81,9 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
         ("vpn_remove", ["profile_id": id, "force": .bool(true)]),
         ("vpn_protocol", ["profile_id": id, "mode": "esp"]),
         ("vpn_preference", ["profile_id": "1"]),
+        ("vpn_rename", ["profile_id": id]),
+        ("vpn_rename", ["profile_id": id, "name": 7]),
+        ("vpn_rename", ["profile_id": id, "name": "臺大", "url": "https://vpn.example.org"]),
     ] {
         let result = await api.call(tool, args)
         #expect(code(result) == "invalidArguments", "\(tool)")
@@ -85,7 +91,7 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
     }
     #expect(calls.all.isEmpty)
     let after = try store.read().endpoints
-    #expect(after.count == 1 && after[0].transport == .auto && after[0].askOnFirstLogin)
+    #expect(after.count == 1 && after[0].transport == .auto && after[0].askOnFirstLogin && after[0].name == nil)
 }
 
 // spec-example: mcp-tools / hints of the management tools

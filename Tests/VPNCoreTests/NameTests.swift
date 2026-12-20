@@ -1,0 +1,380 @@
+import Foundation
+import MCP
+import Testing
+
+@testable import VPNCore
+
+private let products = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent(".build/debug")
+
+private func scratch() -> (Store, URL) {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-name-\(UUID().uuidString)")
+    return (Store(directory: folder), folder)
+}
+private func fields(_ result: CallTool.Result) -> [String: Value] { result.structuredContent?.objectValue ?? [:] }
+private func text(_ value: Value?) -> String? {
+    if case .string(let s)? = value { return s }
+    return nil
+}
+private func code(_ result: CallTool.Result) -> String? { text(fields(result)["code"]) }
+private func statuses(_ result: CallTool.Result) -> [[String: Value]] {
+    guard case .array(let items)? = fields(result)["profiles"] else { return [] }
+    return items.compactMap(\.objectValue)
+}
+private func names(_ store: Store) throws -> [String?] { try store.read().endpoints.map(\.name) }
+
+/// Writes a state file as another program could have written it, with the connections in the given order.
+private func write(_ store: Store, _ entries: [(key: String, url: String, name: String?)]) throws {
+    _ = try store.read()
+    let list = entries.map { entry -> [String: Any] in
+        var item: [String: Any] = ["key": entry.key, "url": entry.url]
+        if let name = entry.name { item["name"] = name }
+        return item
+    }
+    let file = store.directory.appendingPathComponent("state.json")
+    try JSONSerialization.data(withJSONObject: ["endpoints": list]).write(to: file)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+}
+
+private let many = String(repeating: "名", count: 40)
+
+// spectra-scenario: stored-state / A text is offered as a name / texts offered as a name
+// spec-example: stored-state / texts offered as a name
+@Test func aTextOfferedAsANameIsAcceptedOrRefused() throws {
+    // The offered text, the name another connection has, and the stored name (nil: refused).
+    let rows: [(String, String?, String?)] = [
+        ("臺大", nil, "臺大"), ("  NTU VPN\n", nil, "NTU VPN"), ("Lab (3F) - backup", nil, "Lab (3F) - backup"),
+        (many, nil, many), (many + "名", nil, nil), ("e\u{301}", nil, "\u{e9}"),
+        ("vpn.example.org", nil, nil), ("v1.2", nil, nil), ("NTU v1.2", nil, "NTU v1.2"),
+        ("https://vpn.example.org", nil, nil), ("lab/3F", nil, nil), ("lab\\3F", nil, nil), ("user@lab", nil, nil),
+        ("lab\n3F", nil, nil), ("lab\u{202E}3F", nil, nil), ("lab\u{200B}3F", nil, nil), ("lab\u{7}", nil, nil),
+        ("ntu", "NTU", nil),
+    ]
+    for (index, row) in rows.enumerated() {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let item = try store.add("https://vpn.example.org/portal")
+        let other = try store.add("https://other.example.org/")
+        if let taken = row.1 { #expect(try store.setName(other.id, to: taken) == taken) }
+        if let expected = row.2 {
+            #expect(try store.setName(item.id, to: row.0) == expected, "row \(index + 1)")
+            #expect(try names(store) == [expected, row.1], "row \(index + 1)")
+        } else {
+            #expect(throws: VPNError.invalidName, "row \(index + 1)") { try store.setName(item.id, to: row.0) }
+            #expect(try names(store) == [nil, row.1], "row \(index + 1)")
+        }
+    }
+    // The last row: the name the connection already has is accepted again.
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let item = try store.add("https://vpn.example.org/portal")
+    #expect(try store.setName(item.id, to: "NTU") == "NTU")
+    #expect(try store.setName(item.id, to: "NTU") == "NTU")
+    #expect(try names(store) == ["NTU"])
+    // The text of the rules names every rule a person can break.
+    for part in ["40", "換行", "://", "@", "主機名稱", "不分大小寫"] { #expect(ProfileName.rules.contains(part), "\(part)") }
+    #expect(VPNError.invalidName.message.contains(ProfileName.rules))
+}
+
+// spectra-scenario: stored-state / The name of a connection is cleared / clearing a name
+// spec-example: stored-state / clearing a name
+@Test func anEmptyTextClearsTheName() throws {
+    for (before, offered): (String?, String) in [("臺大", ""), ("臺大", "   "), (nil, "")] {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let item = try store.add("https://vpn.example.org/portal")
+        if let before { #expect(try store.setName(item.id, to: before) == before) }
+        #expect(try store.setName(item.id, to: offered) == nil)
+        #expect(try names(store) == [nil])
+        // No key is written for a connection without a name.
+        let raw = try String(contentsOf: store.directory.appendingPathComponent("state.json"), encoding: .utf8)
+        #expect(!raw.contains("\"name\""))
+    }
+}
+
+// spectra-scenario: stored-state / A state file without names is read / a state file from before names
+// spec-example: stored-state / a state file from before names
+@Test func aStateFileFromBeforeNamesIsRead() async throws {
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    try write(
+        store,
+        [
+            ("11111111-1111-4111-8111-111111111111", "https://vpn.example.org/portal", nil),
+            ("22222222-2222-4222-8222-222222222222", "https://other.example.org/", nil),
+        ])
+    let api = API(store: store, launch: { _ in })
+    let listed = statuses(await api.call("vpn_list", [:]))
+    #expect(listed.count == 2 && listed.allSatisfy { $0["name"] == nil })
+    #expect(listed.map { $0["slot"] } == [.int(1), .int(2)])
+    let ids = listed.compactMap { text($0["id"]) }
+    #expect(try store.setName(ids[1], to: "臺大") == "臺大")
+    #expect(try names(store) == [nil, "臺大"])
+}
+
+// spectra-scenario: stored-state / The state file holds a name the rules refuse / a stored name the rules refuse
+// spec-example: stored-state / a stored name the rules refuse
+@Test func aStoredNameTheRulesRefuseIsNotShown() async throws {
+    for (stored, shown): (String, String?) in [
+        ("lab\n3F", nil), ("https://vpn.example.org", nil), (many + "名", nil), ("臺大", "臺大"),
+    ] {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try write(
+            store,
+            [
+                ("11111111-1111-4111-8111-111111111111", "https://vpn.example.org/portal", stored),
+                ("22222222-2222-4222-8222-222222222222", "https://other.example.org/", nil),
+            ])
+        let listed = statuses(await API(store: store, launch: { _ in }).call("vpn_list", [:]))
+        #expect(listed.count == 2)
+        #expect(listed.first?["name"] == shown.map(Value.string), "\(stored.debugDescription)")
+        // The stored text is left as it is.
+        #expect(try names(store) == [stored, nil])
+    }
+}
+
+// spectra-scenario: stored-state / The state file is written for another reason / names survive other writes
+// spec-example: stored-state / names survive other writes
+@Test func aNameIsKeptWhenTheFileIsWrittenForAnotherReason() throws {
+    enum Write { case choosesProtocol, remembers, removesTheOther, requests }
+    for write in [Write.choosesProtocol, .remembers, .removesTheOther, .requests] {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let a = try store.add("https://vpn.example.org/portal")
+        let b = try store.add("https://other.example.org/")
+        #expect(try store.setName(a.id, to: "臺大") == "臺大")
+        switch write {
+        case .choosesProtocol:
+            try store.setProtocol(a.id, to: .pulse)
+            #expect(try names(store) == ["臺大", nil])
+        case .remembers:
+            try store.remember(b.id, enabled: true)
+            #expect(try names(store) == ["臺大", nil])
+        case .removesTheOther:
+            #expect(try store.setName(b.id, to: "Lab") == "Lab")
+            try store.remove(b.id)
+            #expect(try names(store) == ["臺大"])
+        case .requests:
+            _ = try store.request(.connect, id: a.id)
+            #expect(try store.read().session?.id == a.id)
+            #expect(try names(store) == ["臺大", nil])
+        }
+    }
+}
+
+// spectra-scenario: mcp-tools / A client renames a connection / replies of vpn_rename
+// spec-example: mcp-tools / replies of vpn_rename
+@Test func theRenameToolSetsOrClearsTheName() async throws {
+    enum Before { case plain, connected, failed, otherIsNTU }
+    // The state before, the name before, the argument, the reply code, error, the name afterwards.
+    let rows: [(Before, String?, String, String, Bool, String?)] = [
+        (.plain, nil, "臺大", "renamed", false, "臺大"), (.connected, "臺大", "NTU", "renamed", false, "NTU"),
+        (.failed, "臺大", "", "name_cleared", false, nil), (.plain, nil, "", "name_cleared", false, nil),
+        (.plain, nil, "vpn.example.org", "invalidName", true, nil), (.otherIsNTU, nil, "ntu", "invalidName", true, nil),
+    ]
+    for (index, row) in rows.enumerated() {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let item = try store.add("https://vpn.example.org/portal")
+        let other = try store.add("https://other.example.org/")
+        if let name = row.1 { _ = try store.setName(item.id, to: name) }
+        switch row.0 {
+        case .plain: break
+        case .otherIsNTU: _ = try store.setName(other.id, to: "NTU")
+        case .connected, .failed:
+            try store.update {
+                $0.session = Session(
+                    id: item.id, run: UUID(), created: Date(), state: row.0 == .connected ? .connected : .failed,
+                    failure: row.0 == .failed ? .timeout : nil, phase: .online)
+            }
+        }
+        let result = await API(store: store, launch: { _ in }).call(
+            "vpn_rename", ["profile_id": .string(item.id), "name": .string(row.2)])
+        #expect(code(result) == row.3, "row \(index + 1)")
+        #expect((result.isError == true) == row.4, "row \(index + 1)")
+        #expect(try store.read().endpoints[0].name == row.5, "row \(index + 1)")
+        if row.4 {
+            #expect(statuses(result).isEmpty, "row \(index + 1)")
+            #expect((text(fields(result)["message"]) ?? "").contains(ProfileName.rules), "row \(index + 1)")
+        } else {
+            #expect(statuses(result).count == 1, "row \(index + 1)")
+            #expect(statuses(result).first?["id"] == .string(item.id), "row \(index + 1)")
+            #expect(statuses(result).first?["name"] == row.5.map(Value.string), "row \(index + 1)")
+        }
+    }
+    // No connection has this identifier: nothing is changed.
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    _ = try store.add("https://vpn.example.org/portal")
+    let result = await API(store: store, launch: { _ in }).call(
+        "vpn_rename", ["profile_id": "vpn_0000000000000000", "name": "臺大"])
+    #expect(code(result) == "notFound" && result.isError == true && statuses(result).isEmpty)
+    #expect(try names(store) == [nil])
+}
+
+// spectra-scenario: mcp-tools / A client renames a connection / hints of vpn_rename
+// spec-example: mcp-tools / hints of vpn_rename
+@Test func theRenameToolStatesWhatItChanges() {
+    let tool = Operation.rename.tool
+    let found = tool.annotations
+    #expect(
+        [found.readOnlyHint, found.destructiveHint, found.idempotentHint, found.openWorldHint]
+            == [false, false, true, false])
+    for word in ["本人", "網址", "帳號", "密碼"] { #expect((tool.description ?? "").contains(word), "\(word)") }
+}
+
+// spectra-scenario: mcp-tools / A connection is renamed while it is in use / a rename leaves the session alone
+// spec-example: mcp-tools / a rename leaves the session alone
+@Test func aRenameLeavesTheSessionAlone() async throws {
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let item = try store.add("https://vpn.example.org/portal")
+    let run = UUID()
+    try store.update {
+        $0.session = Session(id: item.id, run: run, created: Date(), state: .connected, phase: .online)
+    }
+    // Keys in a fixed order: two encodings of one value are otherwise not equal byte for byte.
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    let before = try encoder.encode(store.read().session)
+    let result = await API(store: store, launch: { _ in }).call(
+        "vpn_rename", ["profile_id": .string(item.id), "name": "臺大"])
+    #expect(code(result) == "renamed")
+    #expect(statuses(result).first?["state"] == "connected" && statuses(result).first?["name"] == "臺大")
+    #expect(try encoder.encode(store.read().session) == before)
+    #expect(try store.read().session?.run == run)
+}
+
+// spectra-scenario: mcp-tools / Connections with and without a name are listed / name in the listed statuses
+// spec-example: mcp-tools / name in the listed statuses
+@Test func aListedStatusHasANameOnlyWhenTheConnectionHasOne() async throws {
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let a = try store.add("https://vpn.example.org/portal")
+    let b = try store.add("https://other.example.org/")
+    _ = try store.setName(a.id, to: "臺大")
+    let api = API(store: store, launch: { _ in })
+    let listed = statuses(await api.call("vpn_list", [:]))
+    #expect(
+        listed.first == [
+            "id": .string(a.id), "slot": 1, "state": "disconnected", "phase": "idle", "transport": "auto",
+            "next_action": "none", "name": "臺大",
+        ])
+    #expect(Set(listed.last?.keys.map { $0 } ?? []) == ["id", "slot", "state", "phase", "transport", "next_action"])
+    #expect(listed.last?["id"] == .string(b.id))
+    // The same in the status of one connection.
+    #expect(statuses(await api.call("vpn_status", ["profile_id": .string(a.id)])).first?["name"] == "臺大")
+    #expect(statuses(await api.call("vpn_status", ["profile_id": .string(b.id)])).first?["name"] == nil)
+    #expect((Operation.list.tool.description ?? "").contains("名稱"))
+}
+
+// spectra-scenario: mcp-tools / The rename command is run on a temporary profile / terminal output of rename
+// spec-example: mcp-tools / terminal output of rename
+@Test func theTerminalCommandRenameDoesWhatTheToolDoes() throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-rename-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    try FileManager.default.createDirectory(
+        at: home.appendingPathComponent("Library/Application Support"), withIntermediateDirectories: true)
+    func run(_ arguments: [String], input: String? = nil) throws -> (out: String, err: String, status: Int32) {
+        let process = Process()
+        let out = Pipe()
+        let err = Pipe()
+        let stdin = Pipe()
+        process.executableURL = products.appendingPathComponent("che-vpn")
+        process.arguments = arguments
+        process.environment = ["HOME": home.path, "CFFIXED_USER_HOME": home.path, "PATH": "/usr/bin:/bin"]
+        process.standardOutput = out
+        process.standardError = err
+        process.standardInput = stdin
+        try process.run()
+        if let input { stdin.fileHandleForWriting.write(Data(input.utf8)) }
+        try stdin.fileHandleForWriting.close()
+        let printed = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let said = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        return (printed, said, process.terminationStatus)
+    }
+    func reply(_ printed: String) throws -> [String: Any] {
+        try #require(JSONSerialization.jsonObject(with: Data(printed.utf8)) as? [String: Any])
+    }
+    // Nothing is added before the program has shown that it uses the temporary home.
+    let empty = try run(["list"])
+    #expect(try (reply(empty.out)["profiles"] as? [Any])?.isEmpty == true)
+    #expect(FileManager.default.fileExists(atPath: home.appendingPathComponent("Library/Application Support/che-vpn/control.lock").path))
+    let id = try run(["add"], input: "https://vpn.example.invalid/portal\n").out.trimmingCharacters(in: .whitespacesAndNewlines)
+    #expect(id.hasPrefix("vpn_"))
+
+    let renamed = try run(["rename", id, "臺大"])
+    #expect(try reply(renamed.out)["code"] as? String == "renamed" && renamed.status == 0)
+    let listed = try run(["list"])
+    let profiles = try reply(listed.out)["profiles"] as? [[String: Any]]
+    #expect(try reply(listed.out)["code"] as? String == "profiles" && listed.status == 0)
+    #expect(profiles?.first?["id"] as? String == id && profiles?.first?["name"] as? String == "臺大")
+    let refused = try run(["rename", id, "vpn.example.org"])
+    #expect(try reply(refused.out)["code"] as? String == "invalidName" && refused.status == 1)
+    let cleared = try run(["rename", id])
+    #expect(try reply(cleared.out)["code"] as? String == "name_cleared" && cleared.status == 0)
+    let unknown = try run(["rename", "vpn_0000000000000000", "臺大"])
+    #expect(try reply(unknown.out)["code"] as? String == "notFound" && unknown.status == 1)
+    let extra = try run(["rename", id, "臺大", "extra"])
+    #expect(extra.out.isEmpty && !extra.err.isEmpty && extra.status == 1)
+    #expect(Command.usage.contains("che-vpn rename <id> [名稱]"))
+}
+
+// spectra-scenario: mcp-tools / The person submits an address and a name in the dialog / address and name submitted in the dialog
+// spec-example: mcp-tools / address and name submitted in the dialog
+@Test func theDialogStoresAnAddressOnlyWithAnAcceptedNameOrNone() throws {
+    enum Before { case empty, otherIsNamed, configuredNamed, configured }
+    enum Expect: Equatable { case added(String?), invalidName, invalid, existing(String?) }
+    let address = "https://vpn.example.org/portal"
+    let rows: [(String, String, Before, Expect)] = [
+        (address, "臺大", .empty, .added("臺大")), (address, "", .empty, .added(nil)), (address, "  ", .empty, .added(nil)),
+        (address, "vpn.example.org", .empty, .invalidName), ("https://other.example.org/", "臺大", .otherIsNamed, .invalidName),
+        ("http://vpn.example.org/portal", "臺大", .empty, .invalid), (address, "Lab", .configuredNamed, .existing("臺大")),
+        (address, "Lab", .configured, .existing(nil)),
+    ]
+    for (index, row) in rows.enumerated() {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var known: String?
+        switch row.2 {
+        case .empty: _ = try store.read()
+        case .otherIsNamed: _ = try store.setName(store.add("https://third.example.org/").id, to: "臺大")
+        case .configuredNamed:
+            known = try store.add(address).id
+            _ = try store.setName(known!, to: "臺大")
+        case .configured: known = try store.add(address).id
+        }
+        let before = try store.read().endpoints
+        let result = try AddEntry.submit(row.0, name: row.1, store: store)
+        let after = try store.read().endpoints
+        switch row.3 {
+        case .added(let name):
+            guard case .added(let id) = result else {
+                Issue.record("row \(index + 1): \(result)")
+                continue
+            }
+            #expect(after.map(\.id) == before.map(\.id) + [id], "row \(index + 1)")
+            #expect(after.last?.name == name, "row \(index + 1)")
+        case .invalidName:
+            #expect(result == .invalidName && result.exit == nil, "row \(index + 1)")
+            #expect(after.map(\.id) == before.map(\.id) && after.map(\.name) == before.map(\.name), "row \(index + 1)")
+        case .invalid:
+            #expect(result == .invalid, "row \(index + 1)")
+            #expect(after.isEmpty, "row \(index + 1)")
+        case .existing(let name):
+            #expect(result == .existing(known ?? ""), "row \(index + 1)")
+            #expect(after.map(\.id) == before.map(\.id) && after.first?.name == name, "row \(index + 1)")
+        }
+    }
+}
+
+// spectra-scenario: mcp-tools / A client reads the guidance about names / guidance about names
+// spec-example: mcp-tools / guidance about names
+@Test func theServerTellsAClientWhatANameIsFor() throws {
+    let sentence = try #require(
+        Command.instructions.split(separator: "。").first { $0.contains("vpn_rename") })
+    for word in ["本人", "網址", "帳號", "密碼"] { #expect(sentence.contains(word), "\(word)") }
+}

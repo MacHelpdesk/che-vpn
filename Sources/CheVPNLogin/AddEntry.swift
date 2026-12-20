@@ -1,8 +1,8 @@
 import AppKit
 import VPNCore
 
-/// The add mode of the login program: one dialog in which the person pastes the address of a VPN entry.
-/// The address is validated and stored here. The caller learns the outcome from the exit status (`AddExit`) and, for
+/// The add mode of the login program: one dialog in which the person pastes the address of a VPN entry and, when
+/// they like, gives the connection a name. Both are validated and stored here. The caller learns the outcome from the exit status (`AddExit`) and, for
 /// an address that is configured now, the identifier on standard output. The address is never printed.
 @MainActor
 enum AddDialog {
@@ -14,6 +14,12 @@ enum AddDialog {
 
     /// What the dialog says before it asks again: every rule of the validation.
     static var refusal: String { "剛才的網址無法使用。" + Endpoint.rules + "\n\n" }
+
+    /// What the dialog says before it asks again after a name it did not accept: every rule of a name.
+    static var nameRefusal: String { "剛才的名稱無法使用，網址也還沒有儲存。" + ProfileName.rules + "\n\n" }
+
+    /// What the dialog says about the optional name.
+    static let nameNote = "名稱是選填的，會顯示給 AI，方便分辨是哪一組連線；請勿在名稱裡放網址、帳號或密碼。"
 
     static func run() -> Never {
         // A caller that stopped reading must not end this program between storing and exiting.
@@ -36,16 +42,29 @@ enum AddDialog {
     /// Asks until there is an outcome.
     private static func ask(_ store: Store, until deadline: ContinuousClock.Instant) -> AddExit {
         var refused = ""
+        var address = ""
+        var name = ""
         while true {
             guard ContinuousClock.now < deadline else { return .timedOut }
             let alert = NSAlert()
             alert.messageText = "新增 VPN 連線"
             alert.informativeText =
                 refused
-                + "請貼上 VPN 的 HTTPS 登入網址。請確認網址來自提供這項服務的單位，不要使用來源不明的網址。\n\n這裡只收網址，請勿輸入帳號、密碼或驗證碼。網址只存在這台 Mac，不會傳給 AI。"
-            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
+                + "請貼上 VPN 的 HTTPS 登入網址。請確認網址來自提供這項服務的單位，不要使用來源不明的網址。\n\n這裡只收網址與名稱，請勿輸入帳號、密碼或驗證碼。網址只存在這台 Mac，不會傳給 AI。\n\n"
+                + nameNote
+            let field = NSTextField(frame: NSRect(x: 0, y: 32, width: 380, height: 24))
             field.placeholderString = "https://"
-            alert.accessoryView = field
+            let label = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
+            label.placeholderString = "名稱（選填），例如單位的簡稱"
+            // What was typed stays when the dialog asks again.
+            field.stringValue = address
+            label.stringValue = name
+            field.nextKeyView = label
+            label.nextKeyView = field
+            let fields = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 56))
+            fields.addSubview(field)
+            fields.addSubview(label)
+            alert.accessoryView = fields
             alert.addButton(withTitle: "新增")
             alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
             alert.window.initialFirstResponder = field
@@ -62,11 +81,14 @@ enum AddDialog {
             // The person can submit in the second before the timer looks: the time is looked at again.
             if response == .abort || ContinuousClock.now >= deadline { return .timedOut }
             guard response == .alertFirstButtonReturn else { return .cancelled }
-            guard let result = try? AddEntry.submit(field.stringValue, store: store) else { return .failed }
+            address = field.stringValue
+            name = label.stringValue
+            guard let result = try? AddEntry.submit(address, name: name, store: store) else { return .failed }
             switch result {
             case .added(let id), .existing(let id): print(id)
             case .limit: break
             case .invalid: refused = refusal
+            case .invalidName: refused = nameRefusal
             }
             if let exit = result.exit { return exit }
         }

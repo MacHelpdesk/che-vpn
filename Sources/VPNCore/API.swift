@@ -11,6 +11,7 @@ extension VPNError {
         case .busy: "已有其他連線或登入作業進行中，請先確認狀態。"
         case .invalidArguments: "工具名稱或參數不符。請使用已設定的 profile_id，切勿傳送帳密。"
         case .unavailable: "目前無法執行操作，請檢查安裝與本機狀態。"
+        case .invalidName: "這個名稱無法使用。" + ProfileName.rules
         }
     }
 }
@@ -135,12 +136,13 @@ enum Operation: String, CaseIterable {
     case remember = "vpn_remember"
     case preference = "vpn_preference"
     case protocolMode = "vpn_protocol"
+    case rename = "vpn_rename"
 
     var summary: String {
         switch self {
         case .keychainStatus: "只確認指定連線在 che-keychain 的帳密是否已儲存。工具不會取得內容。"
         case .keychainSetup: "僅在本人要求儲存帳密時呼叫。由已簽章的 che-keychain 開啟本機視窗。請勿把帳密或驗證碼傳給 AI。已儲存時不覆寫。"
-        case .list: "列出本機已設定的 VPN 識別碼、順序和狀態。只管理 che-vpn 的連線。"
+        case .list: "列出本機已設定的 VPN 識別碼、順序和狀態；本人替連線取了名稱時一併列出。只管理 che-vpn 的連線。"
         case .check: "僅依本人要求，對已設定為 Pulse 的連線檢查一次協定版本交握。不開啟登入、不建立通道。通過只代表能進入下一階段。"
         case .status: "查詢指定 VPN 的最新狀態。登入中請提醒本人在 che-vpn 視窗完成驗證。"
         case .connect: "依使用者要求啟動指定的 VPN。已連線時不會重複登入。可能開啟本機登入或 macOS 授權視窗。"
@@ -153,6 +155,7 @@ enum Operation: String, CaseIterable {
         case .remember: "僅在本人明確要求記住登入時呼叫。之後網站的登入狀態會留在這台電腦上，請勿自行決定啟用。"
         case .preference: "查詢指定連線的登入偏好：ask（首次登入時詢問）、remember（記住）或 private（不記住）。不變更任何設定。"
         case .protocolMode: "查詢指定連線的通道協定；帶 mode（auto 或 pulse）時，依本人要求改用該協定。連線使用中時會拒絕。"
+        case .rename: "僅在本人說了要怎麼稱呼某組連線時呼叫：把指定連線的名稱設為 name，name 是空字串時清除名稱。名稱會出現在 vpn_list 與 vpn_status 的回覆裡，不可放入網址、帳號或密碼。任何狀態都可以改名，不影響連線。"
         }
     }
 
@@ -170,6 +173,12 @@ enum Operation: String, CaseIterable {
                 "description": "要改用的通道協定。省略時只查詢，不變更。",
             ]
         }
+        if self == .rename {
+            props["name"] = [
+                "type": "string",
+                "description": "本人指定的名稱，最多 40 個字元；空字串表示清除名稱。不接受網址、主機名稱、帳號或密碼。",
+            ]
+        }
         if self == .wait {
             props["target"] = [
                 "type": "string", "enum": ["connected", "disconnected"], "default": "connected",
@@ -178,7 +187,7 @@ enum Operation: String, CaseIterable {
         }
         let schema: Value = [
             "type": "object", "properties": .object(props), "additionalProperties": false,
-            "required": props["profile_id"] == nil ? [] : ["profile_id"],
+            "required": props["profile_id"] == nil ? [] : (self == .rename ? ["profile_id", "name"] : ["profile_id"]),
         ]
         let hints = hints
         return Tool(
@@ -188,7 +197,7 @@ enum Operation: String, CaseIterable {
                 idempotentHint: hints.idempotent, openWorldHint: hints.openWorld))
     }
 
-    /// What each tool tells a client about itself. Written out per tool: no rule fits all fifteen.
+    /// What each tool tells a client about itself. Written out per tool: no rule fits all sixteen.
     var hints: (readOnly: Bool, destructive: Bool, idempotent: Bool, openWorld: Bool) {
         switch self {
         case .list, .status, .wait, .keychainStatus, .preference: (true, false, true, false)
@@ -199,7 +208,7 @@ enum Operation: String, CaseIterable {
         case .add: (false, false, false, false)
         case .remove: (false, true, false, false)
         case .forget: (false, true, true, false)
-        case .remember, .protocolMode: (false, false, true, false)
+        case .remember, .protocolMode, .rename: (false, false, true, false)
         }
     }
 }
@@ -277,6 +286,15 @@ struct API: Sendable {
                 throw VPNError.invalidArguments
             }
             return try manage(op, id: id, mode: mode)
+        }
+        if op == .rename {
+            guard Set(args.keys) == ["profile_id", "name"], case .string(let text)? = args["name"] else {
+                throw VPNError.invalidArguments
+            }
+            let name = try store.setName(id, to: text)
+            return Reply(
+                name == nil ? "name_cleared" : "renamed",
+                name.map { "這組連線的名稱已設為「\($0)」。" } ?? "這組連線現在沒有名稱。", [try store.status(id)])
         }
         guard args.count == 1 else { throw VPNError.invalidArguments }
         if [.remove, .forget, .remember, .preference].contains(op) { return try manage(op, id: id, mode: nil) }
