@@ -75,7 +75,7 @@ A name SHALL NOT identify a connection in any command or tool: connections are a
 
 The name SHALL be stored under the key `name` of its connection in the state file, and the key SHALL be absent for a connection without a name. A state file written before names existed, in which no connection has the key, SHALL be read with every connection listed and none having a name. Writing the state file for any other reason (a protocol choice, a sign-in preference, a new session, a removal of another connection) SHALL keep the names that are stored.
 
-A name in the state file that the character rules of a name refuse (the file was edited by hand, or written by another program) SHALL NOT appear in any reply: its connection SHALL be listed without a name, the file SHALL still be read, and the stored text SHALL be left as it is until a name is set or cleared for that connection.
+A name in the state file that is not in the form in which names are stored (the file was edited by hand, or written by another program: a text the rules of a name refuse, a text with white space at either end, or a text that is not in normalization form C) SHALL NOT appear in any reply: its connection SHALL be listed without a name, the file SHALL still be read, and the stored text SHALL be left as it is until a name is set or cleared for that connection.
 
 A program of a version before this change ignores the key when it reads the file and leaves it out when it writes the file, so names are lost when such a program writes. This is a known limitation: README.md SHALL say that the AI client is restarted after an update so that no older server keeps running.
 
@@ -118,4 +118,5 @@ No executable check: that a program of an older version drops the key when it wr
 | `lab`, a line break, `3F` | yes | key absent |
 | `https://vpn.example.org` | yes | key absent |
 | forty-one times `名` | yes | key absent |
+| a space, `臺大` | yes | key absent |
 | `臺大` | yes | `臺大` |

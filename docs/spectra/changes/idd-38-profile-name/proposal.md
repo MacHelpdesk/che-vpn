@@ -31,7 +31,7 @@ Recorded in design.md.
 
 - Affected specs: stored-state, mcp-tools
 - Affected code:
-  - Modified: Sources/VPNCore/Store.swift, Sources/VPNCore/Session.swift, Sources/VPNCore/API.swift, Sources/VPNCore/Command.swift, Sources/VPNCore/Manage.swift, Sources/CheVPNLogin/AddEntry.swift, Tests/VPNCoreTests/StoreTests.swift, Tests/VPNCoreTests/APITests.swift, Tests/VPNCoreTests/ManageTests.swift, Tests/LoginTests/AddDialogTests.swift, README.md, docs/security.md, CHANGELOG.md
+  - Modified: Sources/VPNCore/Store.swift, Sources/VPNCore/Session.swift, Sources/VPNCore/API.swift, Sources/VPNCore/Command.swift, Sources/VPNCore/Manage.swift, Sources/CheVPNLogin/AddEntry.swift, Tests/VPNCoreTests/ManageTests.swift, scripts/test_mcp.py, README.md, docs/security.md, CHANGELOG.md
   - New: Tests/VPNCoreTests/NameTests.swift
   - Removed: (none)
 - The published plugin (version 0.4.0) starts the installed program; a client sees the new tool after the installed program is updated and the client is restarted.

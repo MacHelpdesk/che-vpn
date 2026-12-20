@@ -39,6 +39,7 @@ private func write(_ store: Store, _ entries: [(key: String, url: String, name: 
 
 private let many = String(repeating: "名", count: 40)
 
+// spectra-scenario: stored-state / A text is offered as a name
 // spectra-scenario: stored-state / A text is offered as a name / texts offered as a name
 // spec-example: stored-state / texts offered as a name
 @Test func aTextOfferedAsANameIsAcceptedOrRefused() throws {
@@ -80,6 +81,7 @@ private let many = String(repeating: "名", count: 40)
     #expect(VPNError.invalidName.message.contains(ProfileName.rules))
 }
 
+// spectra-scenario: stored-state / The name of a connection is cleared
 // spectra-scenario: stored-state / The name of a connection is cleared / clearing a name
 // spec-example: stored-state / clearing a name
 @Test func anEmptyTextClearsTheName() throws {
@@ -96,6 +98,7 @@ private let many = String(repeating: "名", count: 40)
     }
 }
 
+// spectra-scenario: stored-state / A state file without names is read
 // spectra-scenario: stored-state / A state file without names is read / a state file from before names
 // spec-example: stored-state / a state file from before names
 @Test func aStateFileFromBeforeNamesIsRead() async throws {
@@ -116,11 +119,12 @@ private let many = String(repeating: "名", count: 40)
     #expect(try names(store) == [nil, "臺大"])
 }
 
+// spectra-scenario: stored-state / The state file holds a name the rules refuse
 // spectra-scenario: stored-state / The state file holds a name the rules refuse / a stored name the rules refuse
 // spec-example: stored-state / a stored name the rules refuse
 @Test func aStoredNameTheRulesRefuseIsNotShown() async throws {
     for (stored, shown): (String, String?) in [
-        ("lab\n3F", nil), ("https://vpn.example.org", nil), (many + "名", nil), ("臺大", "臺大"),
+        ("lab\n3F", nil), ("https://vpn.example.org", nil), (many + "名", nil), (" 臺大", nil), ("臺大", "臺大"),
     ] {
         let (store, folder) = scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -138,6 +142,7 @@ private let many = String(repeating: "名", count: 40)
     }
 }
 
+// spectra-scenario: stored-state / The state file is written for another reason
 // spectra-scenario: stored-state / The state file is written for another reason / names survive other writes
 // spec-example: stored-state / names survive other writes
 @Test func aNameIsKeptWhenTheFileIsWrittenForAnotherReason() throws {
@@ -167,6 +172,7 @@ private let many = String(repeating: "名", count: 40)
     }
 }
 
+// spectra-scenario: mcp-tools / A client renames a connection
 // spectra-scenario: mcp-tools / A client renames a connection / replies of vpn_rename
 // spec-example: mcp-tools / replies of vpn_rename
 @Test func theRenameToolSetsOrClearsTheName() async throws {
@@ -217,6 +223,7 @@ private let many = String(repeating: "名", count: 40)
     #expect(try names(store) == [nil])
 }
 
+// spectra-scenario: mcp-tools / A client renames a connection
 // spectra-scenario: mcp-tools / A client renames a connection / hints of vpn_rename
 // spec-example: mcp-tools / hints of vpn_rename
 @Test func theRenameToolStatesWhatItChanges() {
@@ -228,6 +235,7 @@ private let many = String(repeating: "名", count: 40)
     for word in ["本人", "網址", "帳號", "密碼"] { #expect((tool.description ?? "").contains(word), "\(word)") }
 }
 
+// spectra-scenario: mcp-tools / A connection is renamed while it is in use
 // spectra-scenario: mcp-tools / A connection is renamed while it is in use / a rename leaves the session alone
 // spec-example: mcp-tools / a rename leaves the session alone
 @Test func aRenameLeavesTheSessionAlone() async throws {
@@ -250,6 +258,7 @@ private let many = String(repeating: "名", count: 40)
     #expect(try store.read().session?.run == run)
 }
 
+// spectra-scenario: mcp-tools / Connections with and without a name are listed
 // spectra-scenario: mcp-tools / Connections with and without a name are listed / name in the listed statuses
 // spec-example: mcp-tools / name in the listed statuses
 @Test func aListedStatusHasANameOnlyWhenTheConnectionHasOne() async throws {
@@ -273,6 +282,7 @@ private let many = String(repeating: "名", count: 40)
     #expect((Operation.list.tool.description ?? "").contains("名稱"))
 }
 
+// spectra-scenario: mcp-tools / The rename command is run on a temporary profile
 // spectra-scenario: mcp-tools / The rename command is run on a temporary profile / terminal output of rename
 // spec-example: mcp-tools / terminal output of rename
 @Test func theTerminalCommandRenameDoesWhatTheToolDoes() throws {
@@ -326,6 +336,7 @@ private let many = String(repeating: "名", count: 40)
     #expect(Command.usage.contains("che-vpn rename <id> [名稱]"))
 }
 
+// spectra-scenario: mcp-tools / The person submits an address and a name in the dialog
 // spectra-scenario: mcp-tools / The person submits an address and a name in the dialog / address and name submitted in the dialog
 // spec-example: mcp-tools / address and name submitted in the dialog
 @Test func theDialogStoresAnAddressOnlyWithAnAcceptedNameOrNone() throws {
@@ -374,6 +385,7 @@ private let many = String(repeating: "名", count: 40)
     }
 }
 
+// spectra-scenario: mcp-tools / A client reads the guidance about names
 // spectra-scenario: mcp-tools / A client reads the guidance about names / guidance about names
 // spec-example: mcp-tools / guidance about names
 @Test func theServerTellsAClientWhatANameIsFor() throws {

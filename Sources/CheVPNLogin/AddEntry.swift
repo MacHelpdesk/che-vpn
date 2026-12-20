@@ -54,16 +54,16 @@ enum AddDialog {
                 + nameNote
             let field = NSTextField(frame: NSRect(x: 0, y: 32, width: 380, height: 24))
             field.placeholderString = "https://"
-            let label = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
-            label.placeholderString = "名稱（選填），例如單位的簡稱"
+            let nameField = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
+            nameField.placeholderString = "名稱（選填），例如單位的簡稱"
             // What was typed stays when the dialog asks again.
             field.stringValue = address
-            label.stringValue = name
-            field.nextKeyView = label
-            label.nextKeyView = field
+            nameField.stringValue = name
+            field.nextKeyView = nameField
+            nameField.nextKeyView = field
             let fields = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 56))
             fields.addSubview(field)
-            fields.addSubview(label)
+            fields.addSubview(nameField)
             alert.accessoryView = fields
             alert.addButton(withTitle: "新增")
             alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
@@ -82,7 +82,7 @@ enum AddDialog {
             if response == .abort || ContinuousClock.now >= deadline { return .timedOut }
             guard response == .alertFirstButtonReturn else { return .cancelled }
             address = field.stringValue
-            name = label.stringValue
+            name = nameField.stringValue
             guard let result = try? AddEntry.submit(address, name: name, store: store) else { return .failed }
             switch result {
             case .added(let id), .existing(let id): print(id)

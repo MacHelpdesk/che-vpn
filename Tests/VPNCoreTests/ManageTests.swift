@@ -36,6 +36,7 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
 }
 
 // spec-example: mcp-tools / tools and their arguments
+// spectra-scenario: mcp-tools / A client lists the tools
 // spectra-scenario: mcp-tools / A client lists the tools / tools and their arguments
 @Test func theServerListsSixteenToolsWithAClosedSetOfArguments() {
     let expected: [String: (Set<String>, Set<String>)] = [
@@ -62,6 +63,7 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
     }
 }
 
+// spectra-scenario: mcp-tools / A call carries an argument the tool does not have
 // spectra-scenario: mcp-tools / A call carries an argument the tool does not have / refused arguments
 // spec-example: mcp-tools / refused arguments
 @Test func aCallWithAnArgumentTheToolDoesNotHaveIsRefused() async throws {
