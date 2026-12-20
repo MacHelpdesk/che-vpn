@@ -4,7 +4,7 @@
 
 The add dialog SHALL have a second field for the name of the connection. The field is optional: with an empty name the connection is added without a name. A name that the rules of the capability stored-state refuse SHALL NOT be stored and the address SHALL NOT be stored either; the dialog SHALL ask again and state the rules of a name. When it asks again after a refused name, the dialog SHALL show the address and the name that were typed, so that the address, which was accepted, is not typed again. When it asks again after a refused address, the address field SHALL be empty, as it was before names existed, and the name that was typed SHALL be shown. A name is looked at only for an address that is accepted and not yet configured, and before the limit of sixty-four connections. An address that is already configured SHALL be reported as existing and the name of that connection SHALL NOT be changed, whatever was typed in the name field. The dialog SHALL say that the name is shown to the AI and must not hold an address, an account name or a password. The terminal command `add` SHALL NOT take a name.
 
-The two fields of the dialog, their placeholders, what they show and the order in which the tab key reaches them SHALL be built by one function, which the dialog uses and a test calls without opening a window: the address field comes first and takes the keyboard, the name field follows, and each shows the text it was given.
+The two fields of the dialog, their placeholders, what they show and the order in which the tab key reaches them SHALL be built by one function, which the dialog uses and a test calls without opening a window: the address field comes first and is the one the function names as taking the keyboard, the name field follows, and each shows the text it was given.
 
 No executable check: that the modal window shows these fields, that it puts what the dialog decided to show next into them, and the wording of the dialog apart from the two texts about the name need a window of the login program that runs, and are reviewed by reading Sources/CheVPNLogin/AddEntry.swift.
 
@@ -89,7 +89,7 @@ tests:
 
 - **GIVEN** the fields are built for the address `https://vpn.example.org/portal` and the name `臺大`
 - **WHEN** they are read without opening a window
-- **THEN** the address field shows `https://vpn.example.org/portal` and has the placeholder `https://`, the name field shows `臺大` and has a placeholder that says 選填, the tab key goes from the address field to the name field and back, and both fields are inside the view the dialog shows
+- **THEN** the address field shows `https://vpn.example.org/portal` and has the placeholder `https://`, the name field shows `臺大` and has a placeholder that says 選填, the address field is the one that takes the keyboard, the tab key goes from the address field to the name field and back, and both fields are inside the view the dialog shows
 
 ### Requirement: The server tells a client what a name is for
 

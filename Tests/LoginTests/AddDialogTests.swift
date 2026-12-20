@@ -55,6 +55,7 @@ import Testing
     // The tab key goes from the address to the name and back.
     #expect(fields.address.nextKeyView === fields.name && fields.name.nextKeyView === fields.address)
     #expect(fields.address.superview === fields.view && fields.name.superview === fields.view)
-    // The address stands above the name.
+    // The address takes the keyboard when the window opens, and stands above the name.
+    #expect(fields.first === fields.address)
     #expect(fields.address.frame.minY > fields.name.frame.minY)
 }

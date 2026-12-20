@@ -20,7 +20,10 @@ enum AddDialog {
 
     /// The two fields of the dialog, the address above the name, in the view the dialog shows. Built here and not in
     /// the function that runs the window, so that a test can read them.
-    static func fields(address: String, name: String) -> (view: NSView, address: NSTextField, name: NSTextField) {
+    /// `first` is the field that takes the keyboard when the window opens.
+    static func fields(address: String, name: String) -> (
+        view: NSView, address: NSTextField, name: NSTextField, first: NSTextField
+    ) {
         let field = NSTextField(frame: NSRect(x: 0, y: 32, width: 380, height: 24))
         field.placeholderString = "https://"
         field.stringValue = address
@@ -32,7 +35,7 @@ enum AddDialog {
         let view = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 56))
         view.addSubview(field)
         view.addSubview(nameField)
-        return (view, field, nameField)
+        return (view, field, nameField, field)
     }
 
     /// What the two fields show when the dialog asks again.
@@ -83,7 +86,7 @@ enum AddDialog {
             alert.accessoryView = fields.view
             alert.addButton(withTitle: "新增")
             alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
-            alert.window.initialFirstResponder = field
+            alert.window.initialFirstResponder = fields.first
             alert.window.level = .floating
             // Looked at every second, not set once for the rest of the time: a timer stands still while the
             // computer sleeps, and the clock of the deadline does not.
