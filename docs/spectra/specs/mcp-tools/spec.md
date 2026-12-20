@@ -746,9 +746,9 @@ tests:
 
 The add dialog SHALL have a second field for the name of the connection. The field is optional: with an empty name the connection is added without a name. A name that the rules of the capability stored-state refuse SHALL NOT be stored and the address SHALL NOT be stored either; the dialog SHALL ask again and state the rules of a name. When it asks again after a refused name, the dialog SHALL show the address and the name that were typed, so that the address, which was accepted, is not typed again. When it asks again after a refused address, the address field SHALL be empty, as it was before names existed, and the name that was typed SHALL be shown. A name is looked at only for an address that is accepted and not yet configured, and before the limit of sixty-four connections. An address that is already configured SHALL be reported as existing and the name of that connection SHALL NOT be changed, whatever was typed in the name field. The dialog SHALL say that the name is shown to the AI and must not hold an address, an account name or a password. The terminal command `add` SHALL NOT take a name.
 
-The two fields of the dialog, their placeholders, what they show and the order in which the tab key reaches them SHALL be built by one function, which the dialog uses and a test calls without opening a window: the address field comes first and is the one the function names as taking the keyboard, the name field follows, and each shows the text it was given.
+The dialog SHALL be put together by one function, which the program uses each time it asks and a test calls without showing a window: the function is given the text of a refusal, the address and the name to show, and returns the dialog with its two fields. The address field comes first and takes the keyboard, the name field follows, each shows the text it was given, the two fields are what the dialog shows below its text, the text of the dialog begins with the refusal, and the dialog has the two buttons 新增 and 取消.
 
-No executable check: that the modal window shows these fields, that it puts what the dialog decided to show next into them, and the wording of the dialog apart from the two texts about the name need a window of the login program that runs, and are reviewed by reading Sources/CheVPNLogin/AddEntry.swift.
+No executable check: that the program passes what it decided to show next to that function in the loop that asks again, and what happens while the modal window is open (the answer of the person, the end of its time), need a window of the login program that runs and a person who answers it, and are reviewed by reading Sources/CheVPNLogin/AddEntry.swift.
 
 #### Scenario: The person submits an address and a name in the dialog
 
@@ -771,24 +771,6 @@ No executable check: that the modal window shows these fields, that it puts what
 | `https://new.example.org/` | `Lab` | sixty-four other connections | limit reached | nothing stored |
 
 
-<!-- @trace
-source: idd-38-profile-name
-updated: 2026-12-20
-code:
-  - CHANGELOG.md
-  - README.md
-  - Sources/CheVPNLogin/AddEntry.swift
-  - Sources/VPNCore/API.swift
-  - Sources/VPNCore/Command.swift
-  - Sources/VPNCore/Manage.swift
-  - Sources/VPNCore/Session.swift
-  - Sources/VPNCore/Store.swift
-  - Tests/VPNCoreTests/ManageTests.swift
-  - Tests/VPNCoreTests/NameTests.swift
-  - docs/security.md
-tests:
-  - scripts/test_mcp.py
--->
 
 #### Scenario: The dialog says what a name is and why one was refused
 
@@ -810,22 +792,6 @@ tests:
 | name not accepted | what was typed | what was typed |
 
 
-<!-- @trace
-source: idd-38-fix1
-updated: 2026-12-20
-code:
-  - CHANGELOG.md
-  - README.md
-  - Sources/CheVPNLogin/AddEntry.swift
-  - Sources/VPNCore/API.swift
-  - Sources/VPNCore/Command.swift
-  - Sources/VPNCore/Store.swift
-  - Tests/LoginTests/AddDialogTests.swift
-  - Tests/VPNCoreTests/NameTests.swift
-  - docs/security.md
-tests:
-  - scripts/test_mcp.py
--->
 
 ##### Example: fields of the add dialog
 
@@ -833,19 +799,11 @@ tests:
 - **WHEN** they are read without opening a window
 - **THEN** the address field shows `https://vpn.example.org/portal` and has the placeholder `https://`, the name field shows `臺大` and has a placeholder that says 選填, the address field is the one that takes the keyboard, the tab key goes from the address field to the name field and back, and both fields are inside the view the dialog shows
 
+##### Example: the dialog as it is put together
 
-<!-- @trace
-source: idd-38-fix2
-updated: 2026-12-20
-code:
-  - CHANGELOG.md
-  - README.md
-  - Sources/CheVPNLogin/AddEntry.swift
-  - Sources/VPNCore/Store.swift
-  - Tests/LoginTests/AddDialogTests.swift
-  - Tests/VPNCoreTests/NameTests.swift
-  - docs/security.md
--->
+- **GIVEN** the dialog is put together with the refusal text about a name, the address `https://vpn.example.org/portal` and the name `vpn.example.org`
+- **WHEN** it is read without showing it
+- **THEN** its text begins with the refusal text, the view below its text holds the address field showing `https://vpn.example.org/portal` and the name field showing `vpn.example.org`, the field that takes the keyboard first is the address field, and its buttons are 新增 and 取消 in that order
 
 ---
 ### Requirement: The server tells a client what a name is for

@@ -78,8 +78,8 @@ The rules are applied to the stored form (trimmed, normalization form C). The ru
 - The stored form has no code point of the Unicode general categories Cc, Cf, Cs, Co, Cn, Zl or Zp, no code point with the property Default_Ignorable_Code_Point, no variation selector and not U+2800. This excludes control characters, line breaks, direction controls, zero-width characters and other code points nobody sees, and therefore also emoji that are joined with U+200D or carry U+FE0F.
 - The only spaces of the stored form are U+0020 and U+3000.
 - The skeleton does not contain `://`, `@`, `\`, `"`, or a slash (`/`, U+2044 or U+2215).
-- The skeleton does not contain the form of an identifier of a connection, `vpn_` followed by sixteen hexadecimal digits, in upper or lower case: a name that reads as an identifier could be passed on as one.
-- Neither reading has a dot (`.`, U+3002, and in the stored form also the wide U+FF0E and U+FF61) or a colon (`:`, and in the stored form also the wide U+FF1A) that stands between two characters out of the letters, the digits and `-`, and the skeleton does not contain `::`. Letters and digits are those of every script: a code point that is alphabetic or has a numeric type. This refuses a host name, an international host name, an IPv4 and an IPv6 address and a text such as `v1.2` as they are commonly written and pasted, also in the middle of other text, with wide characters, and with digits or letters in parentheses.
+- The skeleton does not contain the form of an identifier of a connection, `vpn_` followed by sixteen hexadecimal digits, in upper or lower case: a name that reads as an identifier could be passed on as one. It is looked for code point by code point, like every other rule: a code point that joins the following letter into one character as a person sees it does not hide the identifier.
+- Neither reading has a dot (`.`, U+3002, and in the stored form also the wide U+FF0E and U+FF61) or a colon (`:`, and in the stored form also the wide U+FF1A) that stands between two characters out of the letters, the digits and `-`, and the skeleton does not contain `::`. Letters and digits are those of every script: a code point that is alphabetic or has a numeric type, and a code point whose compatibility form holds one, such as a letter in parentheses. This refuses a host name, an international host name, an IPv4 and an IPv6 address and a text such as `v1.2` as they are commonly written and pasted, also in the middle of other text, with wide characters, and with digits or letters in parentheses.
 - No other connection of the same state file has, as the name it shows, the same name. Two names are the same when they are equal after normalization form KC and folding of case and of wide and narrow forms; `Lab Ⅱ` and `Lab II`, and `Lab²` and `Lab2`, are therefore the same name. Setting the name a connection already has SHALL be accepted, also when another connection shows the same name because another program wrote it.
 
 These rules stop an address as it is commonly written; they do not stop every way of writing one. A space or another sign beside a dot, a punctuation mark of another script used as a dot, a colon or a slash, and a host name of a single label all pass, and the Example below names such texts. No text of this project SHALL say that every host name or every address is refused.
@@ -135,6 +135,8 @@ A name SHALL NOT identify a connection in any command or tool: connections are a
 | `vpn`, U+1F3FB, `.example` (a modifier between the letter and the dot) | none | refused | nothing stored |
 | `⑴⑼⑵.⑴⑹⑻.⑴.⑴` (digits in parentheses, U+2474 and following) | none | refused | nothing stored |
 | `vpn_0123456789abcdef` | none | refused | nothing stored |
+| `Lab`, a space, U+0D4E, `vpn_0123456789abcdef` (U+0D4E joins the `v` into one character) | none | refused | nothing stored |
+| `⒜.⒝` (letters in parentheses, U+249C and U+249D) | none | refused | nothing stored |
 | `id: VPN_0123456789ABCDEF 臺大` | none | refused | nothing stored |
 | `","state":"connected` | none | refused | nothing stored |
 | U+0F40, U+0F72, U+0F73 (changes when normalized again) | none | refused | nothing stored |
@@ -167,42 +169,8 @@ A name SHALL NOT identify a connection in any command or tool: connections are a
 | none | empty | none |
 
 
-<!-- @trace
-source: idd-38-profile-name
-updated: 2026-12-20
-code:
-  - CHANGELOG.md
-  - README.md
-  - Sources/CheVPNLogin/AddEntry.swift
-  - Sources/VPNCore/API.swift
-  - Sources/VPNCore/Command.swift
-  - Sources/VPNCore/Manage.swift
-  - Sources/VPNCore/Session.swift
-  - Sources/VPNCore/Store.swift
-  - Tests/VPNCoreTests/ManageTests.swift
-  - Tests/VPNCoreTests/NameTests.swift
-  - docs/security.md
-tests:
-  - scripts/test_mcp.py
--->
 
 
-<!-- @trace
-source: idd-38-fix1
-updated: 2026-12-20
-code:
-  - CHANGELOG.md
-  - README.md
-  - Sources/CheVPNLogin/AddEntry.swift
-  - Sources/VPNCore/API.swift
-  - Sources/VPNCore/Command.swift
-  - Sources/VPNCore/Store.swift
-  - Tests/LoginTests/AddDialogTests.swift
-  - Tests/VPNCoreTests/NameTests.swift
-  - docs/security.md
-tests:
-  - scripts/test_mcp.py
--->
 
 #### Scenario: A text is written in a way the rules do not stop
 
@@ -216,20 +184,6 @@ tests:
 | `vpn . example . org` | accepted | a space stands beside each dot |
 | `localhost` | accepted | a host name of a single label has no dot |
 | `vpn`, U+0589, `example` (an Armenian full stop) | accepted | the sign is not one of the dots the rule knows |
-
-
-<!-- @trace
-source: idd-38-fix2
-updated: 2026-12-20
-code:
-  - CHANGELOG.md
-  - README.md
-  - Sources/CheVPNLogin/AddEntry.swift
-  - Sources/VPNCore/Store.swift
-  - Tests/LoginTests/AddDialogTests.swift
-  - Tests/VPNCoreTests/NameTests.swift
-  - docs/security.md
--->
 
 ---
 ### Requirement: The state file is read with or without names
@@ -246,7 +200,7 @@ A program of a version before this change ignores the key when it reads the file
 
 The login program of an older version that is still connected writes the state file when its connection ends, and drops the names as well; README.md SHALL therefore also say that connections are ended before an update.
 
-No executable check: that a program of an older version drops the key when it writes is a statement about that program. Its source is in this repository under the tag of that version, but a test would have to build that version with its dependencies, and a copy of its data type made for a test would show the behaviour of the copy, not of the program. The behaviour follows from that version having no such key and is stated here as a limitation, not promised.
+No executable check: that a program of an older version drops the key when it writes. A check is possible: build the tag of that version with its dependencies in a job of its own and run it on a state file with names. It is not part of the tests of this repository, because those build one version and do not use the network, and the cost of such a job was judged higher than its use for one statement about a version that is no longer released. The behaviour follows from that version having no such key and is stated here as a limitation, not promised.
 
 #### Scenario: A state file without names is read
 
@@ -291,24 +245,6 @@ No executable check: that a program of an older version drops the key when it wr
 | a list with the text `臺大` | yes | key absent |
 | `臺大` | yes | `臺大` |
 
-<!-- @trace
-source: idd-38-profile-name
-updated: 2026-12-20
-code:
-  - CHANGELOG.md
-  - README.md
-  - Sources/CheVPNLogin/AddEntry.swift
-  - Sources/VPNCore/API.swift
-  - Sources/VPNCore/Command.swift
-  - Sources/VPNCore/Manage.swift
-  - Sources/VPNCore/Session.swift
-  - Sources/VPNCore/Store.swift
-  - Tests/VPNCoreTests/ManageTests.swift
-  - Tests/VPNCoreTests/NameTests.swift
-  - docs/security.md
-tests:
-  - scripts/test_mcp.py
--->
 
 #### Scenario: A name that is not shown does not block that name
 
@@ -320,33 +256,3 @@ tests:
 - **GIVEN** connection A whose stored name is `e` followed by U+0301, which is not shown because it is not in normalization form C, and connection B without a name
 - **WHEN** the name of B is set to U+00E9, the same name in its stored form
 - **THEN** it is accepted, B is listed with `name` = U+00E9, and the stored text of A is what it was
-
-<!-- @trace
-source: idd-38-fix1
-updated: 2026-12-20
-code:
-  - CHANGELOG.md
-  - README.md
-  - Sources/CheVPNLogin/AddEntry.swift
-  - Sources/VPNCore/API.swift
-  - Sources/VPNCore/Command.swift
-  - Sources/VPNCore/Store.swift
-  - Tests/LoginTests/AddDialogTests.swift
-  - Tests/VPNCoreTests/NameTests.swift
-  - docs/security.md
-tests:
-  - scripts/test_mcp.py
--->
-
-<!-- @trace
-source: idd-38-fix2
-updated: 2026-12-20
-code:
-  - CHANGELOG.md
-  - README.md
-  - Sources/CheVPNLogin/AddEntry.swift
-  - Sources/VPNCore/Store.swift
-  - Tests/LoginTests/AddDialogTests.swift
-  - Tests/VPNCoreTests/NameTests.swift
-  - docs/security.md
--->
