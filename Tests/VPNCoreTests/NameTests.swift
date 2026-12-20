@@ -62,7 +62,7 @@ private let many = String(repeating: "名", count: 40)
         ("vpn\u{1F3FB}.example", nil, nil), ("⑴⑼⑵.⑴⑹⑻.⑴.⑴", nil, nil), ("vpn_0123456789abcdef", nil, nil),
         ("id: VPN_0123456789ABCDEF 臺大", nil, nil), ("Lab \u{0D4E}vpn_0123456789abcdef", nil, nil), ("\u{249C}.\u{249D}", nil, nil),
         ("Lab\u{FFFC}", nil, nil), ("\u{FFFC}", nil, nil), ("\u{2474}\u{FE52}\u{2475}", nil, nil), ("\u{249C}\u{FE55}\u{249D}", nil, nil),
-        ("\u{249C}\u{2024}\u{249D}", nil, nil), ("\u{200B}", nil, nil), ("a" + String(repeating: "\u{301}\u{323}", count: 600), nil, nil), ("\",\"state\":\"connected", nil, nil),
+        ("\u{249C}\u{2024}\u{249D}", nil, nil), ("\u{200B}", nil, nil), (String(repeating: " ", count: 1100) + "Lab", nil, "Lab"), ("a" + String(repeating: "\u{301}\u{323}", count: 600), nil, nil), ("\",\"state\":\"connected", nil, nil),
         ("\u{0F40}\u{0F72}\u{0F73}", nil, nil), ("lab \u{301}", nil, nil),
         ("\u{301}lab", nil, nil), ("\u{301}\u{301}\u{301}", nil, nil),
         ("https://vpn.example.org", nil, nil), ("lab/3F", nil, nil), ("lab\\3F", nil, nil), ("user@lab", nil, nil),
@@ -126,7 +126,8 @@ private let many = String(repeating: "名", count: 40)
 // spectra-scenario: stored-state / The name of a connection is cleared / clearing a name
 // spec-example: stored-state / clearing a name
 @Test func anEmptyTextClearsTheName() throws {
-    for (before, offered): (String?, String) in [("臺大", ""), ("臺大", "   "), (nil, "")] {
+    let wide = String(repeating: " ", count: 1025)
+    for (before, offered): (String?, String) in [("臺大", ""), ("臺大", "   "), (nil, ""), ("臺大", wide)] {
         let (store, folder) = scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
         let item = try store.add("https://vpn.example.org/portal")
@@ -393,6 +394,7 @@ private let many = String(repeating: "名", count: 40)
             "id": .string(a.id), "slot": 1, "state": "disconnected", "phase": "idle", "transport": "auto",
             "next_action": "none", "name": "臺大",
         ])
+    try #require(listed.count == 2)
     #expect(Set(listed.last?.keys.map { $0 } ?? []) == ["id", "slot", "state", "phase", "transport", "next_action"])
     #expect(listed.last?["id"] == .string(b.id))
     // The same in the status of one connection.
@@ -488,7 +490,7 @@ private let many = String(repeating: "名", count: 40)
         (address, "臺大", .empty, .added("臺大")), (address, "", .empty, .added(nil)), (address, "  ", .empty, .added(nil)),
         (address, "vpn.example.org", .empty, .invalidName), ("https://other.example.org/", "臺大", .otherIsNamed, .invalidName),
         ("http://vpn.example.org/portal", "臺大", .empty, .invalid), (address, "Lab", .configuredNamed, .existing("臺大")),
-        (address, "Lab", .configured, .existing(nil)),
+        (address, "Lab", .configured, .existing(nil)), (address, "vpn.example.org", .configuredNamed, .existing("臺大")),
         ("https://new.example.org/", "vpn.example.org", .full, .invalidName), ("https://new.example.org/", "Lab", .full, .limit),
     ]
     for (index, row) in rows.enumerated() {

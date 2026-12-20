@@ -94,7 +94,8 @@ import Testing
         (made.address.stringValue, made.name.stringValue) = typed[seen.count - 1]
         return .alertFirstButtonReturn
     }
-    #expect(status == .cancelled && seen.count == 3)
+    #expect(status == .cancelled)
+    try #require(seen.count == 3)
     // The first showing has no refusal and empty fields.
     #expect(seen[0].text.hasPrefix("請貼上") && seen[0].address.isEmpty && seen[0].name.isEmpty)
     // After a refused name: the rules of a name, the accepted address still there, the name as typed.

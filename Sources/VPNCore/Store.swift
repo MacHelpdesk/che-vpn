@@ -16,16 +16,18 @@ package enum ProfileName {
     /// The form in which a name is stored, or nil for a text that means "no name". Throws for a text the rules
     /// refuse. Whether another connection has the name is decided where the other connections are known.
     package static func stored(_ text: String) throws -> String? {
-        // Before anything reads the whole text: normalizing a long run of combining marks takes time that grows with
-        // the square of its length, and the dialog normalizes while it holds the lock of the settings. A name of 80
-        // code points is at most 320 bytes.
-        guard text.utf8.count <= 1024 else { throw VPNError.invalidName }
         // White space as Unicode defines it. The set of Foundation also holds U+200B, which is not white space: a
         // text of only that code point is refused like every other invisible one, not read as "no name".
         let all = Array(text.unicodeScalars)
         let first = all.firstIndex { !$0.properties.isWhitespace } ?? all.endIndex
         let last = all.lastIndex { !$0.properties.isWhitespace }.map { $0 + 1 } ?? first
-        let name = String(String.UnicodeScalarView(all[first..<last])).precomposedStringWithCanonicalMapping
+        let trimmed = String(String.UnicodeScalarView(all[first..<last]))
+        if trimmed.isEmpty { return nil }
+        // Before the text is normalized: normalizing a long run of combining marks takes time that grows with the
+        // square of its length, and the dialog normalizes while it holds the lock of the settings. A name of 80
+        // code points is at most 320 bytes, so nothing the rules accept is refused here.
+        guard trimmed.utf8.count <= 1024 else { throw VPNError.invalidName }
+        let name = trimmed.precomposedStringWithCanonicalMapping
         if name.isEmpty { return nil }
         let scalars = Array(name.unicodeScalars)
         // Counted as a person counts: one for a letter with its accents, one for a character of several code points.
