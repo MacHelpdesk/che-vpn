@@ -67,7 +67,9 @@ code:
 ---
 ### Requirement: A connection can carry a name that follows one set of rules
 
-A stored connection SHALL have an optional name. A name SHALL be accepted only when all rules of this requirement hold, whichever way it is set (the tool `vpn_rename`, the terminal command `rename`, the add dialog), and the accepted name SHALL be stored trimmed of leading and trailing white space and in Unicode normalization form C. White space is what Unicode gives the property White_Space; U+200B is not white space and is refused as an invisible code point. A text of more than 1024 bytes in UTF-8 SHALL be refused before it is trimmed or normalized: normalizing a long run of combining marks takes time that grows with the square of its length.
+A stored connection SHALL have an optional name. A name SHALL be accepted only when all rules of this requirement hold, whichever way it is set (the tool `vpn_rename`, the terminal command `rename`, the add dialog), and the accepted name SHALL be stored trimmed of leading and trailing white space and in Unicode normalization form C. White space is what Unicode gives the property White_Space; U+200B is not white space and is refused as an invisible code point. The text is trimmed first, whatever its length: a text of only white space clears the name, and white space around a name does not count. A trimmed text of more than 1024 bytes in UTF-8 SHALL be refused before it is normalized: normalizing a long run of combining marks takes time that grows with the square of its length. This refuses nothing the other rules accept, because a name of 80 code points has at most 320 bytes.
+
+No executable check: that the refusal of a trimmed text of more than 1024 bytes happens before the normalization. The result is the same with or without that order, since such a text has more than 80 code points; only the time differs, and a test of time would depend on the machine.
 
 The rules are applied to the stored form (trimmed, normalization form C). The rules that look for an address are applied to its skeleton: the stored form in normalization form KC with every combining mark (general categories Mn, Mc and Me) removed, read code point by code point. The rule about dots and colons is applied twice, to the skeleton and to the stored form without its combining marks, so that a sign written in a compatibility form is seen in either reading.
 
@@ -143,6 +145,7 @@ A name SHALL NOT identify a connection in any command or tool: connections are a
 | U+249C, U+FE55, U+249D (a small colon) | none | refused | nothing stored |
 | U+249C, U+2024, U+249D (a one dot leader) | none | refused | nothing stored |
 | U+200B | none | refused | nothing stored |
+| 1100 spaces, `Lab` | none | accepted | `Lab` |
 | `a` and 600 times U+0301, U+0323 (more than 1024 bytes) | none | refused | nothing stored |
 | `id: VPN_0123456789ABCDEF 臺大` | none | refused | nothing stored |
 | `","state":"connected` | none | refused | nothing stored |
@@ -173,6 +176,7 @@ A name SHALL NOT identify a connection in any command or tool: connections are a
 | ----------- | ------------ | ---------- |
 | `臺大` | empty | none |
 | `臺大` | three spaces | none |
+| `臺大` | 1025 spaces | none |
 | none | empty | none |
 
 

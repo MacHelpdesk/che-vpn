@@ -769,6 +769,7 @@ No executable check: what happens while the modal window is open (that it comes 
 | `http://vpn.example.org/portal` | `臺大` | no connection | address not accepted | nothing stored |
 | `https://vpn.example.org/portal` | `Lab` | that address is configured, named `臺大` | existing, the same identifier | still named `臺大` |
 | `https://vpn.example.org/portal` | `Lab` | that address is configured, no name | existing, the same identifier | still no name |
+| `https://vpn.example.org/portal` | `vpn.example.org` | that address is configured, named `臺大` | existing, the same identifier | still named `臺大` |
 | `https://new.example.org/` | `vpn.example.org` | sixty-four other connections | name not accepted | nothing stored |
 | `https://new.example.org/` | `Lab` | sixty-four other connections | limit reached | nothing stored |
 
