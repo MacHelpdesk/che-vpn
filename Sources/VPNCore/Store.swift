@@ -11,12 +11,21 @@ enum VPNError: String, Error, Sendable {
 package enum ProfileName {
     /// What `stored` accepts, for the person whose name was refused. Change both together.
     package static let rules =
-        "名稱去掉頭尾空白後要有 1 到 40 個字元，而且最多 80 個 Unicode 碼位（不能靠疊加符號變長）；不能以疊加符號開頭，空格後面也不能直接接疊加符號；少數再次正規化時會改變的組合也不行。空白只能用一般空格或全形空格。不能有換行、控制字元或看不見的字元（以零寬連接符號、變體選擇符號或膚色修飾符號組成的表情符號因此也不行）。不能含有 ://、/、\\、@ 或雙引號，不能有連續兩個冒號，也不能含有連線的識別碼（vpn_ 加十六個十六進位字元）。文字、數字或連字號之間不能有點或冒號：這擋的是網址、主機名稱與 IP 位址常見的寫法，用全形字、括號裡的數字或字母，或在符號後面加疊加符號來寫也一樣；v1.2 這種寫法也會被擋。不能與另一組連線的名稱相同：只差在大小寫、全形半形或相容寫法（例如 Ⅱ 與 II、² 與 2）的名稱算相同。名稱會顯示給 AI，請勿放入網址、帳號或密碼。"
+        "名稱去掉頭尾空白後要有 1 到 40 個字元，而且最多 80 個 Unicode 碼位（不能靠疊加符號變長）；不能以疊加符號開頭，空格後面也不能直接接疊加符號；少數再次正規化時會改變的組合也不行。空白只能用一般空格或全形空格。不能有換行、控制字元、私用區的字元或看不見的字元（以零寬連接符號、變體選擇符號或膚色修飾符號組成的表情符號因此也不行）。不能含有 ://、/（分數斜線與除號斜線也算）、\\、@ 或雙引號，不能有連續兩個冒號，也不能含有連線的識別碼（vpn_ 加十六個十六進位字元）。文字、數字或連字號之間不能有點或冒號：這擋的是網址、主機名稱與 IP 位址常見的寫法，用全形字、小型或直排的點與冒號、括號裡的數字或字母，或在符號後面加疊加符號來寫也一樣；v1.2 這種寫法，以及相容寫法裡含有點或斜線的字（例如 ½、℅、㏂）也會被擋。不能與另一組連線的名稱相同：只差在大小寫、全形半形或相容寫法（例如 Ⅱ 與 II、² 與 2）的名稱算相同。名稱會顯示給 AI，請勿放入網址、帳號或密碼。"
 
     /// The form in which a name is stored, or nil for a text that means "no name". Throws for a text the rules
     /// refuse. Whether another connection has the name is decided where the other connections are known.
     package static func stored(_ text: String) throws -> String? {
-        let name = text.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
+        // Before anything reads the whole text: normalizing a long run of combining marks takes time that grows with
+        // the square of its length, and the dialog normalizes while it holds the lock of the settings. A name of 80
+        // code points is at most 320 bytes.
+        guard text.utf8.count <= 1024 else { throw VPNError.invalidName }
+        // White space as Unicode defines it. The set of Foundation also holds U+200B, which is not white space: a
+        // text of only that code point is refused like every other invisible one, not read as "no name".
+        let all = Array(text.unicodeScalars)
+        let first = all.firstIndex { !$0.properties.isWhitespace } ?? all.endIndex
+        let last = all.lastIndex { !$0.properties.isWhitespace }.map { $0 + 1 } ?? first
+        let name = String(String.UnicodeScalarView(all[first..<last])).precomposedStringWithCanonicalMapping
         if name.isEmpty { return nil }
         let scalars = Array(name.unicodeScalars)
         // Counted as a person counts: one for a letter with its accents, one for a character of several code points.
@@ -64,9 +73,13 @@ package enum ProfileName {
         func word(_ scalar: Unicode.Scalar) -> Bool {
             plain(scalar) || String(scalar).precomposedStringWithCompatibilityMapping.unicodeScalars.contains(where: plain)
         }
+        // A dot or a colon in any compatibility form: wide, small, vertical, a one dot leader.
+        func sign(_ scalar: Unicode.Scalar) -> Bool {
+            let form = Array(String(scalar).precomposedStringWithCompatibilityMapping.unicodeScalars)
+            return form.count == 1 && [".", "\u{3002}", ":"].contains(form[0])
+        }
         for reading in [skeleton, scalars.filter({ !mark($0) })] {
-            for index in reading.indices.dropFirst().dropLast()
-            where [".", "\u{3002}", "\u{FF0E}", "\u{FF61}", ":", "\u{FF1A}"].contains(reading[index]) {
+            for index in reading.indices.dropFirst().dropLast() where sign(reading[index]) {
                 if word(reading[index - 1]) && word(reading[index + 1]) { throw VPNError.invalidName }
             }
         }
@@ -84,7 +97,7 @@ package enum ProfileName {
 
     /// Refuses what nobody sees: control characters, line and paragraph separators, direction controls, zero-width
     /// characters, variation selectors, emoji modifiers, every other code point a renderer leaves out, the blank Braille
-    /// pattern,
+    /// pattern, the object replacement character (drawn as a blank on macOS),
     /// unpaired surrogates, private-use and unassigned code points; and every space but the plain and the wide one.
     private static func allowed(_ scalar: Unicode.Scalar) -> Bool {
         let properties = scalar.properties
@@ -93,7 +106,7 @@ package enum ProfileName {
         case .spaceSeparator: return scalar == " " || scalar == "\u{3000}"
         default:
             return !properties.isDefaultIgnorableCodePoint && !properties.isVariationSelector
-                && !properties.isEmojiModifier && scalar != "\u{2800}"
+                && !properties.isEmojiModifier && scalar != "\u{2800}" && scalar != "\u{FFFC}"
         }
     }
 

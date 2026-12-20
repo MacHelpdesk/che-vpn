@@ -77,3 +77,34 @@ import Testing
     let plain = AddDialog.dialog(refused: "", address: "", name: "")
     #expect(plain.alert.informativeText.hasPrefix("請貼上") && plain.address.stringValue.isEmpty)
 }
+
+// spectra-scenario: mcp-tools / The dialog says what a name is and why one was refused / what the program shows after each answer
+// spec-example: mcp-tools / what the program shows after each answer
+@MainActor
+@Test func theProgramShowsTheRightRefusalAndFieldsAfterEachAnswer() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-ask-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = Store(directory: folder)
+    // What the person types at each showing, and what the showing before it must have led to.
+    let typed = [("https://vpn.example.org/portal", "vpn.example.org"), ("http://vpn.example.org/", "Lab")]
+    var seen: [(text: String, address: String, name: String)] = []
+    let status = AddDialog.ask(store, until: ContinuousClock.now + .seconds(600)) { made in
+        seen.append((made.alert.informativeText, made.address.stringValue, made.name.stringValue))
+        guard seen.count <= typed.count else { return .alertSecondButtonReturn }
+        (made.address.stringValue, made.name.stringValue) = typed[seen.count - 1]
+        return .alertFirstButtonReturn
+    }
+    #expect(status == .cancelled && seen.count == 3)
+    // The first showing has no refusal and empty fields.
+    #expect(seen[0].text.hasPrefix("請貼上") && seen[0].address.isEmpty && seen[0].name.isEmpty)
+    // After a refused name: the rules of a name, the accepted address still there, the name as typed.
+    #expect(seen[1].text.hasPrefix(AddDialog.nameRefusal))
+    #expect(seen[1].address == "https://vpn.example.org/portal" && seen[1].name == "vpn.example.org")
+    // After a refused address: the rules of an address, the address field empty, the name as typed.
+    #expect(seen[2].text.hasPrefix(AddDialog.refusal) && seen[2].address.isEmpty && seen[2].name == "Lab")
+    #expect(try store.read().endpoints.isEmpty)
+    // The time is over before the dialog is shown: nothing is shown.
+    var shown = 0
+    #expect(AddDialog.ask(store, until: ContinuousClock.now) { _ in shown += 1; return .alertFirstButtonReturn } == .timedOut)
+    #expect(shown == 0)
+}

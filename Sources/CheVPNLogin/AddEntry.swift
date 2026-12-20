@@ -18,8 +18,6 @@ enum AddDialog {
     /// What the dialog says before it asks again after a name it did not accept: every rule of a name.
     static var nameRefusal: String { "剛才的名稱無法使用，網址也還沒有儲存。" + ProfileName.rules + "\n\n" }
 
-    /// The two fields of the dialog, the address above the name, in the view the dialog shows. Built here and not in
-    /// the function that runs the window, so that a test can read them.
     /// The dialog as the program shows it each time it asks: its text, which begins with a refusal when there is
     /// one, the two fields below the text, the two buttons, and the field that takes the keyboard. Put together
     /// here and not in the loop that runs the window, so that a test can read it.
@@ -41,6 +39,7 @@ enum AddDialog {
         return (alert, fields.address, fields.name)
     }
 
+    /// The two fields of the dialog, the address above the name, in the view the dialog shows.
     /// `first` is the field that takes the keyboard when the window opens.
     static func fields(address: String, name: String) -> (
         view: NSView, address: NSTextField, name: NSTextField, first: NSTextField
@@ -83,12 +82,32 @@ enum AddDialog {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         app.mainMenu = MainMenu.make()
-        let status = withExtendedLifetime(lock) { ask(store, until: deadline(from: .now)) }
+        let end = deadline(from: .now)
+        let status = withExtendedLifetime(lock) { ask(store, until: end) { modal($0.alert, until: end) } }
         exit(status.rawValue)
     }
 
-    /// Asks until there is an outcome.
-    private static func ask(_ store: Store, until deadline: ContinuousClock.Instant) -> AddExit {
+    typealias Made = (alert: NSAlert, address: NSTextField, name: NSTextField)
+
+    /// Shows the dialog as a modal window and returns the answer, or `.abort` when its time is over.
+    static func modal(_ alert: NSAlert, until deadline: ContinuousClock.Instant) -> NSApplication.ModalResponse {
+        // Looked at every second, not set once for the rest of the time: a timer stands still while the
+        // computer sleeps, and the clock of the deadline does not.
+        let timer = Timer(timeInterval: 1, repeats: true) { _ in
+            if ContinuousClock.now >= deadline { MainActor.assumeIsolated { NSApp.abortModal() } }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        NSApp.activate()
+        let response = alert.runModal()
+        timer.invalidate()
+        return response
+    }
+
+    /// Asks until there is an outcome. `present` shows one dialog and returns the answer: the program gives
+    /// `modal`, a test gives a function that answers without a window.
+    static func ask(
+        _ store: Store, until deadline: ContinuousClock.Instant, present: (Made) -> NSApplication.ModalResponse
+    ) -> AddExit {
         var refused = ""
         var address = ""
         var name = ""
@@ -96,22 +115,11 @@ enum AddDialog {
             guard ContinuousClock.now < deadline else { return .timedOut }
             // What `shownNext` decided when the dialog asks again.
             let made = dialog(refused: refused, address: address, name: name)
-            let alert = made.alert
-            let field = made.address
-            let nameField = made.name
-            // Looked at every second, not set once for the rest of the time: a timer stands still while the
-            // computer sleeps, and the clock of the deadline does not.
-            let timer = Timer(timeInterval: 1, repeats: true) { _ in
-                if ContinuousClock.now >= deadline { MainActor.assumeIsolated { NSApp.abortModal() } }
-            }
-            RunLoop.main.add(timer, forMode: .common)
-            NSApp.activate()
-            let response = alert.runModal()
-            timer.invalidate()
+            let response = present(made)
             // The person can submit in the second before the timer looks: the time is looked at again.
             if response == .abort || ContinuousClock.now >= deadline { return .timedOut }
             guard response == .alertFirstButtonReturn else { return .cancelled }
-            let typed = (address: field.stringValue, name: nameField.stringValue)
+            let typed = (address: made.address.stringValue, name: made.name.stringValue)
             guard let result = try? AddEntry.submit(typed.address, name: typed.name, store: store) else { return .failed }
             (address, name) = shownNext(after: result, address: typed.address, name: typed.name)
             switch result {

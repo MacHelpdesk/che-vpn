@@ -60,7 +60,9 @@ private let many = String(repeating: "名", count: 40)
         ("fe80::1", nil, nil), ("Lab 10:30", nil, nil), ("Lab: 3F", nil, "Lab: 3F"), ("臺大.總區", nil, nil),
         ("vpn\u{0D4E}.example\u{0D4E}.org", nil, nil), ("user@\u{1F3FB}lab", nil, nil),
         ("vpn\u{1F3FB}.example", nil, nil), ("⑴⑼⑵.⑴⑹⑻.⑴.⑴", nil, nil), ("vpn_0123456789abcdef", nil, nil),
-        ("id: VPN_0123456789ABCDEF 臺大", nil, nil), ("Lab \u{0D4E}vpn_0123456789abcdef", nil, nil), ("\u{249C}.\u{249D}", nil, nil), ("\",\"state\":\"connected", nil, nil),
+        ("id: VPN_0123456789ABCDEF 臺大", nil, nil), ("Lab \u{0D4E}vpn_0123456789abcdef", nil, nil), ("\u{249C}.\u{249D}", nil, nil),
+        ("Lab\u{FFFC}", nil, nil), ("\u{FFFC}", nil, nil), ("\u{2474}\u{FE52}\u{2475}", nil, nil), ("\u{249C}\u{FE55}\u{249D}", nil, nil),
+        ("\u{249C}\u{2024}\u{249D}", nil, nil), ("\u{200B}", nil, nil), ("a" + String(repeating: "\u{301}\u{323}", count: 600), nil, nil), ("\",\"state\":\"connected", nil, nil),
         ("\u{0F40}\u{0F72}\u{0F73}", nil, nil), ("lab \u{301}", nil, nil),
         ("\u{301}lab", nil, nil), ("\u{301}\u{301}\u{301}", nil, nil),
         ("https://vpn.example.org", nil, nil), ("lab/3F", nil, nil), ("lab\\3F", nil, nil), ("user@lab", nil, nil),
@@ -215,7 +217,11 @@ private let many = String(repeating: "名", count: 40)
     let b = try store.read().endpoints[1].id
     #expect(try points(store.setName(b, to: "\u{e9}")) == points("\u{e9}"))
     let listed = statuses(await API(store: store, launch: { _ in }).call("vpn_list", [:]))
-    #expect(listed.first?["name"] == nil && listed.last?["name"] == "\u{e9}")
+    // Each status is found by the identifier of its connection: two statuses in the other order do not pass.
+    let ids = try store.read().endpoints.map(\.id)
+    #expect(listed.compactMap { text($0["id"]) } == ids && ids[1] == b)
+    #expect(listed.first { text($0["id"]) == ids[0] }?["name"] == nil)
+    #expect(listed.first { text($0["id"]) == b }?["name"] == "\u{e9}")
     #expect(try points(names(store)) == points(["e\u{301}", "\u{e9}"]))
 }
 
@@ -279,9 +285,16 @@ private let many = String(repeating: "名", count: 40)
                     failure: row.0 == .failed ? .timeout : nil, phase: .online)
             }
         }
+        let file = store.directory.appendingPathComponent("state.json")
+        let before = try Data(contentsOf: file)
         let result = await API(store: store, launch: { _ in }).call(
             "vpn_rename", ["profile_id": .string(item.id), "name": .string(row.2)])
         #expect(code(result) == row.3, "row \(index + 1)")
+        // A refusal changes nothing of any connection, and an accepted name changes nothing of the other one.
+        if row.4 { #expect(try Data(contentsOf: file) == before, "row \(index + 1)") }
+        let after = try store.read()
+        #expect(after.endpoints[1].name == (row.0 == .otherIsNTU ? "NTU" : nil), "row \(index + 1)")
+        #expect(after.endpoints.map(\.url.absoluteString) == ["https://vpn.example.org/portal", "https://other.example.org/"])
         #expect((result.isError == true) == row.4, "row \(index + 1)")
         #expect(try store.read().endpoints[0].name == row.5, "row \(index + 1)")
         if row.4 {
@@ -297,9 +310,11 @@ private let many = String(repeating: "名", count: 40)
     let (store, folder) = scratch()
     defer { try? FileManager.default.removeItem(at: folder) }
     _ = try store.add("https://vpn.example.org/portal")
+    let untouched = try Data(contentsOf: store.directory.appendingPathComponent("state.json"))
     let result = await API(store: store, launch: { _ in }).call(
         "vpn_rename", ["profile_id": "vpn_0000000000000000", "name": "臺大"])
     #expect(code(result) == "notFound" && result.isError == true && statuses(result).isEmpty)
+    #expect(try Data(contentsOf: store.directory.appendingPathComponent("state.json")) == untouched)
     #expect(try names(store) == [nil])
 }
 
@@ -418,7 +433,19 @@ private let many = String(repeating: "名", count: 40)
     }
     // Nothing is added before the program has shown that it uses the temporary home.
     // These two stop the test: without them it would go on to write into the settings the program really uses.
+    // The first command only reads. What the settings the program really uses look like is recorded before it
+    // and compared after it: a program that did not use the temporary home would be seen here, before anything
+    // is added.
+    let real = URL.applicationSupportDirectory.appending(path: "che-vpn", directoryHint: .isDirectory)
+    func stamp() -> [String] {
+        ["state.json", "control.lock"].map {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: real.appendingPathComponent($0).path)
+            return "\(String(describing: attributes?[.modificationDate])) \(String(describing: attributes?[.size]))"
+        }
+    }
+    let recorded = stamp()
     let empty = try run(["list"])
+    try #require(stamp() == recorded)
     try #require(try (reply(empty.out)["profiles"] as? [Any])?.isEmpty == true)
     try #require(
         FileManager.default.fileExists(
