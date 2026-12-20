@@ -43,7 +43,7 @@ import Testing
     #expect(afterName.address == "https://vpn.example.org/portal" && afterName.name == "vpn.example.org")
 }
 
-// spectra-scenario: mcp-tools / The person submits an address and a name in the dialog / fields of the add dialog
+// spectra-scenario: mcp-tools / The dialog says what a name is and why one was refused / fields of the add dialog
 // spec-example: mcp-tools / fields of the add dialog
 @MainActor
 @Test func theFieldsOfTheAddDialogShowWhatTheyAreGiven() {
