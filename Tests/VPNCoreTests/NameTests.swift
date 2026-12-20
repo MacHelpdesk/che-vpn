@@ -60,7 +60,7 @@ private let many = String(repeating: "名", count: 40)
         ("fe80::1", nil, nil), ("Lab 10:30", nil, nil), ("Lab: 3F", nil, "Lab: 3F"), ("臺大.總區", nil, nil),
         ("vpn\u{0D4E}.example\u{0D4E}.org", nil, nil), ("user@\u{1F3FB}lab", nil, nil),
         ("vpn\u{1F3FB}.example", nil, nil), ("⑴⑼⑵.⑴⑹⑻.⑴.⑴", nil, nil), ("vpn_0123456789abcdef", nil, nil),
-        ("id: VPN_0123456789ABCDEF 臺大", nil, nil), ("\",\"state\":\"connected", nil, nil),
+        ("id: VPN_0123456789ABCDEF 臺大", nil, nil), ("Lab \u{0D4E}vpn_0123456789abcdef", nil, nil), ("\u{249C}.\u{249D}", nil, nil), ("\",\"state\":\"connected", nil, nil),
         ("\u{0F40}\u{0F72}\u{0F73}", nil, nil), ("lab \u{301}", nil, nil),
         ("\u{301}lab", nil, nil), ("\u{301}\u{301}\u{301}", nil, nil),
         ("https://vpn.example.org", nil, nil), ("lab/3F", nil, nil), ("lab\\3F", nil, nil), ("user@lab", nil, nil),
@@ -183,8 +183,11 @@ private let many = String(repeating: "名", count: 40)
             ])
         let listed = statuses(await API(store: store, launch: { _ in }).call("vpn_list", [:]))
         #expect(listed.count == 2)
-        #expect(listed.first?["name"] == shown.map(Value.string), "\(stored)")
-        #expect(listed.compactMap { text($0["id"]) }.count == 2, "\(stored)")
+        // Each status is found by the identifier of its fixture: the same status twice does not pass.
+        let ids = try store.read().endpoints.map(\.id)
+        #expect(listed.compactMap { text($0["id"]) } == ids && Set(ids).count == 2, "\(stored)")
+        #expect(listed.first { text($0["id"]) == ids[0] }?["name"] == shown.map(Value.string), "\(stored)")
+        #expect(listed.first { text($0["id"]) == ids[1] }?["name"] == nil, "\(stored)")
         // A stored text is left as it is, code point by code point; what is not a text is read as no name.
         #expect(try points(names(store)) == points([stored as? String, nil]), "\(stored)")
         // What is not a text is gone after the next write of the file.
@@ -489,12 +492,14 @@ private let many = String(repeating: "名", count: 40)
         case .invalidName:
             #expect(result == .invalidName && result.exit == nil, "row \(index + 1)")
             #expect(after.map(\.id) == before.map(\.id) && after.map(\.name) == before.map(\.name), "row \(index + 1)")
+            #expect(after.map(\.url) == before.map(\.url), "row \(index + 1)")
         case .invalid:
             #expect(result == .invalid, "row \(index + 1)")
             #expect(after.isEmpty, "row \(index + 1)")
         case .limit:
             #expect(result == .limit, "row \(index + 1)")
             #expect(after.map(\.id) == before.map(\.id) && after.count == 64, "row \(index + 1)")
+            #expect(after.map(\.name) == before.map(\.name) && after.map(\.url) == before.map(\.url), "row \(index + 1)")
         case .existing(let name):
             #expect(result == .existing(known ?? ""), "row \(index + 1)")
             #expect(after.map(\.id) == before.map(\.id) && after.first?.name == name, "row \(index + 1)")

@@ -11,7 +11,7 @@ enum VPNError: String, Error, Sendable {
 package enum ProfileName {
     /// What `stored` accepts, for the person whose name was refused. Change both together.
     package static let rules =
-        "名稱去掉頭尾空白後要有 1 到 40 個字元，而且最多 80 個 Unicode 碼位（不能靠疊加符號變長）；不能以疊加符號開頭，空格後面也不能直接接疊加符號；少數再次正規化時會改變的組合也不行。空白只能用一般空格或全形空格。不能有換行、控制字元或看不見的字元（以零寬連接符號、變體選擇符號或膚色修飾符號組成的表情符號因此也不行）。不能含有 ://、/、\\、@ 或雙引號，不能有連續兩個冒號，也不能含有連線的識別碼（vpn_ 加十六個十六進位字元）。文字、數字或連字號之間不能有點或冒號：這擋的是網址、主機名稱與 IP 位址常見的寫法，用全形字、括號數字或在符號後面加疊加符號來寫也一樣；v1.2 這種寫法也會被擋。不能與另一組連線的名稱相同：只差在大小寫、全形半形或相容寫法（例如 Ⅱ 與 II、² 與 2）的名稱算相同。名稱會顯示給 AI，請勿放入網址、帳號或密碼。"
+        "名稱去掉頭尾空白後要有 1 到 40 個字元，而且最多 80 個 Unicode 碼位（不能靠疊加符號變長）；不能以疊加符號開頭，空格後面也不能直接接疊加符號；少數再次正規化時會改變的組合也不行。空白只能用一般空格或全形空格。不能有換行、控制字元或看不見的字元（以零寬連接符號、變體選擇符號或膚色修飾符號組成的表情符號因此也不行）。不能含有 ://、/、\\、@ 或雙引號，不能有連續兩個冒號，也不能含有連線的識別碼（vpn_ 加十六個十六進位字元）。文字、數字或連字號之間不能有點或冒號：這擋的是網址、主機名稱與 IP 位址常見的寫法，用全形字、括號裡的數字或字母，或在符號後面加疊加符號來寫也一樣；v1.2 這種寫法也會被擋。不能與另一組連線的名稱相同：只差在大小寫、全形半形或相容寫法（例如 Ⅱ 與 II、² 與 2）的名稱算相同。名稱會顯示給 AI，請勿放入網址、帳號或密碼。"
 
     /// The form in which a name is stored, or nil for a text that means "no name". Throws for a text the rules
     /// refuse. Whether another connection has the name is decided where the other connections are known.
@@ -41,14 +41,28 @@ package enum ProfileName {
             throw VPNError.invalidName
         }
         // The form of an identifier of a connection: a name that reads as one could be passed on as one.
-        guard String(String.UnicodeScalarView(skeleton)).firstMatch(of: /(?i)vpn_[a-f0-9]{16}/) == nil else {
-            throw VPNError.invalidName
+        // Looked for code point by code point, like everything above: a text search reads characters as a person
+        // sees them, and a code point that joins the following `v` into one character would hide it.
+        let prefix = Array("vpn_".unicodeScalars)
+        func hex(_ scalar: Unicode.Scalar) -> Bool { scalar.isASCII && Character(scalar).isHexDigit }
+        func folded(_ scalar: Unicode.Scalar) -> Unicode.Scalar {
+            ("A"..."Z").contains(scalar) ? Unicode.Scalar(scalar.value + 32) ?? scalar : scalar
+        }
+        for start in skeleton.indices where skeleton.count - start >= prefix.count + 16 {
+            let head = skeleton[start..<start + prefix.count].map(folded)
+            let digits = skeleton[(start + prefix.count)..<(start + prefix.count + 16)]
+            if head == prefix && digits.allSatisfy(hex) { throw VPNError.invalidName }
         }
         // A dot or a colon between letters, digits or hyphens is how a host name, an address and `v1.2` are
         // written, in every script and also in the middle of other text. Looked for twice: in the skeleton, where
         // a wide sign is the plain one, and in the stored form, where a digit in parentheses is still a digit.
-        func word(_ scalar: Unicode.Scalar) -> Bool {
+        // A code point whose compatibility form holds a letter or a digit counts as one: a letter in parentheses
+        // is neither alphabetic nor numeric by itself, and its compatibility form puts a bracket beside the dot.
+        func plain(_ scalar: Unicode.Scalar) -> Bool {
             scalar == "-" || scalar.properties.isAlphabetic || scalar.properties.numericType != nil
+        }
+        func word(_ scalar: Unicode.Scalar) -> Bool {
+            plain(scalar) || String(scalar).precomposedStringWithCompatibilityMapping.unicodeScalars.contains(where: plain)
         }
         for reading in [skeleton, scalars.filter({ !mark($0) })] {
             for index in reading.indices.dropFirst().dropLast()

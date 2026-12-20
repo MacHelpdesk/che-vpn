@@ -59,3 +59,21 @@ import Testing
     #expect(fields.first === fields.address)
     #expect(fields.address.frame.minY > fields.name.frame.minY)
 }
+
+// spectra-scenario: mcp-tools / The dialog says what a name is and why one was refused / the dialog as it is put together
+// spec-example: mcp-tools / the dialog as it is put together
+@MainActor
+@Test func theDialogIsPutTogetherFromWhatItIsGiven() {
+    let made = AddDialog.dialog(
+        refused: AddDialog.nameRefusal, address: "https://vpn.example.org/portal", name: "vpn.example.org")
+    #expect(made.alert.informativeText.hasPrefix(AddDialog.nameRefusal))
+    #expect(made.alert.informativeText.contains(AddDialog.nameNote))
+    #expect(made.address.stringValue == "https://vpn.example.org/portal" && made.name.stringValue == "vpn.example.org")
+    // The two fields are what the dialog shows below its text, and the address takes the keyboard first.
+    #expect(made.address.superview === made.alert.accessoryView && made.name.superview === made.alert.accessoryView)
+    #expect(made.alert.window.initialFirstResponder === made.address)
+    #expect(made.alert.buttons.map(\.title) == ["新增", "取消"])
+    // Without a refusal the text begins with what the dialog asks for.
+    let plain = AddDialog.dialog(refused: "", address: "", name: "")
+    #expect(plain.alert.informativeText.hasPrefix("請貼上") && plain.address.stringValue.isEmpty)
+}

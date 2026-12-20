@@ -20,6 +20,27 @@ enum AddDialog {
 
     /// The two fields of the dialog, the address above the name, in the view the dialog shows. Built here and not in
     /// the function that runs the window, so that a test can read them.
+    /// The dialog as the program shows it each time it asks: its text, which begins with a refusal when there is
+    /// one, the two fields below the text, the two buttons, and the field that takes the keyboard. Put together
+    /// here and not in the loop that runs the window, so that a test can read it.
+    static func dialog(refused: String, address: String, name: String) -> (
+        alert: NSAlert, address: NSTextField, name: NSTextField
+    ) {
+        let alert = NSAlert()
+        alert.messageText = "新增 VPN 連線"
+        alert.informativeText =
+            refused
+            + "請貼上 VPN 的 HTTPS 登入網址。請確認網址來自提供這項服務的單位，不要使用來源不明的網址。\n\n這裡只收網址與名稱，請勿輸入帳號、密碼或驗證碼。網址只存在這台 Mac，不會傳給 AI。\n\n"
+            + nameNote
+        let fields = fields(address: address, name: name)
+        alert.accessoryView = fields.view
+        alert.addButton(withTitle: "新增")
+        alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        alert.window.initialFirstResponder = fields.first
+        alert.window.level = .floating
+        return (alert, fields.address, fields.name)
+    }
+
     /// `first` is the field that takes the keyboard when the window opens.
     static func fields(address: String, name: String) -> (
         view: NSView, address: NSTextField, name: NSTextField, first: NSTextField
@@ -73,21 +94,11 @@ enum AddDialog {
         var name = ""
         while true {
             guard ContinuousClock.now < deadline else { return .timedOut }
-            let alert = NSAlert()
-            alert.messageText = "新增 VPN 連線"
-            alert.informativeText =
-                refused
-                + "請貼上 VPN 的 HTTPS 登入網址。請確認網址來自提供這項服務的單位，不要使用來源不明的網址。\n\n這裡只收網址與名稱，請勿輸入帳號、密碼或驗證碼。網址只存在這台 Mac，不會傳給 AI。\n\n"
-                + nameNote
             // What `shownNext` decided when the dialog asks again.
-            let fields = fields(address: address, name: name)
-            let field = fields.address
-            let nameField = fields.name
-            alert.accessoryView = fields.view
-            alert.addButton(withTitle: "新增")
-            alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
-            alert.window.initialFirstResponder = fields.first
-            alert.window.level = .floating
+            let made = dialog(refused: refused, address: address, name: name)
+            let alert = made.alert
+            let field = made.address
+            let nameField = made.name
             // Looked at every second, not set once for the rest of the time: a timer stands still while the
             // computer sleeps, and the clock of the deadline does not.
             let timer = Timer(timeInterval: 1, repeats: true) { _ in
