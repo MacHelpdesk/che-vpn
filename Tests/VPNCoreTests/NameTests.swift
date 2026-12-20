@@ -59,6 +59,9 @@ private let many = String(repeating: "名", count: 40)
         ("vpn．example．org", nil, nil), ("https：／／vpn", nil, nil), ("１０.０.０.１", nil, nil), ("lab∕3F", nil, nil),
         ("fe80::1", nil, nil), ("Lab 10:30", nil, nil), ("Lab: 3F", nil, "Lab: 3F"), ("臺大.總區", nil, nil),
         ("vpn\u{0D4E}.example\u{0D4E}.org", nil, nil), ("user@\u{1F3FB}lab", nil, nil),
+        ("vpn\u{1F3FB}.example", nil, nil), ("⑴⑼⑵.⑴⑹⑻.⑴.⑴", nil, nil), ("vpn_0123456789abcdef", nil, nil),
+        ("id: VPN_0123456789ABCDEF 臺大", nil, nil), ("\",\"state\":\"connected", nil, nil),
+        ("\u{0F40}\u{0F72}\u{0F73}", nil, nil), ("lab \u{301}", nil, nil),
         ("\u{301}lab", nil, nil), ("\u{301}\u{301}\u{301}", nil, nil),
         ("https://vpn.example.org", nil, nil), ("lab/3F", nil, nil), ("lab\\3F", nil, nil), ("user@lab", nil, nil),
         ("lab\n3F", nil, nil), ("lab\u{202E}3F", nil, nil), ("lab\u{200B}3F", nil, nil), ("lab\u{7}", nil, nil),
@@ -85,9 +88,36 @@ private let many = String(repeating: "名", count: 40)
     #expect(try store.setName(item.id, to: "NTU") == "NTU")
     #expect(try store.setName(item.id, to: "NTU") == "NTU")
     #expect(try names(store) == ["NTU"])
+    // The name a connection has is accepted again beside a duplicate that another program wrote.
+    try write(
+        store,
+        [
+            ("11111111-1111-4111-8111-111111111111", "https://vpn.example.org/portal", "Lab"),
+            ("22222222-2222-4222-8222-222222222222", "https://other.example.org/", "Lab"),
+        ])
+    let twice = try store.read().endpoints
+    #expect(try store.setName(twice[0].id, to: "Lab") == "Lab")
+    #expect(try names(store) == ["Lab", "Lab"])
+    // A new duplicate is still refused.
+    let third = try store.add("https://third.example.org/")
+    #expect(throws: VPNError.invalidName) { try store.setName(third.id, to: "lab") }
     // The text of the rules names every rule a person can break.
-    for part in ["40", "80", "換行", "://", "@", "主機名稱", "大小寫", "全形半形", "相容寫法", "網址、帳號或密碼"] { #expect(ProfileName.rules.contains(part), "\(part)") }
+    for part in ["40", "80", "換行", "://", "@", "連續兩個冒號", "識別碼", "雙引號", "大小寫", "全形半形", "相容寫法", "網址、帳號或密碼"] { #expect(ProfileName.rules.contains(part), "\(part)") }
     #expect(VPNError.invalidName.message.contains(ProfileName.rules))
+}
+
+// spectra-scenario: stored-state / A text is written in a way the rules do not stop
+// spectra-scenario: stored-state / A text is written in a way the rules do not stop / what the rules do not stop
+// spec-example: stored-state / what the rules do not stop
+@Test func theRulesDoNotStopEveryWayOfWritingAnAddress() throws {
+    for offered in ["vpn . example . org", "localhost", "vpn\u{589}example"] {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let item = try store.add("https://vpn.example.org/portal")
+        #expect(try points(store.setName(item.id, to: offered)) == points(offered), "\(offered)")
+    }
+    // The text for the person does not promise more than that.
+    #expect(ProfileName.rules.contains("常見的寫法") && !ProfileName.rules.contains("都不行"))
 }
 
 // spectra-scenario: stored-state / The name of a connection is cleared
@@ -201,9 +231,11 @@ private let many = String(repeating: "名", count: 40)
         switch write {
         case .choosesProtocol:
             try store.setProtocol(a.id, to: .pulse)
+            #expect(try store.read().endpoints.map(\.transport) == [.pulse, .auto])
             #expect(try names(store) == ["臺大", nil])
         case .remembers:
             try store.remember(b.id, enabled: true)
+            #expect(try store.read().endpoints.map(\.rememberLogin) == [false, true])
             #expect(try names(store) == ["臺大", nil])
         case .removesTheOther:
             #expect(try store.setName(b.id, to: "Lab") == "Lab")
@@ -282,10 +314,14 @@ private let many = String(repeating: "名", count: 40)
     let message = try #require(text(fields(result)["message"]))
     #expect(!message.isEmpty && !message.contains(name))
     // The same for the text a client reads when it has no structured content.
+    var texts = 0
     for case .text(let printed, _, _) in result.content {
+        texts += 1
         let reply = try #require(JSONSerialization.jsonObject(with: Data(printed.utf8)) as? [String: Any])
         #expect((reply["message"] as? String)?.contains(name) == false)
+        #expect(((reply["profiles"] as? [[String: Any]])?.first?["name"] as? String) == name)
     }
+    #expect(texts == 1)
 }
 
 // spectra-scenario: mcp-tools / A client renames a connection
@@ -397,7 +433,9 @@ private let many = String(repeating: "名", count: 40)
     #expect(try reply(refused.out)["code"] as? String == "invalidName" && refused.status == 1)
     let missing = try run(["rename", id])
     #expect(missing.out.isEmpty && !missing.err.isEmpty && missing.status == 1)
-    let kept = try reply(run(["list"]).out)["profiles"] as? [[String: Any]]
+    let again = try run(["list"])
+    let kept = try reply(again.out)["profiles"] as? [[String: Any]]
+    #expect(again.status == 0 && kept?.count == 1 && kept?.first?["id"] as? String == id)
     #expect(kept?.first?["name"] as? String == "臺大")
     let cleared = try run(["rename", id, ""])
     #expect(try reply(cleared.out)["code"] as? String == "name_cleared" && cleared.status == 0)
@@ -413,14 +451,15 @@ private let many = String(repeating: "名", count: 40)
 // spectra-scenario: mcp-tools / The person submits an address and a name in the dialog / address and name submitted in the dialog
 // spec-example: mcp-tools / address and name submitted in the dialog
 @Test func theDialogStoresAnAddressOnlyWithAnAcceptedNameOrNone() throws {
-    enum Before { case empty, otherIsNamed, configuredNamed, configured }
-    enum Expect: Equatable { case added(String?), invalidName, invalid, existing(String?) }
+    enum Before { case empty, otherIsNamed, configuredNamed, configured, full }
+    enum Expect: Equatable { case added(String?), invalidName, invalid, existing(String?), limit }
     let address = "https://vpn.example.org/portal"
     let rows: [(String, String, Before, Expect)] = [
         (address, "臺大", .empty, .added("臺大")), (address, "", .empty, .added(nil)), (address, "  ", .empty, .added(nil)),
         (address, "vpn.example.org", .empty, .invalidName), ("https://other.example.org/", "臺大", .otherIsNamed, .invalidName),
         ("http://vpn.example.org/portal", "臺大", .empty, .invalid), (address, "Lab", .configuredNamed, .existing("臺大")),
         (address, "Lab", .configured, .existing(nil)),
+        ("https://new.example.org/", "vpn.example.org", .full, .invalidName), ("https://new.example.org/", "Lab", .full, .limit),
     ]
     for (index, row) in rows.enumerated() {
         let (store, folder) = scratch()
@@ -433,6 +472,7 @@ private let many = String(repeating: "名", count: 40)
             known = try store.add(address).id
             _ = try store.setName(known!, to: "臺大")
         case .configured: known = try store.add(address).id
+        case .full: for n in 0..<64 { _ = try store.add("https://host\(n).example.org/") }
         }
         let before = try store.read().endpoints
         let result = try AddEntry.submit(row.0, name: row.1, store: store)
@@ -452,6 +492,9 @@ private let many = String(repeating: "名", count: 40)
         case .invalid:
             #expect(result == .invalid, "row \(index + 1)")
             #expect(after.isEmpty, "row \(index + 1)")
+        case .limit:
+            #expect(result == .limit, "row \(index + 1)")
+            #expect(after.map(\.id) == before.map(\.id) && after.count == 64, "row \(index + 1)")
         case .existing(let name):
             #expect(result == .existing(known ?? ""), "row \(index + 1)")
             #expect(after.map(\.id) == before.map(\.id) && after.first?.name == name, "row \(index + 1)")

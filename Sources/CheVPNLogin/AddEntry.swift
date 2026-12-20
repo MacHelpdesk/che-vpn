@@ -18,6 +18,23 @@ enum AddDialog {
     /// What the dialog says before it asks again after a name it did not accept: every rule of a name.
     static var nameRefusal: String { "剛才的名稱無法使用，網址也還沒有儲存。" + ProfileName.rules + "\n\n" }
 
+    /// The two fields of the dialog, the address above the name, in the view the dialog shows. Built here and not in
+    /// the function that runs the window, so that a test can read them.
+    static func fields(address: String, name: String) -> (view: NSView, address: NSTextField, name: NSTextField) {
+        let field = NSTextField(frame: NSRect(x: 0, y: 32, width: 380, height: 24))
+        field.placeholderString = "https://"
+        field.stringValue = address
+        let nameField = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
+        nameField.placeholderString = "名稱（選填），例如單位的簡稱"
+        nameField.stringValue = name
+        field.nextKeyView = nameField
+        nameField.nextKeyView = field
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 56))
+        view.addSubview(field)
+        view.addSubview(nameField)
+        return (view, field, nameField)
+    }
+
     /// What the two fields show when the dialog asks again.
     /// After a refused name the address stays: it was accepted, and nobody types it twice. After a refused address
     /// the field is empty again, as it always was: a refused text can be anything, a password included.
@@ -59,19 +76,11 @@ enum AddDialog {
                 refused
                 + "請貼上 VPN 的 HTTPS 登入網址。請確認網址來自提供這項服務的單位，不要使用來源不明的網址。\n\n這裡只收網址與名稱，請勿輸入帳號、密碼或驗證碼。網址只存在這台 Mac，不會傳給 AI。\n\n"
                 + nameNote
-            let field = NSTextField(frame: NSRect(x: 0, y: 32, width: 380, height: 24))
-            field.placeholderString = "https://"
-            let nameField = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
-            nameField.placeholderString = "名稱（選填），例如單位的簡稱"
             // What `shownNext` decided when the dialog asks again.
-            field.stringValue = address
-            nameField.stringValue = name
-            field.nextKeyView = nameField
-            nameField.nextKeyView = field
-            let fields = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 56))
-            fields.addSubview(field)
-            fields.addSubview(nameField)
-            alert.accessoryView = fields
+            let fields = fields(address: address, name: name)
+            let field = fields.address
+            let nameField = fields.name
+            alert.accessoryView = fields.view
             alert.addButton(withTitle: "新增")
             alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
             alert.window.initialFirstResponder = field

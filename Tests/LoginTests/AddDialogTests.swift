@@ -42,3 +42,19 @@ import Testing
     let afterName = AddDialog.shownNext(after: .invalidName, address: "https://vpn.example.org/portal", name: "vpn.example.org")
     #expect(afterName.address == "https://vpn.example.org/portal" && afterName.name == "vpn.example.org")
 }
+
+// spectra-scenario: mcp-tools / The person submits an address and a name in the dialog / fields of the add dialog
+// spec-example: mcp-tools / fields of the add dialog
+@MainActor
+@Test func theFieldsOfTheAddDialogShowWhatTheyAreGiven() {
+    let fields = AddDialog.fields(address: "https://vpn.example.org/portal", name: "臺大")
+    #expect(fields.address.stringValue == "https://vpn.example.org/portal")
+    #expect(fields.address.placeholderString == "https://")
+    #expect(fields.name.stringValue == "臺大")
+    #expect(fields.name.placeholderString?.contains("選填") == true)
+    // The tab key goes from the address to the name and back.
+    #expect(fields.address.nextKeyView === fields.name && fields.name.nextKeyView === fields.address)
+    #expect(fields.address.superview === fields.view && fields.name.superview === fields.view)
+    // The address stands above the name.
+    #expect(fields.address.frame.minY > fields.name.frame.minY)
+}

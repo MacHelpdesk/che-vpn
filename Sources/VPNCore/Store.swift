@@ -11,42 +11,55 @@ enum VPNError: String, Error, Sendable {
 package enum ProfileName {
     /// What `stored` accepts, for the person whose name was refused. Change both together.
     package static let rules =
-        "名稱去掉頭尾空白後要有 1 到 40 個字元，而且最多 80 個 Unicode 碼位（不能靠疊加符號變長），也不能以疊加符號開頭。空白只能用一般空格或全形空格。不能有換行、控制字元或看不見的字元（以零寬連接符號或變體選擇符號組成的表情符號因此也不行）。不能含有 ://、/、\\ 或 @。文字、數字或連字號之間不能有點或冒號，也不能有連續兩個冒號，所以主機名稱、IP 位址與 v1.2 這種寫法都不行；用全形字或在符號後面加疊加符號來寫也一樣。不能與另一組連線的名稱相同：只差在大小寫、全形半形或相容寫法（例如 Ⅱ 與 II、² 與 2）的名稱算相同。名稱會顯示給 AI，請勿放入網址、帳號或密碼。"
+        "名稱去掉頭尾空白後要有 1 到 40 個字元，而且最多 80 個 Unicode 碼位（不能靠疊加符號變長）；不能以疊加符號開頭，空格後面也不能直接接疊加符號。空白只能用一般空格或全形空格。不能有換行、控制字元或看不見的字元（以零寬連接符號、變體選擇符號或膚色修飾符號組成的表情符號因此也不行）。不能含有 ://、/、\\、@ 或雙引號，不能有連續兩個冒號，也不能含有連線的識別碼（vpn_ 加十六個十六進位字元）。文字、數字或連字號之間不能有點或冒號：這擋的是網址、主機名稱與 IP 位址常見的寫法，用全形字、括號數字或在符號後面加疊加符號來寫也一樣；v1.2 這種寫法也會被擋。不能與另一組連線的名稱相同：只差在大小寫、全形半形或相容寫法（例如 Ⅱ 與 II、² 與 2）的名稱算相同。名稱會顯示給 AI，請勿放入網址、帳號或密碼。"
 
     /// The form in which a name is stored, or nil for a text that means "no name". Throws for a text the rules
     /// refuse. Whether another connection has the name is decided where the other connections are known.
     package static func stored(_ text: String) throws -> String? {
         let name = text.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
         if name.isEmpty { return nil }
+        let scalars = Array(name.unicodeScalars)
         // Counted as a person counts: one for a letter with its accents, one for a character of several code points.
         // A character can carry any number of combining marks: the length is bounded in code points as well.
-        guard name.count <= 40, name.unicodeScalars.count <= 80, name.unicodeScalars.allSatisfy(allowed),
-            // Trimming can leave a mark that stood on a space.
-            name.unicodeScalars.first.map(mark) == false
+        guard name.count <= 40, scalars.count <= 80, scalars.allSatisfy(allowed),
+            // A mark needs a letter to stand on: not the start of the name, and not a space. Trimming can leave either.
+            scalars.indices.allSatisfy({ !mark(scalars[$0]) || ($0 > 0 && !space(scalars[$0 - 1])) }),
+            // A few sequences change when they are normalized a second time. Such a name would be stored and then
+            // never shown, because it is not in its own stored form.
+            name.precomposedStringWithCanonicalMapping.unicodeScalars.elementsEqual(scalars)
         else { throw VPNError.invalidName }
         // What looks for an address reads the skeleton: wide and compatibility forms folded, marks taken away. A
         // wide sign, or a mark put after a sign, then hides nothing.
         // Read code point by code point: a character as a person sees it can hold a sign together with a code point
-        // that joins it (a prepended letter, a skin-tone modifier), and would then never be compared on its own.
+        // that joins it (a prepended letter), and would then never be compared on its own.
         let skeleton = Array(name.precomposedStringWithCompatibilityMapping.unicodeScalars.filter { !mark($0) })
         func holds(_ sequence: String) -> Bool {
             let wanted = Array(sequence.unicodeScalars)
             return skeleton.indices.contains { skeleton[$0...].starts(with: wanted) }
         }
-        guard !["://", "@", "\\", "/", "\u{2044}", "\u{2215}", "::"].contains(where: holds) else {
+        guard !["://", "@", "\\", "\"", "/", "\u{2044}", "\u{2215}", "::"].contains(where: holds) else {
+            throw VPNError.invalidName
+        }
+        // The form of an identifier of a connection: a name that reads as one could be passed on as one.
+        guard String(String.UnicodeScalarView(skeleton)).firstMatch(of: /(?i)vpn_[a-f0-9]{16}/) == nil else {
             throw VPNError.invalidName
         }
         // A dot or a colon between letters, digits or hyphens is how a host name, an address and `v1.2` are
-        // written, in every script and also in the middle of other text.
+        // written, in every script and also in the middle of other text. Looked for twice: in the skeleton, where
+        // a wide sign is the plain one, and in the stored form, where a digit in parentheses is still a digit.
         func word(_ scalar: Unicode.Scalar) -> Bool {
             scalar == "-" || scalar.properties.isAlphabetic || scalar.properties.numericType != nil
         }
-        for index in skeleton.indices.dropFirst().dropLast()
-        where [".", "\u{3002}", ":"].contains(skeleton[index]) {
-            if word(skeleton[index - 1]) && word(skeleton[index + 1]) { throw VPNError.invalidName }
+        for reading in [skeleton, scalars.filter({ !mark($0) })] {
+            for index in reading.indices.dropFirst().dropLast()
+            where [".", "\u{3002}", "\u{FF0E}", "\u{FF61}", ":", "\u{FF1A}"].contains(reading[index]) {
+                if word(reading[index - 1]) && word(reading[index + 1]) { throw VPNError.invalidName }
+            }
         }
         return name
     }
+
+    private static func space(_ scalar: Unicode.Scalar) -> Bool { scalar == " " || scalar == "\u{3000}" }
 
     private static func mark(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.properties.generalCategory {
@@ -56,14 +69,17 @@ package enum ProfileName {
     }
 
     /// Refuses what nobody sees: control characters, line and paragraph separators, direction controls, zero-width
-    /// characters, variation selectors, every other code point a renderer leaves out, the blank Braille pattern,
+    /// characters, variation selectors, emoji modifiers, every other code point a renderer leaves out, the blank
+    /// Braille pattern,
     /// unpaired surrogates, private-use and unassigned code points; and every space but the plain and the wide one.
     private static func allowed(_ scalar: Unicode.Scalar) -> Bool {
         let properties = scalar.properties
         switch properties.generalCategory {
         case .control, .format, .surrogate, .privateUse, .unassigned, .lineSeparator, .paragraphSeparator: return false
         case .spaceSeparator: return scalar == " " || scalar == "\u{3000}"
-        default: return !properties.isDefaultIgnorableCodePoint && !properties.isVariationSelector && scalar != "\u{2800}"
+        default:
+            return !properties.isDefaultIgnorableCodePoint && !properties.isVariationSelector
+                && !properties.isEmojiModifier && scalar != "\u{2800}"
         }
     }
 
@@ -86,7 +102,12 @@ package enum ProfileName {
     }
 
     /// Refuses a name that another connection of these already shows. `index` is the connection that gets the name.
+    /// The name that connection already has is never refused: nothing changes, also when another program wrote the
+    /// same name on another connection.
     static func free(_ name: String, in endpoints: [Endpoint], except index: Int?) throws {
+        if let index, let current = endpoints[index].name, current.unicodeScalars.elementsEqual(name.unicodeScalars) {
+            return
+        }
         let taken = endpoints.enumerated().contains { offset, entry in
             offset != index && shown(entry.name).map { same($0, name) } == true
         }
