@@ -748,7 +748,9 @@ The add dialog SHALL have a second field for the name of the connection. The fie
 
 The dialog SHALL be put together by one function, which the program uses each time it asks and a test calls without showing a window: the function is given the text of a refusal, the address and the name to show, and returns the dialog with its two fields. The address field comes first and takes the keyboard, the name field follows, each shows the text it was given, the two fields are what the dialog shows below its text, the text of the dialog begins with the refusal, and the dialog has the two buttons 新增 and 取消.
 
-No executable check: that the program passes what it decided to show next to that function in the loop that asks again, and what happens while the modal window is open (the answer of the person, the end of its time), need a window of the login program that runs and a person who answers it, and are reviewed by reading Sources/CheVPNLogin/AddEntry.swift.
+The loop that asks again SHALL be given the function that shows one dialog and returns the answer: the program gives the one that opens the modal window, a test gives one that answers without a window. After a refused name the next dialog begins with the rules of a name and shows the accepted address and the name as typed; after a refused address it begins with the rules of an address and shows an empty address field; when the time is over before a dialog is shown, none is shown.
+
+No executable check: what happens while the modal window is open (that it comes to the front, that the timer ends it when its time is over) needs a window of the login program that runs, and is reviewed by reading `modal` in Sources/CheVPNLogin/AddEntry.swift.
 
 #### Scenario: The person submits an address and a name in the dialog
 
@@ -804,6 +806,14 @@ No executable check: that the program passes what it decided to show next to tha
 - **GIVEN** the dialog is put together with the refusal text about a name, the address `https://vpn.example.org/portal` and the name `vpn.example.org`
 - **WHEN** it is read without showing it
 - **THEN** its text begins with the refusal text, the view below its text holds the address field showing `https://vpn.example.org/portal` and the name field showing `vpn.example.org`, the field that takes the keyboard first is the address field, and its buttons are 新增 and 取消 in that order
+
+##### Example: what the program shows after each answer
+
+| Showing | Typed address | Typed name | The next showing begins with | Address shown next | Name shown next |
+| ------- | ------------- | ---------- | ---------------------------- | ------------------ | --------------- |
+| first | `https://vpn.example.org/portal` | `vpn.example.org` | the rules of a name | `https://vpn.example.org/portal` | `vpn.example.org` |
+| second | `http://vpn.example.org/` | `Lab` | the rules of an address | empty | `Lab` |
+| third | the person cancels | | no further showing; nothing was stored | | |
 
 ---
 ### Requirement: The server tells a client what a name is for

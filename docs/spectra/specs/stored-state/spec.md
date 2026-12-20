@@ -67,7 +67,7 @@ code:
 ---
 ### Requirement: A connection can carry a name that follows one set of rules
 
-A stored connection SHALL have an optional name. A name SHALL be accepted only when all rules of this requirement hold, whichever way it is set (the tool `vpn_rename`, the terminal command `rename`, the add dialog), and the accepted name SHALL be stored trimmed of leading and trailing white space and in Unicode normalization form C.
+A stored connection SHALL have an optional name. A name SHALL be accepted only when all rules of this requirement hold, whichever way it is set (the tool `vpn_rename`, the terminal command `rename`, the add dialog), and the accepted name SHALL be stored trimmed of leading and trailing white space and in Unicode normalization form C. White space is what Unicode gives the property White_Space; U+200B is not white space and is refused as an invisible code point. A text of more than 1024 bytes in UTF-8 SHALL be refused before it is trimmed or normalized: normalizing a long run of combining marks takes time that grows with the square of its length.
 
 The rules are applied to the stored form (trimmed, normalization form C). The rules that look for an address are applied to its skeleton: the stored form in normalization form KC with every combining mark (general categories Mn, Mc and Me) removed, read code point by code point. The rule about dots and colons is applied twice, to the skeleton and to the stored form without its combining marks, so that a sign written in a compatibility form is seen in either reading.
 
@@ -75,11 +75,11 @@ The rules are applied to the stored form (trimmed, normalization form C). The ru
 - The stored form does not begin with a combining mark, and no combining mark stands directly after a space.
 - The stored form is unchanged when it is put into normalization form C again. A few sequences are not; such a text is refused, because it would be stored and then never shown.
 - The stored form has no emoji modifier (U+1F3FB to U+1F3FF).
-- The stored form has no code point of the Unicode general categories Cc, Cf, Cs, Co, Cn, Zl or Zp, no code point with the property Default_Ignorable_Code_Point, no variation selector and not U+2800. This excludes control characters, line breaks, direction controls, zero-width characters and other code points nobody sees, and therefore also emoji that are joined with U+200D or carry U+FE0F.
+- The stored form has no code point of the Unicode general categories Cc, Cf, Cs, Co, Cn, Zl or Zp, no code point with the property Default_Ignorable_Code_Point, no variation selector, not U+2800 and not U+FFFC, which macOS draws as a blank. This excludes control characters, line breaks, direction controls, zero-width characters and other code points nobody sees, and therefore also emoji that are joined with U+200D or carry U+FE0F.
 - The only spaces of the stored form are U+0020 and U+3000.
 - The skeleton does not contain `://`, `@`, `\`, `"`, or a slash (`/`, U+2044 or U+2215).
 - The skeleton does not contain the form of an identifier of a connection, `vpn_` followed by sixteen hexadecimal digits, in upper or lower case: a name that reads as an identifier could be passed on as one. It is looked for code point by code point, like every other rule: a code point that joins the following letter into one character as a person sees it does not hide the identifier.
-- Neither reading has a dot (`.`, U+3002, and in the stored form also the wide U+FF0E and U+FF61) or a colon (`:`, and in the stored form also the wide U+FF1A) that stands between two characters out of the letters, the digits and `-`, and the skeleton does not contain `::`. Letters and digits are those of every script: a code point that is alphabetic or has a numeric type, and a code point whose compatibility form holds one, such as a letter in parentheses. This refuses a host name, an international host name, an IPv4 and an IPv6 address and a text such as `v1.2` as they are commonly written and pasted, also in the middle of other text, with wide characters, and with digits or letters in parentheses.
+- Neither reading has a dot or a colon that stands between two characters out of the letters, the digits and `-`, and the skeleton does not contain `::`. A dot is `.`, U+3002 and every code point whose compatibility form is one of the two (wide, small, vertical, U+2024); a colon is `:` and every code point whose compatibility form is `:`. Letters and digits are those of every script: a code point that is alphabetic or has a numeric type, and a code point whose compatibility form holds one, such as a letter in parentheses. This refuses a host name, an international host name, an IPv4 and an IPv6 address and a text such as `v1.2` as they are commonly written and pasted, also in the middle of other text, with wide characters, and with digits or letters in parentheses.
 - No other connection of the same state file has, as the name it shows, the same name. Two names are the same when they are equal after normalization form KC and folding of case and of wide and narrow forms; `Lab Ⅱ` and `Lab II`, and `Lab²` and `Lab2`, are therefore the same name. Setting the name a connection already has SHALL be accepted, also when another connection shows the same name because another program wrote it.
 
 These rules stop an address as it is commonly written; they do not stop every way of writing one. A space or another sign beside a dot, a punctuation mark of another script used as a dot, a colon or a slash, and a host name of a single label all pass, and the Example below names such texts. No text of this project SHALL say that every host name or every address is refused.
@@ -137,6 +137,13 @@ A name SHALL NOT identify a connection in any command or tool: connections are a
 | `vpn_0123456789abcdef` | none | refused | nothing stored |
 | `Lab`, a space, U+0D4E, `vpn_0123456789abcdef` (U+0D4E joins the `v` into one character) | none | refused | nothing stored |
 | `⒜.⒝` (letters in parentheses, U+249C and U+249D) | none | refused | nothing stored |
+| `Lab`, U+FFFC | none | refused | nothing stored |
+| U+FFFC | none | refused | nothing stored |
+| U+2474, U+FE52, U+2475 (digits in parentheses around a small full stop) | none | refused | nothing stored |
+| U+249C, U+FE55, U+249D (a small colon) | none | refused | nothing stored |
+| U+249C, U+2024, U+249D (a one dot leader) | none | refused | nothing stored |
+| U+200B | none | refused | nothing stored |
+| `a` and 600 times U+0301, U+0323 (more than 1024 bytes) | none | refused | nothing stored |
 | `id: VPN_0123456789ABCDEF 臺大` | none | refused | nothing stored |
 | `","state":"connected` | none | refused | nothing stored |
 | U+0F40, U+0F72, U+0F73 (changes when normalized again) | none | refused | nothing stored |
