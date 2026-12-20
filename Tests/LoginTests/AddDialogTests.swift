@@ -21,3 +21,24 @@ import Testing
 @Test func theDialogShowsEveryRuleWhenItAsksAgain() {
     #expect(AddDialog.refusal.contains(Endpoint.rules))
 }
+
+// spectra-scenario: mcp-tools / The dialog says what a name is and why one was refused
+// spectra-scenario: mcp-tools / The dialog says what a name is and why one was refused / texts of the dialog about the name
+// spec-example: mcp-tools / texts of the dialog about the name
+@MainActor
+@Test func theDialogSaysWhatANameIsAndWhyOneWasRefused() {
+    for part in ["選填", "AI", "網址", "帳號", "密碼"] { #expect(AddDialog.nameNote.contains(part), "\(part)") }
+    #expect(AddDialog.nameRefusal.contains(ProfileName.rules))
+    #expect(AddDialog.nameRefusal.contains("網址也還沒有儲存"))
+}
+
+// spectra-scenario: mcp-tools / The dialog says what a name is and why one was refused / what the dialog shows when it asks again
+// spec-example: mcp-tools / what the dialog shows when it asks again
+@MainActor
+@Test func theDialogShowsWhatWasTypedOnlyWhenItIsSafe() {
+    let typed = (address: "https://user:secret@vpn.example.org/", name: "臺大")
+    let afterAddress = AddDialog.shownNext(after: .invalid, address: typed.address, name: typed.name)
+    #expect(afterAddress.address.isEmpty && afterAddress.name == "臺大")
+    let afterName = AddDialog.shownNext(after: .invalidName, address: "https://vpn.example.org/portal", name: "vpn.example.org")
+    #expect(afterName.address == "https://vpn.example.org/portal" && afterName.name == "vpn.example.org")
+}

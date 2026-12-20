@@ -11,7 +11,7 @@ enum VPNError: String, Error, Sendable {
 package enum ProfileName {
     /// What `stored` accepts, for the person whose name was refused. Change both together.
     package static let rules =
-        "名稱去掉頭尾空白後要有 1 到 40 個字元，而且不能靠疊加符號變長。空白只能用一般空格或全形空格。不能有換行、控制字元或看不見的字元（以零寬連接符號或變體選擇符號組成的表情符號因此也不行）。不能含有 ://、/、\\ 或 @。英文字母、數字或連字號之間不能有點，所以主機名稱、IP 位址與 v1.2 這種寫法都不行。不能與另一組連線的名稱相同（不分大小寫與全形半形）。名稱會顯示給 AI，請勿放入網址、帳號或密碼。"
+        "名稱去掉頭尾空白後要有 1 到 40 個字元，而且最多 80 個 Unicode 碼位（不能靠疊加符號變長），也不能以疊加符號開頭。空白只能用一般空格或全形空格。不能有換行、控制字元或看不見的字元（以零寬連接符號或變體選擇符號組成的表情符號因此也不行）。不能含有 ://、/、\\ 或 @。文字、數字或連字號之間不能有點或冒號，也不能有連續兩個冒號，所以主機名稱、IP 位址與 v1.2 這種寫法都不行；用全形字或在符號後面加疊加符號來寫也一樣。不能與另一組連線的名稱相同：只差在大小寫、全形半形或相容寫法（例如 Ⅱ 與 II、² 與 2）的名稱算相同。名稱會顯示給 AI，請勿放入網址、帳號或密碼。"
 
     /// The form in which a name is stored, or nil for a text that means "no name". Throws for a text the rules
     /// refuse. Whether another connection has the name is decided where the other connections are known.
@@ -19,16 +19,34 @@ package enum ProfileName {
         let name = text.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
         if name.isEmpty { return nil }
         // Counted as a person counts: one for a letter with its accents, one for a character of several code points.
-        guard name.count <= 40,
-            // A character can carry any number of combining marks: the length is bounded in code points as well.
-            name.unicodeScalars.count <= 80,
-            name.unicodeScalars.allSatisfy(allowed),
-            !["://", "/", "\\", "@"].contains(where: name.contains),
-            // A dot between ASCII letters, digits or hyphens is how a host name, an address and `v1.2` are written,
-            // also in the middle of other text.
-            name.firstMatch(of: /[A-Za-z0-9-]\.[A-Za-z0-9-]/) == nil
+        // A character can carry any number of combining marks: the length is bounded in code points as well.
+        guard name.count <= 40, name.unicodeScalars.count <= 80, name.unicodeScalars.allSatisfy(allowed),
+            // Trimming can leave a mark that stood on a space.
+            name.unicodeScalars.first.map(mark) == false
         else { throw VPNError.invalidName }
+        // What looks for an address reads the skeleton: wide and compatibility forms folded, marks taken away. A
+        // wide sign, or a mark put after a sign, then hides nothing.
+        let skeleton = String(
+            String.UnicodeScalarView(name.precomposedStringWithCompatibilityMapping.unicodeScalars.filter { !mark($0) }))
+        guard !["://", "@", "\\", "/", "\u{2044}", "\u{2215}", "::"].contains(where: skeleton.contains) else {
+            throw VPNError.invalidName
+        }
+        // A dot or a colon between letters, digits or hyphens is how a host name, an address and `v1.2` are
+        // written, in every script and also in the middle of other text.
+        let characters = Array(skeleton)
+        func word(_ character: Character) -> Bool { character.isLetter || character.isNumber || character == "-" }
+        for index in characters.indices.dropFirst().dropLast()
+        where [".", "\u{3002}", ":"].contains(characters[index]) {
+            if word(characters[index - 1]) && word(characters[index + 1]) { throw VPNError.invalidName }
+        }
         return name
+    }
+
+    private static func mark(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .nonspacingMark, .spacingMark, .enclosingMark: true
+        default: false
+        }
     }
 
     /// Refuses what nobody sees: control characters, line and paragraph separators, direction controls, zero-width
@@ -43,7 +61,7 @@ package enum ProfileName {
         }
     }
 
-    /// Two names are the same name: equal without regard to case and to wide or narrow forms.
+    /// Two names are the same name: equal without regard to case, to wide or narrow forms and to compatibility forms.
     static func same(_ a: String, _ b: String) -> Bool {
         func key(_ text: String) -> String {
             text.precomposedStringWithCompatibilityMapping.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
@@ -51,17 +69,20 @@ package enum ProfileName {
         return key(a) == key(b)
     }
 
-    /// The name as a reply may carry it: nothing for a stored text that the rules refuse, because another program
-    /// or a person can have written the file.
+    /// The name as a reply may carry it: nothing for a stored text that is not in the stored form, because another
+    /// program or a person can have written the file. Compared code point by code point: `==` on two texts calls a
+    /// text and its decomposed form equal.
     static func shown(_ text: String?) -> String? {
-        guard let text, (try? stored(text)) == text else { return nil }
+        guard let text, let form = try? stored(text), form.unicodeScalars.elementsEqual(text.unicodeScalars) else {
+            return nil
+        }
         return text
     }
 
-    /// Refuses a name that another connection of these already has. `index` is the connection that gets the name.
+    /// Refuses a name that another connection of these already shows. `index` is the connection that gets the name.
     static func free(_ name: String, in endpoints: [Endpoint], except index: Int?) throws {
         let taken = endpoints.enumerated().contains { offset, entry in
-            offset != index && entry.name.map { same($0, name) } == true
+            offset != index && shown(entry.name).map { same($0, name) } == true
         }
         if taken { throw VPNError.invalidName }
     }
@@ -87,6 +108,19 @@ package struct Endpoint: Codable, Sendable {
     package let url: URL
     var id: String { Profile.id(for: key.uuidString) }
     package var origin: URL { URL(string: "https://" + url.host! + (url.port.map { ":\($0)" } ?? "") + "/")! }
+
+    private enum CodingKeys: String, CodingKey { case key, loginPreference, selectedProtocol, name, url }
+
+    /// Written out for the name: a `name` that is not a text is read as no name. The synthesized form would refuse
+    /// the whole file for it, and with it every connection.
+    package init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        key = try values.decode(UUID.self, forKey: .key)
+        loginPreference = try values.decodeIfPresent(Bool.self, forKey: .loginPreference)
+        selectedProtocol = try values.decodeIfPresent(VPNProtocol.self, forKey: .selectedProtocol)
+        url = try values.decode(URL.self, forKey: .url)
+        name = (try? values.decodeIfPresent(String.self, forKey: .name)) ?? nil
+    }
 
     package init(_ text: String, key: UUID = UUID()) throws {
         // Only an HTTPS origin plus a plain login path are allowed. Never persist a redirect, token or userinfo.
@@ -262,13 +296,17 @@ package struct Store: Sendable {
 
     /// Sets the name of a connection, or clears it for a text that means "no name". Returns the stored name.
     /// Allowed in every state: a name changes nothing about a session.
-    func setName(_ id: String, to text: String) throws -> String? {
+    func setName(_ id: String, to text: String) throws -> String? { try named(id, text).name }
+
+    /// The same, with the status of the connection as this change wrote it: a status read afterwards could already
+    /// be another one.
+    func named(_ id: String, _ text: String) throws -> (name: String?, status: Status) {
         let name = try ProfileName.stored(text)
         return try update { value in
             guard let index = value.endpoints.firstIndex(where: { $0.id == id }) else { throw VPNError.notFound }
             if let name { try ProfileName.free(name, in: value.endpoints, except: index) }
             value.endpoints[index].name = name
-            return name
+            return (name, try snapshot(value)[index])
         }
     }
 

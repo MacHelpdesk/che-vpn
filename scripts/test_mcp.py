@@ -31,6 +31,7 @@ with subprocess.Popen([binary, "serve"], stdin=subprocess.PIPE, stdout=subproces
         names = {x["name"] for x in tools}
         assert names == {"vpn_list", "vpn_keychain_status", "vpn_keychain_setup", "vpn_check", "vpn_connect", "vpn_reconnect", "vpn_status", "vpn_wait", "vpn_disconnect",
                          "vpn_add", "vpn_remove", "vpn_forget", "vpn_remember", "vpn_preference", "vpn_protocol", "vpn_rename"}
+        assert len(tools) == 16, len(tools)
         # spec-example: mcp-tools / tools and their arguments
         # This test runs against the real settings of this machine: never call vpn_add or a tool that changes anything.
         extra = {"vpn_list": set(), "vpn_add": set(), "vpn_protocol": {"profile_id", "mode"},
@@ -51,7 +52,7 @@ with subprocess.Popen([binary, "serve"], stdin=subprocess.PIPE, stdout=subproces
         assert json.loads(response["content"][0]["text"]) == payload
         assert payload["code"] == "profiles" and not payload["error"]
         for profile in payload["profiles"]:
-            assert set(profile) <= {"id", "slot", "state", "failure", "phase", "transport", "next_action", "gateway_error_type", "ended_by"}
+            assert set(profile) <= {"id", "slot", "state", "failure", "phase", "transport", "next_action", "gateway_error_type", "ended_by", "name"}
             assert profile["transport"] in {"pulse", "auto"} and profile["phase"] and profile["next_action"]
             assert len(profile["id"]) == 20 and profile["id"].startswith("vpn_")
         failure = send("tools/call", {"name": "vpn_connect", "arguments": {

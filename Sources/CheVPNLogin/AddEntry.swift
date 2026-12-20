@@ -18,6 +18,13 @@ enum AddDialog {
     /// What the dialog says before it asks again after a name it did not accept: every rule of a name.
     static var nameRefusal: String { "剛才的名稱無法使用，網址也還沒有儲存。" + ProfileName.rules + "\n\n" }
 
+    /// What the two fields show when the dialog asks again.
+    /// After a refused name the address stays: it was accepted, and nobody types it twice. After a refused address
+    /// the field is empty again, as it always was: a refused text can be anything, a password included.
+    static func shownNext(after result: AddResult, address: String, name: String) -> (address: String, name: String) {
+        (result == .invalidName ? address : "", name)
+    }
+
     /// What the dialog says about the optional name.
     static let nameNote = "名稱是選填的，會顯示給 AI，方便分辨是哪一組連線；請勿在名稱裡放網址、帳號或密碼。"
 
@@ -56,7 +63,7 @@ enum AddDialog {
             field.placeholderString = "https://"
             let nameField = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
             nameField.placeholderString = "名稱（選填），例如單位的簡稱"
-            // What was typed stays when the dialog asks again.
+            // What `shownNext` decided when the dialog asks again.
             field.stringValue = address
             nameField.stringValue = name
             field.nextKeyView = nameField
@@ -81,9 +88,9 @@ enum AddDialog {
             // The person can submit in the second before the timer looks: the time is looked at again.
             if response == .abort || ContinuousClock.now >= deadline { return .timedOut }
             guard response == .alertFirstButtonReturn else { return .cancelled }
-            address = field.stringValue
-            name = nameField.stringValue
-            guard let result = try? AddEntry.submit(address, name: name, store: store) else { return .failed }
+            let typed = (address: field.stringValue, name: nameField.stringValue)
+            guard let result = try? AddEntry.submit(typed.address, name: typed.name, store: store) else { return .failed }
+            (address, name) = shownNext(after: result, address: typed.address, name: typed.name)
             switch result {
             case .added(let id), .existing(let id): print(id)
             case .limit: break
