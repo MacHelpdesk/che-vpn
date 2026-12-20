@@ -746,7 +746,9 @@ tests:
 
 The add dialog SHALL have a second field for the name of the connection. The field is optional: with an empty name the connection is added without a name. A name that the rules of the capability stored-state refuse SHALL NOT be stored and the address SHALL NOT be stored either; the dialog SHALL ask again and state the rules of a name. When it asks again after a refused name, the dialog SHALL show the address and the name that were typed, so that the address, which was accepted, is not typed again. When it asks again after a refused address, the address field SHALL be empty, as it was before names existed, and the name that was typed SHALL be shown. A name is looked at only for an address that is accepted and not yet configured, and before the limit of sixty-four connections. An address that is already configured SHALL be reported as existing and the name of that connection SHALL NOT be changed, whatever was typed in the name field. The dialog SHALL say that the name is shown to the AI and must not hold an address, an account name or a password. The terminal command `add` SHALL NOT take a name.
 
-No executable check: the two fields of the window, their placeholders and what they show when the dialog asks again are built inside the function that runs the modal window, and are reviewed by reading Sources/CheVPNLogin/AddEntry.swift. The two texts and the decision of the dialog are covered by the Examples below.
+The two fields of the dialog, their placeholders, what they show and the order in which the tab key reaches them SHALL be built by one function, which the dialog uses and a test calls without opening a window: the address field comes first and is the one the function names as taking the keyboard, the name field follows, and each shows the text it was given.
+
+No executable check: that the modal window shows these fields, that it puts what the dialog decided to show next into them, and the wording of the dialog apart from the two texts about the name need a window of the login program that runs, and are reviewed by reading Sources/CheVPNLogin/AddEntry.swift.
 
 #### Scenario: The person submits an address and a name in the dialog
 
@@ -765,6 +767,8 @@ No executable check: the two fields of the window, their placeholders and what t
 | `http://vpn.example.org/portal` | `臺大` | no connection | address not accepted | nothing stored |
 | `https://vpn.example.org/portal` | `Lab` | that address is configured, named `臺大` | existing, the same identifier | still named `臺大` |
 | `https://vpn.example.org/portal` | `Lab` | that address is configured, no name | existing, the same identifier | still no name |
+| `https://new.example.org/` | `vpn.example.org` | sixty-four other connections | name not accepted | nothing stored |
+| `https://new.example.org/` | `Lab` | sixty-four other connections | limit reached | nothing stored |
 
 
 <!-- @trace
@@ -823,6 +827,26 @@ tests:
   - scripts/test_mcp.py
 -->
 
+##### Example: fields of the add dialog
+
+- **GIVEN** the fields are built for the address `https://vpn.example.org/portal` and the name `臺大`
+- **WHEN** they are read without opening a window
+- **THEN** the address field shows `https://vpn.example.org/portal` and has the placeholder `https://`, the name field shows `臺大` and has a placeholder that says 選填, the address field is the one that takes the keyboard, the tab key goes from the address field to the name field and back, and both fields are inside the view the dialog shows
+
+
+<!-- @trace
+source: idd-38-fix2
+updated: 2026-12-20
+code:
+  - CHANGELOG.md
+  - README.md
+  - Sources/CheVPNLogin/AddEntry.swift
+  - Sources/VPNCore/Store.swift
+  - Tests/LoginTests/AddDialogTests.swift
+  - Tests/VPNCoreTests/NameTests.swift
+  - docs/security.md
+-->
+
 ---
 ### Requirement: The server tells a client what a name is for
 
@@ -831,7 +855,7 @@ The guidance the server gives a client SHALL say that a connection can have a na
 #### Scenario: A client reads the guidance about names
 
 - **WHEN** a client reads the instructions of the server
-- **THEN** they contain the three statements of the Example
+- **THEN** they contain the statements of the Example
 
 ##### Example: guidance about names
 
@@ -876,4 +900,17 @@ code:
   - docs/security.md
 tests:
   - scripts/test_mcp.py
+-->
+
+<!-- @trace
+source: idd-38-fix2
+updated: 2026-12-20
+code:
+  - CHANGELOG.md
+  - README.md
+  - Sources/CheVPNLogin/AddEntry.swift
+  - Sources/VPNCore/Store.swift
+  - Tests/LoginTests/AddDialogTests.swift
+  - Tests/VPNCoreTests/NameTests.swift
+  - docs/security.md
 -->
