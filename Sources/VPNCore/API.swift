@@ -21,7 +21,7 @@ extension VPNError {
 enum WaitSeconds {
     static let range = 1...45
     static let standard = 15
-    /// The range and the default, as a person reads them.
+    /// The range, as a person reads it.
     static let rule = "\(range.lowerBound) 到 \(range.upperBound)"
     /// The answer to seconds that do not fit. What was given is not repeated.
     static let message = "timeout_seconds（等待的秒數）只能是 \(rule) 的整數，預設 \(standard)。要等更久，請再呼叫一次。"

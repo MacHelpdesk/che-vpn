@@ -18,74 +18,113 @@ private func namesTheRange(_ message: String) -> Bool {
     ["timeout_seconds", "1 到 45", "整數", "預設 15", "再呼叫一次"].allSatisfy(message.contains)
 }
 
-// spectra-scenario: mcp-tools / The seconds of a wait are outside the range or not a whole number
-// spectra-scenario: mcp-tools / The seconds of a wait are outside the range or not a whole number / seconds of a wait
-// spec-example: mcp-tools / seconds of a wait
+private struct Ran {
+    let status: Int32
+    let out: String
+    let err: String
+}
+/// Runs the program that was built, with `home` as the home directory of its settings.
+private func run(_ arguments: [String], home: URL) throws -> Ran {
+    let process = Process()
+    let out = Pipe()
+    let err = Pipe()
+    process.executableURL = products.appendingPathComponent("che-vpn")
+    process.arguments = arguments
+    process.environment = ["HOME": home.path, "CFFIXED_USER_HOME": home.path, "PATH": "/usr/bin:/bin"]
+    process.standardInput = FileHandle.nullDevice
+    process.standardOutput = out
+    process.standardError = err
+    try process.run()
+    let printed = out.fileHandleForReading.readDataToEndOfFile()
+    let said = err.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    return Ran(
+        status: process.terminationStatus, out: String(decoding: printed, as: UTF8.self),
+        err: String(decoding: said, as: UTF8.self))
+}
+private func scratch() -> URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-wait-\(UUID().uuidString)")
+}
+
+// spectra-scenario: mcp-tools / An argument of a wait does not fit
+// spectra-scenario: mcp-tools / An argument of a wait does not fit / arguments a wait refuses
+// spec-example: mcp-tools / arguments a wait refuses
 @Test func aWaitSaysWhichSecondsItTakes() async throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-wait-\(UUID().uuidString)")
+    let folder = scratch()
     defer { try? FileManager.default.removeItem(at: folder) }
     let store = Store(directory: folder)
     let id = try store.add("https://vpn.example.org/portal").id
+    // Settings that cannot be read: a wait that looked at them before it refused would say so instead.
+    try Data("no settings".utf8).write(to: folder.appendingPathComponent("state.json"))
+    #expect(throws: VPNError.self) { try store.status(id) }
     let api = API(store: store, launch: { _ in Issue.record("a wait opens nothing") })
-    enum Expect { case range, general, reached }
-    let rows: [(String, Value?, Value?, Expect)] = [
-        (id, 0, nil, .range), (id, -1, nil, .range), (id, 46, nil, .range), (id, 240, "connected", .range),
-        (id, 1.5, nil, .range), (id, "30", nil, .range),
-        (id, 1, "disconnected", .reached), (id, 45, "disconnected", .reached), (id, nil, "disconnected", .reached),
-        (id, 30, "other", .general), (id, 60, "other", .range), ("1", 60, nil, .general),
+    let rows: [(String, Value, Value?, Bool)] = [
+        (id, 0, nil, true), (id, -1, nil, true), (id, 46, nil, true), (id, 240, "connected", true), (id, 1.5, nil, true),
+        (id, "30", nil, true), (id, 60, "other", true), (id, 30, "other", false), ("1", 60, nil, false),
     ]
     for (index, row) in rows.enumerated() {
-        var args: [String: Value] = ["profile_id": .string(row.0)]
-        args["timeout_seconds"] = row.1
+        var args: [String: Value] = ["profile_id": .string(row.0), "timeout_seconds": row.1]
         args["target"] = row.2
         let result = await api.call("vpn_wait", args)
         let fields = result.structuredContent?.objectValue ?? [:]
         let message = text(fields["message"]) ?? ""
-        switch row.3 {
-        case .range:
-            #expect(text(fields["code"]) == "invalidArguments" && result.isError == true, "row \(index + 1)")
-            #expect(namesTheRange(message), "row \(index + 1): \(message)")
-            #expect(!message.contains("240"), "row \(index + 1)")
-        case .general:
-            #expect(text(fields["code"]) == "invalidArguments" && result.isError == true, "row \(index + 1)")
-            #expect(message == VPNError.invalidArguments.message, "row \(index + 1): \(message)")
-        case .reached:
-            #expect(text(fields["code"]) == "target_reached" && result.isError != true, "row \(index + 1)")
-        }
+        #expect(text(fields["code"]) == "invalidArguments" && result.isError == true, "row \(index + 1)")
+        #expect(namesTheRange(message) == row.3, "row \(index + 1): \(message)")
+        #expect(row.3 || message == VPNError.invalidArguments.message, "row \(index + 1): \(message)")
+        #expect(!message.contains("240"), "row \(index + 1)")
     }
 }
 
-// spectra-scenario: mcp-tools / The seconds of a wait are outside the range or not a whole number / seconds of a wait in the terminal
-// spec-example: mcp-tools / seconds of a wait in the terminal
+// spectra-scenario: mcp-tools / The connection is in the target state already
+// spectra-scenario: mcp-tools / The connection is in the target state already / seconds a wait takes
+// spec-example: mcp-tools / seconds a wait takes
+@Test func aWaitEndsAtOnceWhenTheTargetIsReached() async throws {
+    let folder = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = Store(directory: folder)
+    let id = try store.add("https://vpn.example.org/portal").id
+    let api = API(store: store, launch: { _ in Issue.record("a wait opens nothing") })
+    for seconds: Value? in [1, 45, nil] {
+        var args: [String: Value] = ["profile_id": .string(id), "target": "disconnected"]
+        args["timeout_seconds"] = seconds
+        let begin = ContinuousClock.now
+        let result = await api.call("vpn_wait", args)
+        #expect(text(result.structuredContent?.objectValue?["code"]) == "target_reached" && result.isError != true)
+        // Far below 15 and 45 seconds, and far above what a busy computer needs.
+        #expect(ContinuousClock.now - begin < .seconds(5), "\(String(describing: seconds))")
+    }
+}
+
+// spectra-scenario: mcp-tools / The wait is asked for in the terminal
+// spectra-scenario: mcp-tools / The wait is asked for in the terminal / a wait in the terminal
+// spec-example: mcp-tools / a wait in the terminal
 @Test func theTerminalCommandWaitSaysWhichSecondsItTakes() throws {
-    let home = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-wait-\(UUID().uuidString)")
+    let home = scratch()
     defer { try? FileManager.default.removeItem(at: home) }
     let support = home.appendingPathComponent("Library/Application Support")
     try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-    // The seconds are refused before any settings are read, so the identifier does not have to exist.
-    let id = "vpn_0000000000000000"
-    for arguments in [["60"], ["240", "connected"], ["abc"], ["connected"], ["connected", "30"]] {
-        let process = Process()
-        let out = Pipe()
-        let err = Pipe()
-        process.executableURL = products.appendingPathComponent("che-vpn")
-        process.arguments = ["wait", id] + arguments
-        process.environment = ["HOME": home.path, "CFFIXED_USER_HOME": home.path, "PATH": "/usr/bin:/bin"]
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = out
-        process.standardError = err
-        try process.run()
-        let printed = out.fileHandleForReading.readDataToEndOfFile()
-        let said = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
-        #expect(process.terminationStatus == 1 && said.isEmpty, "\(arguments): \(said)")
-        let reply = try? JSONSerialization.jsonObject(with: printed) as? [String: Any]
-        let message = reply?["message"] as? String ?? ""
-        #expect(reply?["code"] as? String == "invalidArguments", "\(arguments)")
-        #expect(namesTheRange(message) && !message.contains("abc"), "\(arguments): \(message)")
+    // Written here and not by the program: a program that did not use this home would not know the identifier.
+    let id = try Store(directory: support.appendingPathComponent("che-vpn")).add("https://vpn.example.org/portal").id
+    enum Expect { case range, general, reached, usage }
+    let rows: [([String], Expect)] = [
+        ([id, "60"], .range), ([id, "240", "connected"], .range), ([id, "abc"], .range), ([id, "connected"], .range),
+        ([id, "connected", "30"], .range), (["1", "abc"], .general), ([id, "1", "disconnected"], .reached), ([], .usage),
+    ]
+    for (arguments, expect) in rows {
+        let ran = try run(["wait"] + arguments, home: home)
+        #expect(ran.status == (expect == .reached ? 0 : 1), "\(arguments)")
+        guard expect != .usage else {
+            #expect(ran.out.isEmpty && ran.err == VPNError.invalidArguments.message + "\n")
+            continue
+        }
+        #expect(ran.err.isEmpty, "\(arguments): \(ran.err)")
+        let reply = try #require(JSONSerialization.jsonObject(with: Data(ran.out.utf8)) as? [String: Any], "\(arguments)")
+        let message = reply["message"] as? String ?? ""
+        #expect(reply["code"] as? String == (expect == .reached ? "target_reached" : "invalidArguments"), "\(arguments)")
+        #expect(namesTheRange(message) == (expect == .range), "\(arguments): \(message)")
+        #expect(expect != .general || message == VPNError.invalidArguments.message, "\(arguments): \(message)")
+        #expect(!ran.out.contains("abc") && !message.contains("240"), "\(arguments): \(ran.out)")
     }
-    // No settings were opened or created.
-    #expect(try FileManager.default.contentsOfDirectory(atPath: support.path).isEmpty)
 }
 
 // spectra-scenario: mcp-tools / The person reads the usage text
@@ -94,7 +133,8 @@ private func namesTheRange(_ message: String) -> Bool {
 @Test func theUsageTextStatesTheRangeOfAWait() throws {
     let schema = Operation.wait.tool.inputSchema.objectValue?["properties"]?.objectValue?["timeout_seconds"]?.objectValue
     #expect(schema?["minimum"] == 1 && schema?["maximum"] == 45 && schema?["default"] == 15)
+    let help = try run(["--help"], home: scratch())
     let line = try #require(
-        Command.usage.split(separator: "\n").first { $0.trimmingCharacters(in: .whitespaces).hasPrefix("che-vpn wait") })
-    #expect(line.contains("1 到 45") && line.contains("預設 15"), "\(line)")
+        help.out.split(separator: "\n").first { $0.trimmingCharacters(in: .whitespaces).hasPrefix("che-vpn wait") })
+    #expect(help.status == 0 && line.contains("1 到 45") && line.contains("預設 15"), "\(line)")
 }
