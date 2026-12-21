@@ -23,7 +23,10 @@ var arguments = Array(CommandLine.arguments.dropFirst())
 }
 
 let project = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-let products = option("--products").map { URL(fileURLWithPath: $0) } ?? project.appendingPathComponent(".build/release")
+/// Asked for by the commands that take it, after their other options: a value that looks like an option is a value.
+@MainActor func products() -> URL {
+    option("--products").map { URL(fileURLWithPath: $0) } ?? project.appendingPathComponent(".build/release")
+}
 let work = project.appendingPathComponent(".build/release-work")
 @MainActor func needsSources() throws {
     guard FileManager.default.fileExists(atPath: project.appendingPathComponent("Package.swift").path) else {
@@ -34,6 +37,7 @@ do {
     let command = arguments.isEmpty ? "" : arguments.removeFirst()
     switch command {
     case "stage":
+        let products = products()
         let install = flag("--install")
         guard arguments.isEmpty else { throw Refusal("不認得的引數：\(arguments.joined(separator: " "))") }
         try needsSources()
@@ -44,7 +48,9 @@ do {
         try BundleCheck.run(URL(fileURLWithPath: NSString(string: arguments[0]).expandingTildeInPath))
         print("Bundle OK")
     case "release-sign":
-        guard let identity = option("--identity"), arguments.isEmpty else {
+        let identity = option("--identity")
+        let products = products()
+        guard let identity, arguments.isEmpty else {
             throw Refusal("用法：che-vpn-package release-sign --identity <Developer ID> [--products <目錄>]")
         }
         try needsSources()

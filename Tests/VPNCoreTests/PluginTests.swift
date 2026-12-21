@@ -508,6 +508,10 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         let manifest = try object(".claude-plugin/plugin.json")
         #expect(manifest["name"] as? String == "che-vpn")
         #expect(manifest["version"] as? String == Command.version)
+        let printed = try Home().execute(
+            Bundle(for: Home.self).bundleURL.deletingLastPathComponent().appendingPathComponent("che-vpn").path, ["--version"],
+            environment: [:])
+        #expect(printed.output == "che-vpn \(Command.version)\n")
         let servers = try #require(try object(".mcp.json")["mcpServers"] as? [String: [String: Any]])
         #expect(Array(servers.keys) == ["vpn"])
         let server = try #require(servers["vpn"])
@@ -684,6 +688,32 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
 
     // spectra-scenario: claude-code-plugin / A signal comes between the two links
     // spectra-scenario: claude-code-plugin / A signal comes between the two links / a signal while the links are changed
+    // spec-example: claude-code-plugin / an installation is interrupted
+    @Test func aSignalRightAfterTheDownloadBeganEndsItToo() throws {
+        let home = try Home()
+        let marker = "\(Int.random(in: 100_000...999_999))"
+        defer { _ = try? tool("/usr/bin/pkill", "-f", "sleep \(marker)") }
+        // Between the start of the download and the line that notes its number.
+        let result = try home.run(
+            "download() { exec /bin/sleep \(marker) 3>&-; }; "
+                + "set -T; trap '[ \"$BASH_COMMAND\" != \"DOWNLOAD=\\$!\" ] || { touch \"$HOME/reached\"; kill -TERM $$; }' DEBUG; ")
+        #expect(result.status != 0 && result.output.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: home.url.appendingPathComponent("reached").path))
+        #expect(try tool("/usr/bin/pgrep", "-f", "sleep \(marker)") != 0)
+        #expect(home.installed.isEmpty)
+    }
+
+    // spec-example: claude-code-plugin / a check that fails after its result
+    @Test(arguments: ["sort", "awk", "find"]) func aCheckThatFailsAfterItsResultCountsAsFailed(_ name: String) throws {
+        let home = try Home()
+        try home.install("0.4.0")
+        let sound = try home.run()
+        #expect(sound.status == 0 && sound.output == "SERVING 0.4.0\n")
+        let result = try home.run("\(name)() { command \(name) \"$@\"; return 1; }; ")
+        #expect(result.status == 1 && result.output.isEmpty, "\(result.output)")
+        #expect(result.messages.contains("其他帳號可以改寫"), "\(result.messages)")
+    }
+
     // spec-example: claude-code-plugin / a signal while the links are changed
     @Test(arguments: [
         ("the link of the command was just made", false, false), ("the link of the command was just made", true, false),
@@ -1185,19 +1215,24 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         let home = try Home()
         try home.install("0.3.2")
         let archive = try home.archive("0.4.0")
-        // The program that replaces the link is slow, and says whether what it moves is still there.
-        let slow = "mv() { if [ \"$1\" = -fh ] && [ \"$3\" = \"$ACTIVE\" ]; then touch \"$HOME/hung\"; "
-            + "(exec 3>&- 5<&-; exec -a mv /bin/sh -c '/bin/sleep 3; [ ! -L \"$0\" ] || touch \"$HOME/kept\"; "
-            + "exec /bin/mv -fh \"$0\" \"$1\"' \"$2\" \"$3\"); else command mv \"$@\"; fi; }; "
+        // The program that replaces the link says when it runs, goes on only after the next launcher asked for the lock,
+        // and says whether what it moves is still there.
+        let slow = "mv() { if [ \"$1\" = -fh ] && [ \"$3\" = \"$ACTIVE\" ]; then "
+            + "(exec 3>&- 5<&-; exec -a mv /bin/sh -c 'touch \"$HOME/hung\"; "
+            + "i=0; while [ ! -e \"$HOME/next\" ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i + 1)); done; sleep 1; "
+            + "[ ! -L \"$0\" ] || touch \"$HOME/kept\"; exec /bin/mv -fh \"$0\" \"$1\"' \"$2\" \"$3\"); "
+            + "else command mv \"$@\"; fi; }; "
+        let made = { FileManager.default.fileExists(atPath: home.url.appendingPathComponent($0).path) }
         _ = try home.run(delivers(archive) + accepts + slow) { process in
-            for _ in 0..<1500 where !FileManager.default.fileExists(atPath: home.url.appendingPathComponent("hung").path) {
-                usleep(20_000)
-            }
+            for _ in 0..<1500 where !made("hung") { usleep(20_000) }
             kill(process.processIdentifier, SIGKILL)
         }
-        let next = try home.run(delivers(archive) + accepts)
+        #expect(made("hung") && !made("kept"))
+        let next = try home.run(
+            delivers(archive) + accepts
+                + "eval \"real_$(declare -f lock)\"; lock() { touch \"$HOME/next\"; real_lock; }; ")
         #expect(next.status == 0 && next.output == "SERVING 0.4.0\n", "\(next.messages)")
-        #expect(FileManager.default.fileExists(atPath: home.url.appendingPathComponent("kept").path))
+        #expect(made("kept"))
         #expect(home.installed.filter { $0.hasPrefix("che-vpn-build-") }.count == 2)
         #expect(home.installed.filter { $0.hasPrefix(".") }.isEmpty)
     }
@@ -1209,17 +1244,42 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         // TERM for every program of the group, as when a client ends the launcher and all it started. The launcher puts
         // things back, which takes a while here, and only then may another one have the lock.
         let stubs = delivers(archive) + accepts
-            + "eval \"real_$(declare -f make_command)\"; make_command() { real_make_command; kill -TERM 0; }; "
+            + "eval \"real_$(declare -f make_command)\"; "
+            + "make_command() { real_make_command; [ ! -L \"$CLI\" ] || touch \"$HOME/made\"; kill -TERM 0; }; "
             + "eval \"real_$(declare -f in_use)\"; in_use() { sleep 1; "
-            + "lockf -s -t 0 \"$BASE/.che-vpn-install.lock\" true && touch \"$HOME/free\"; real_in_use; }; "
+            + "lockf -s -t 0 \"$BASE/.che-vpn-install.lock\" true; echo $? > \"$HOME/asked-for-the-lock\"; real_in_use; }; "
         let result = try home.run(stubs)
         #expect(result.status != 0 && result.output.isEmpty, "\(result.messages)")
-        #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("free").path))
+        #expect(FileManager.default.fileExists(atPath: home.url.appendingPathComponent("made").path))
+        // 75: held by someone else.
+        #expect(try String(contentsOf: home.url.appendingPathComponent("asked-for-the-lock"), encoding: .utf8) == "75\n")
         #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: home.command.path)) == nil)
-        // Free again as soon as the launcher has ended.
-        #expect(try tool("/usr/bin/lockf", "-s", "-t", "2", home.libexec.path + "/.che-vpn-install.lock", "/usr/bin/true") == 0)
         // bash says nothing about the jobs it keeps.
         #expect(!result.messages.contains("lockf") && !result.messages.contains("Done"), "\(result.messages)")
+        // Free again as soon as the launcher has ended.
+        #expect(try tool("/usr/bin/lockf", "-s", "-t", "2", home.libexec.path + "/.che-vpn-install.lock", "/usr/bin/true") == 0)
+        let next = try home.run(delivers(archive) + accepts)
+        #expect(next.status == 0 && next.output == "SERVING 0.4.0\n", "\(next.messages)")
+    }
+
+    // spec-example: claude-code-plugin / a launcher is killed
+    @Test(arguments: [true, false]) func whatAKilledLauncherLeavesIsCompletedByTheNext(moved: Bool) throws {
+        let home = try Home()
+        let archive = try home.archive("0.4.0")
+        // Nothing can put things back after KILL: here the link of the command is made, and then also the new version is
+        // in its place, but not active.
+        let stubs = delivers(archive) + accepts
+            + (moved
+                ? "switch_to() { kill -KILL $$; }; "
+                : "eval \"real_$(declare -f make_command)\"; make_command() { real_make_command; kill -KILL $$; }; ")
+        let killed = try home.run(stubs)
+        #expect(killed.status != 0 && killed.output.isEmpty)
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: home.command.path)) != nil)
+        #expect(home.installed.filter { $0.hasPrefix("che-vpn-build-") }.count == (moved ? 1 : 0))
+        let next = try home.run(delivers(archive) + accepts)
+        #expect(next.status == 0 && next.output == "SERVING 0.4.0\n", "\(next.messages)")
+        #expect(home.installed.filter { $0.hasPrefix("che-vpn-build-") }.count == 1)
+        #expect(home.installed.filter { $0.hasPrefix(".") }.isEmpty)
     }
 
     // spec-example: claude-code-plugin / the lock cannot be taken

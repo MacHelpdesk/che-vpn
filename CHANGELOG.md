@@ -12,11 +12,11 @@
 
 - 發布檔與 plugin 都附上 MIT 授權條款的全文：發布檔放在 `Che VPN.app/Contents/Resources/LICENSE`，plugin 放在最上層。(#2)
 - plugin 啟動失敗的說明寫明：手動安裝要先有 Swift 工具鏈與 Xcode 命令列工具。(#2)
-- `make release-notarize` 上傳之前先確認每個程式都是發布者簽的，所以 `make release-signed DEVELOPER_ID=-` 不會再把本機簽章的程式送到 Apple。沒有通過最後檢查的發布檔不會放進 `.build/dist`。發版的三步在同一個目錄一次只能跑一步。`che-vpn-package` 的 `check` 與 `release-verify` 在任何目錄都可以執行。(#2)
+- `make release-notarize` 上傳之前先確認每個程式都是發布者簽的，所以 `make release-signed DEVELOPER_ID=-` 不會再把本機簽章的程式送到 Apple。沒有通過最後檢查的發布檔不會放進 `.build/dist`。兩個發版的步驟同時要用同一個工作目錄時，第二個會停下。`che-vpn-package` 的 `check` 與 `release-verify` 在任何目錄都可以執行。(#2)
 
 ### 修正
 
-- plugin 安裝新版的最後一刻被中斷時，新版已經生效，`~/.local/bin/che-vpn` 卻被刪掉；或是反過來，沒有生效卻留下這個連結。現在兩者一致，接連收到兩個訊號、或訊號送給整組程式時也是。(#2)
+- plugin 安裝新版的最後一刻被中斷時，新版已經生效，`~/.local/bin/che-vpn` 卻被刪掉；或是反過來，沒有生效卻留下這個連結。現在兩者一致，接連收到兩個訊號、或訊號送給整組程式時也是；被強制結束（`KILL`）時，由下一次啟動補完。(#2)
 - plugin 檢查發布檔的檔名與 App 的版本時，檢查程式印出正確的結果之後才失敗，仍會繼續安裝。現在會拒絕。(#2)
 - 別的帳號的程式，或任何一個引數裡剛好有安裝暫存目錄的程式，會讓 plugin 的安裝鎖一直不放開。現在只等自己帳號正在搬移檔案的程式。(#2)
 - `make install` 會換掉名稱以 `che-vpn-build-` 開頭、但不是 Che VPN 建立的目錄的連結。現在只認十六位的十六進位名稱。`HOME` 是空的或不是絕對路徑時，現在會停下，不再安裝到目前的目錄。(#2)

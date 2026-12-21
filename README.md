@@ -132,12 +132,12 @@ make build
 
 plugin 的啟動程式檢查檔名、版本、簽章與公證，有一項不符就不安裝。有三項它不另外檢查：程式是不是兩種架構都有、有沒有開啟強化執行環境，以及票證有沒有附在 App 上（它只問有沒有公證；附了票證的 App 不必連線就查得到，`che-vpn` 是獨立的執行檔，附不了票證，一定要連線查）。這三項由下面的步驟負責：不是通用執行檔時第一步就停下；強化執行環境在第一步簽章時開啟；票證附不上時第三步就停下。
 
-需要鑰匙圈裡的 Developer ID Application 憑證，以及用 `xcrun notarytool store-credentials` 存好的公證設定。分三步，同一個目錄一次只能跑一步。三步都會連到 Apple（時間戳、公證、票證），只有第二步會把程式上傳：
+需要鑰匙圈裡的 Developer ID Application 憑證，以及用 `xcrun notarytool store-credentials` 存好的公證設定。分三步，依序執行，不要在同一個目錄同時跑兩步。三步都會連到 Apple（時間戳、公證、票證），只有第二步會把程式上傳：
 
 ```sh
 make release-sign DEVELOPER_ID="<憑證的名稱或 SHA-1>"    # 建置、簽章、本機檢查
 make release-notarize NOTARY_PROFILE="<公證設定的名稱>"   # 確認是發布者簽的，再上傳到 Apple 公證並等待結果
-make release-finish                                        # 附上票證、重新壓縮、照啟動程式的條件檢查
+make release-finish                                        # 附上票證、重新壓縮、解開後檢查內容、版本、簽章與公證
 ```
 
 `make release-signed` 依序做完三步。公證剛通過時，第三步可能因為 Apple 那邊還查不到 `che-vpn` 的公證而停下；過幾分鐘再執行一次 `make release-finish` 就好，不必重做前兩步（[#36](https://github.com/PsychQuant/che-vpn/issues/36)）。
@@ -146,7 +146,7 @@ make release-finish                                        # 附上票證、重�
 
 想先試做第一步而手邊沒有憑證時，用 `make release-sign DEVELOPER_ID=-`。這樣做出來的只有本機簽章，後兩步會拒絕它，不會上傳。
 
-打包、檢查與安裝都由 `che-vpn-package` 執行（`Sources/Packaging`），它不在安裝的內容裡。已經發布的檔案，任何人都可以用它照啟動程式的條件再檢查一次；要連上網路，不需要憑證：
+打包、檢查與安裝都由 `che-vpn-package` 執行（`Sources/Packaging`），它不在安裝的內容裡。已經發布的檔案，任何人都可以用它做一次與第三步相同的檢查；要連上網路，不需要憑證。它比啟動程式嚴格：啟動程式會重設檔案的權限，這裡則照壓縮檔裡的權限檢查：
 
 ```sh
 swift build -c release

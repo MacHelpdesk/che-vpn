@@ -147,7 +147,14 @@ package enum Release {
         work: URL, profile: String, signed: (URL) throws -> Void = { try verifySigned($0) },
         submit: (URL, String) throws -> Tool.Output = Release.submit
     ) throws {
-        let archive = work.appendingPathComponent("submission.zip")
+        // A copy of its own: what is checked is what is sent, also when the program that uploads it lives longer than
+        // this one and its lock.
+        let own = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-submission-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: own, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: own) }
+        let archive = own.appendingPathComponent("submission.zip")
+        try FileManager.default.copyItem(at: work.appendingPathComponent("submission.zip"), to: archive)
         try unpacked(archive, signed)
         let answer = try submit(archive, profile)
         guard answer.status == 0, accepted(answer: answer.text) else {
@@ -181,16 +188,24 @@ package enum Release {
     }
 
     /// Moves an archive that passed into the directory of the releases, with its SHA-256 beside it. The sum of an
-    /// earlier archive goes first: whenever this stops, there is none that belongs to another file.
+    /// earlier archive goes first and the new one comes last: at no moment does one lie beside another archive. When the
+    /// archive cannot take its place, the earlier pair is there again.
     static func publish(_ archive: URL, as name: String, into output: URL) throws -> URL {
         let files = FileManager.default
         try files.createDirectory(at: output, withIntermediateDirectories: true)
         let target = output.appendingPathComponent(name)
         let sum = output.appendingPathComponent(name + ".sha256")
-        let line = try digest(archive) + "  " + name + "\n"
-        if files.fileExists(atPath: sum.path) { try files.removeItem(at: sum) }
-        guard rename(archive.path, target.path) == 0 else { throw Refusal("無法放到 \(target.path)") }
-        try Data(line.utf8).write(to: sum, options: .atomic)
+        let before = output.appendingPathComponent("." + name + ".sha256.before")
+        let next = output.appendingPathComponent("." + name + ".sha256.next")
+        defer { for item in [before, next] { try? files.removeItem(at: item) } }
+        // Everything that can go wrong with the new sum goes wrong here, while nothing has changed.
+        try Data((try digest(archive) + "  " + name + "\n").utf8).write(to: next)
+        let kept = rename(sum.path, before.path) == 0
+        guard rename(archive.path, target.path) == 0 else {
+            if kept { _ = rename(before.path, sum.path) }
+            throw Refusal("無法放到 \(target.path)")
+        }
+        guard rename(next.path, sum.path) == 0 else { throw Refusal("無法寫出 \(sum.path)") }
         return target
     }
 

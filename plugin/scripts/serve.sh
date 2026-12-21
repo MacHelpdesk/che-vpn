@@ -60,6 +60,8 @@ fail() {
 # that the launcher makes for itself: a signal can come between a change and the note about it.
 in_use() { [ -n "$WANTED" ] && [ -d "$WANTED" ] && linked "$ACTIVE" && [ "$TARGET" = "$WANTED" ]; }
 cleanup() {
+    # A signal can come before the number of the download is known. It is then the only job there is.
+    [ "$DOWNLOAD" != unknown ] || DOWNLOAD="$(jobs -p)"
     [ -z "$DOWNLOAD" ] || kill "$DOWNLOAD" 2>/dev/null
     if ! in_use; then
         # Put in place by this launcher and not in use: the link after that failed. Before the lock is given up.
@@ -217,7 +219,7 @@ private_to_person() { # path [find option...]
         no_rule_lets_others_write "$path" "$@" || return 1
     # All on the disk that was checked: another one mounted inside would not be.
     disks="$(find "$path" "$@" -exec stat -f %d {} +)" && [ -n "$disks" ] &&
-        [ "$(LC_ALL=C sort -u <<<"$disks" | wc -l | tr -d ' ')" = 1 ]
+        disks="$(LC_ALL=C sort -u <<<"$disks" | wc -l | tr -d ' ')" && [ "$disks" = 1 ]
 }
 # True when nobody else can exchange what is in the directory: it belongs to the person or the system, and others
 # cannot write it or, as in /tmp, only their own items.
@@ -333,9 +335,10 @@ lock() {
     set -m
     lockf -s -k -t 60 "$BASE/.che-vpn-install.lock" /bin/bash -p -c \
         ': >"$0/held"
-        while { [ -e "$0/held" ] && kill -0 "$1"; } || pgrep -u "$3" -f -- "^(mv|ln) .*$2" >/dev/null; do
-            sleep 0.2
-        done 2>/dev/null' \
+        while [ -e "$0/held" ] && kill -0 "$1"; do sleep 0.2; done 2>/dev/null
+        # What the launcher started last may not have its name yet.
+        sleep 1
+        while pgrep -u "$3" -f -- "^(mv|ln) .*$2" >/dev/null; do sleep 0.2; done' \
         "$WORK" "$$" "$pattern" "$(id -u)" 3>&- 5<&- &
     HOLDER=$!
     set +m
@@ -379,6 +382,7 @@ install_release() { # version
         say "正在下載 Che VPN $1…"
         # In the background, so that a signal ends the wait at once and not when the download is over.
         # It does not keep the output for the server open, should this launcher be killed.
+        DOWNLOAD=unknown
         download "$1" "$archive" 3>&- 5<&- &
         DOWNLOAD=$!
         wait "$DOWNLOAD"
@@ -399,10 +403,10 @@ install_release() { # version
         1) fail "另一個啟動程式正在安裝，等不到它完成。" ;;
         *) fail "無法鎖定安裝目錄：無法建立 ${BASE}/.che-vpn-install.lock，或所在的磁碟不支援鎖定。" ;;
     esac
-    # Not before the lock is held: an mv of the killed launcher could still need what is in there.
-    remove_leftovers
     links_are_ours
     installation_is_private
+    # Not before the lock is held: an mv of the killed launcher could still need what is in there.
+    remove_leftovers
     # Another launcher may have installed this version or a newer one meanwhile. That one stays.
     present="$(program_version "$ACTIVE/che-vpn")"
     if [ -n "$present" ] && ! older "$present" "$1"; then
@@ -427,16 +431,15 @@ install_release() { # version
 }
 
 main() {
-    local wanted installed system mask
+    local wanted installed system person mask
     # Standard output is kept for the server: anything a tool below should print goes to standard error.
     # And so is standard input: a tool that reads would take the messages of Claude Code away from the server.
     exec 3>&1 1>&2 5<&0 </dev/null
     [ "$PERSON" != / ] && [ -d "$PERSON" ] || fail "沒有設定家目錄。"
-    [ "$(user_id)" != 0 ] || fail "請不要以系統管理員身分執行。"
-    system="$(system_version 2>/dev/null)"
-    [[ "$system" =~ ^([0-9]+)(\.|$) ]] && ((BASH_REMATCH[1] >= 14)) || fail "需要 macOS 14 以上。"
-    wanted="$(wanted_version)"
-    [[ "$wanted" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "讀不到 plugin 的版本。"
+    person="$(user_id)" && [ "$person" != 0 ] || fail "請不要以系統管理員身分執行。"
+    system="$(system_version 2>/dev/null)" && [[ "$system" =~ ^([0-9]+)(\.|$) ]] && ((BASH_REMATCH[1] >= 14)) ||
+        fail "需要 macOS 14 以上。"
+    wanted="$(wanted_version)" && [[ "$wanted" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "讀不到 plugin 的版本。"
     links_are_ours
     installation_is_private
     installed="$(program_version "$CLI")"

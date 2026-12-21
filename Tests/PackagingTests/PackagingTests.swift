@@ -136,6 +136,20 @@ private func signature(_ item: URL) throws -> String {
         let said = try signature(artifact.appendingPathComponent(item))
         #expect(said.contains("\nIdentifier=\(name)\n") && said.contains("Signature=adhoc"), "\(said)")
     }
+    // Another name or another content: another digest.
+    for change in ["name", "content"] {
+        let other = scratch.url.appendingPathComponent("other-" + change)
+        try files.copyItem(at: artifact, to: other)
+        let licence = other.appendingPathComponent(app + "Resources/LICENSE")
+        if change == "name" {
+            try files.moveItem(at: licence, to: licence.deletingLastPathComponent().appendingPathComponent("LICENCE"))
+        } else {
+            var bytes = try Data(contentsOf: licence)
+            bytes[0] ^= 1
+            try bytes.write(to: licence)
+        }
+        #expect(try Layout.digest(other) != Layout.digest(artifact), "\(change)")
+    }
     // The same programs again: the same directory.
     #expect(try Layout.stage(project: project, products: built).path == artifact.path)
 
@@ -454,6 +468,16 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
         ($0 as? Refusal)?.description.hasPrefix("/usr/bin/codesign --verify --strict --deep 失敗") == true
     }
     #expect(!scratch.remains("ran"))
+    // What is sent is what was checked, whatever happens to the archive in the shared directory meanwhile.
+    let shared = scratch.url.appendingPathComponent("submission.zip")
+    let good = try Data(contentsOf: shared)
+    try Release.notarize(
+        work: scratch.url, profile: "none", signed: { _ in try Data("another one".utf8).write(to: shared) },
+        submit: { sent, _ in
+            let bytes = try Data(contentsOf: sent)
+            #expect(bytes == good)
+            return Tool.Output(status: 0, out: Data("status: Accepted\n".utf8), error: Data())
+        })
 }
 
 // spectra-scenario: packaging / The last step ends
@@ -492,6 +516,15 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
     let digest = try Tool.run("/usr/bin/shasum", ["-a", "256", archive.path]).text.prefix(64)
     #expect(try String(contentsOf: sum, encoding: .utf8) == digest + "  che-vpn-9.8.7-macos.zip\n")
     #expect(try FileManager.default.contentsOfDirectory(atPath: output.path).count == 2)
+    // Something that cannot be replaced is in the place of the archive: the sum beside it stays.
+    try FileManager.default.removeItem(at: archive)
+    try FileManager.default.createDirectory(at: archive.appendingPathComponent("kept"), withIntermediateDirectories: true)
+    let kept = try String(contentsOf: sum, encoding: .utf8)
+    #expect(throws: Refusal("無法放到 \(archive.path)")) {
+        try Release.finish(project: project, work: scratch.url, staple: { _ in }, check: { _, _ in })
+    }
+    #expect(try String(contentsOf: sum, encoding: .utf8) == kept)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: output.path).count == 2)
 }
 
 // spectra-scenario: packaging / A command is run outside the directory of the sources
@@ -500,13 +533,15 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
 @Test(arguments: [
     (["stage"], true), (["release-sign", "--identity", "-"], true), (["release-notarize", "--profile", "x"], true),
     (["release-finish"], true), (["check", "."], false), (["release-verify", "missing.zip", "0.4.0"], false),
+    (["check", ".", "--products", "x"], false),
 ])
 func onlyTheCommandsThatUseTheSourcesAskForThem(arguments: [String], sources: Bool) throws {
     let scratch = try Scratch()
     let ran = try Tool.result(built.appendingPathComponent("che-vpn-package").path, arguments, directory: scratch.url)
     #expect(ran.status == 1 && ran.out.isEmpty)
     #expect((ran.messages == "請在 che-vpn 的原始碼目錄執行。\n") == sources, "\(ran.messages)")
-    if arguments[0] == "check" { #expect(ran.messages == "版面檢查沒有通過：缺少執行檔 che-vpn\n") }
+    if arguments == ["check", "."] { #expect(ran.messages == "版面檢查沒有通過：缺少執行檔 che-vpn\n") }
+    if arguments.count == 4 { #expect(ran.messages == "用法：che-vpn-package check <目錄>\n") }
     if arguments[0] == "release-verify" { #expect(ran.messages.hasPrefix("/usr/bin/zipinfo -1 ")) }
 }
 
@@ -543,4 +578,17 @@ func theValuesOfTheMaintainerReachTheProgramAsTheyAre(value: String) throws {
         }
     }
     #expect(!scratch.remains("leaked"))
+}
+
+// spec-example: packaging / what a release is refused for
+@Test func aValueThatLooksLikeAnOptionIsAValue() throws {
+    let scratch = try Scratch()
+    try Data().write(to: scratch.url.appendingPathComponent("Package.swift"))
+    // The programs of this build are for one kind of Mac only: the refusal says that they were found where --products
+    // says, and so that the identity did not take its place.
+    let ran = try Tool.result(
+        built.appendingPathComponent("che-vpn-package").path,
+        ["release-sign", "--identity", "--products", "--products", built.path], directory: scratch.url)
+    #expect(ran.status == 1)
+    #expect(ran.messages == "che-vpn 不是 arm64 加 x86_64 的通用執行檔。請用 make release-sign 建置。\n", "\(ran.messages)")
 }
