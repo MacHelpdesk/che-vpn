@@ -1,12 +1,13 @@
 ## Why
 
-The fourth review of the fixes for issue #2 found a scenario that points at the wrong row, tests whose Example has no row for what they check, and a publishing step that could remove a directory in the place of the sum and did not put the earlier pair back when its last step failed.
+The fourth review of the fixes for issue #2 found a scenario that points at the wrong row, tests whose Example has no row for what they check, and a publishing step that could remove a directory in the place of the sum. To put an earlier pair back when the last step fails takes steps that can fail as well; so nothing that is there is exchanged any more.
 
 ## What Changes
 
 - The scenario of a killed launcher names the row by its signal and not by its place.
-- Rows for what is tested: the account of the person, an archive that is signed and not notarized, an identity that looks like an option, and what happens to an earlier pair or a directory in the place of a release.
-- The requirement says that the directory of the releases holds what it held before when the new pair cannot take its place.
+- Rows for what is tested: the account of the person, an archive that is signed and not notarized, an identity that looks like an option, and what happens to what is in the place of a release.
+- `release-finish` refuses when an archive of the same version, or its sum, is in the directory of the releases already, and names it. Before, it replaced them.
+- What is checked before it is sent for notarization is the file that is sent, and not another copy of it.
 
 ## Non-Goals (optional)
 

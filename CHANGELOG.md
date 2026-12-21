@@ -12,7 +12,7 @@
 
 - 發布檔與 plugin 都附上 MIT 授權條款的全文：發布檔放在 `Che VPN.app/Contents/Resources/LICENSE`，plugin 放在最上層。(#2)
 - plugin 啟動失敗的說明寫明：手動安裝要先有 Swift 工具鏈與 Xcode 命令列工具。(#2)
-- `make release-notarize` 上傳之前先確認每個程式都是發布者簽的，所以 `make release-signed DEVELOPER_ID=-` 不會再把本機簽章的程式送到 Apple。沒有通過最後檢查的發布檔不會放進 `.build/dist`。兩個發版的步驟同時要用同一個工作目錄時，第二個會停下。`che-vpn-package` 的 `check` 與 `release-verify` 在任何目錄都可以執行。(#2)
+- `make release-notarize` 上傳之前先確認每個程式都是發布者簽的，所以 `make release-signed DEVELOPER_ID=-` 不會再把本機簽章的程式送到 Apple。沒有通過最後檢查的發布檔不會放進 `.build/dist`；那裡已經有同一版的發布檔時會停下，不再覆寫。兩個發版的步驟同時要用同一個工作目錄時，第二個會停下。`che-vpn-package` 的 `check` 與 `release-verify` 在任何目錄都可以執行。(#2)
 
 ### 修正
 

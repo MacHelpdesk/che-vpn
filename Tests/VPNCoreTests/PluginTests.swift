@@ -713,15 +713,23 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         let lock = home.libexec.path + "/.che-vpn-install.lock"
         let other = Process()
         other.executableURL = URL(fileURLWithPath: "/usr/bin/lockf")
-        other.arguments = ["-k", lock, "/bin/sleep", "30"]
+        let ready = home.url.appendingPathComponent("ready").path
+        other.arguments = ["-k", lock, "/bin/sh", "-c", "touch \"$0\"; exec /bin/sleep 60", ready]
         try other.run()
+        for _ in 0..<500 where !FileManager.default.fileExists(atPath: ready) { usleep(10_000) }
+        #expect(FileManager.default.fileExists(atPath: ready))
         defer { kill(other.processIdentifier, SIGTERM); other.waitUntilExit() }
         let result = try home.run(
             delivers(archive) + accepts
-                + "set -T; trap '[ \"$BASH_COMMAND\" != \"HOLDER=\\$!\" ] || { touch \"$HOME/reached\"; kill -TERM $$; }' DEBUG; ")
+                // Only when the program really waits for the lock.
+                + "set -T; trap '[ \"$BASH_COMMAND\" != \"HOLDER=\\$!\" ] || { "
+                + "while ! ps -o comm= -p $! | grep -q lockf; do sleep 0.05; done; "
+                + "echo $! > \"$HOME/reached\"; kill -TERM $$; }' DEBUG; ")
         #expect(result.status != 0 && result.output.isEmpty)
-        #expect(FileManager.default.fileExists(atPath: home.url.appendingPathComponent("reached").path))
-        #expect(try tool("/usr/bin/pgrep", "-f", "lockf -s -k -t 60 \(lock)") != 0)
+        let waiting = try String(contentsOf: home.url.appendingPathComponent("reached"), encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(try tool("/bin/ps", "-p", try #require(Int32(waiting).map(String.init))) != 0)
+        #expect(other.isRunning)
         #expect(home.installed.isEmpty)
     }
 

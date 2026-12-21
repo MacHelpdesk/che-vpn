@@ -85,20 +85,26 @@ package enum Release {
         }
     }
 
-    /// Unpacks the archive as it will be downloaded and hands on the directory. Nothing in it is run here.
-    static func unpacked(_ archive: URL, _ body: (URL) throws -> Void) throws {
-        let own = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-release-\(UUID().uuidString)")
+    /// Hands on a copy of the archive that nothing else can reach. The bytes, not a copy of what may be a link.
+    static func copied(_ archive: URL, _ body: (URL) throws -> Void) throws {
+        let own = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-archive-\(UUID().uuidString)")
         try FileManager.default.createDirectory(
             at: own, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: own) }
-        // One copy for both tools that read it.
-        let copy = own.appendingPathComponent("release.zip")
+        let copy = own.appendingPathComponent(archive.lastPathComponent)
         guard let bytes = try? Data(contentsOf: archive) else { throw Refusal("無法讀取 \(archive.path)") }
         try bytes.write(to: copy)
-        guard accepted(names: try names(in: copy)) else { throw Refusal("發布檔裡有啟動程式不接受的名稱。") }
-        let scratch = own.appendingPathComponent("contents")
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
-        try Tool.run("/usr/bin/unzip", ["-q", copy.path, "-d", scratch.path], environment: plain)
+        try body(copy)
+    }
+
+    /// Unpacks the archive as it will be downloaded and hands on the directory. Nothing in it is run here.
+    static func unpacked(_ archive: URL, _ body: (URL) throws -> Void) throws {
+        guard accepted(names: try names(in: archive)) else { throw Refusal("發布檔裡有啟動程式不接受的名稱。") }
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-release-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        try Tool.run("/usr/bin/unzip", ["-q", archive.path, "-d", scratch.path], environment: plain)
         guard try plainItems(scratch) else { throw Refusal("發布檔裡有連結或其他不是檔案的項目。") }
         try body(scratch)
     }
@@ -109,12 +115,14 @@ package enum Release {
         archive: URL, version: String, signed: (URL) throws -> Void = { try verifySigned($0) },
         notarized: (URL) throws -> Void = verifyNotarized
     ) throws {
-        try unpacked(archive) { root in
-            guard try self.version(root) == version else { throw Refusal("發布檔裡的版本不是 \(version)。") }
-            // Who signed it comes first: nothing in it is run before that, as in the launcher.
-            try signed(root)
-            try notarized(root)
-            try BundleCheck.run(root)
+        try copied(archive) { copy in
+            try unpacked(copy) { root in
+                guard try self.version(root) == version else { throw Refusal("發布檔裡的版本不是 \(version)。") }
+                // Who signed it comes first: nothing in it is run before that, as in the launcher.
+                try signed(root)
+                try notarized(root)
+                try BundleCheck.run(root)
+            }
         }
     }
 
@@ -157,19 +165,13 @@ package enum Release {
         work: URL, profile: String, signed: (URL) throws -> Void = { try verifySigned($0) },
         submit: (URL, String) throws -> Tool.Output = Release.submit
     ) throws {
-        // A copy of its own: what is checked is what is sent, also when the program that uploads it lives longer than
-        // this one and its lock.
-        let own = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-submission-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(
-            at: own, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? FileManager.default.removeItem(at: own) }
-        let archive = own.appendingPathComponent("submission.zip")
-        // The bytes, not a copy of what may be a link.
-        try Data(contentsOf: work.appendingPathComponent("submission.zip")).write(to: archive)
-        try unpacked(archive, signed)
-        let answer = try submit(archive, profile)
-        guard answer.status == 0, accepted(answer: answer.text) else {
-            throw Refusal("公證沒有通過。\n" + answer.text + answer.messages)
+        // What is checked is what is sent, also when the program that uploads it lives longer than this one and its lock.
+        try copied(work.appendingPathComponent("submission.zip")) { archive in
+            try unpacked(archive, signed)
+            let answer = try submit(archive, profile)
+            guard answer.status == 0, accepted(answer: answer.text) else {
+                throw Refusal("公證沒有通過。\n" + answer.text + answer.messages)
+            }
         }
     }
 
@@ -190,46 +192,47 @@ package enum Release {
         check: (URL, String) throws -> Void = { try verify(archive: $0, version: $1) }
     ) throws -> URL {
         let root = work.appendingPathComponent("package")
-        try staple(Layout.application(root))
         let version = try self.version(root)
+        let output = project.appendingPathComponent(".build/dist")
+        try isFree(name(version), in: output)
+        try staple(Layout.application(root))
         // Under a name of its own: a tool that a killed step left running writes to another one.
         let archive = work.appendingPathComponent("unchecked-\(UUID().uuidString).zip")
         defer { try? FileManager.default.removeItem(at: archive) }
         try pack(root, to: archive)
         try check(archive, version)
-        return try publish(archive, as: name(version), into: project.appendingPathComponent(".build/dist"))
+        return try publish(archive, as: name(version), into: output)
     }
 
-    /// Puts an archive that passed, with its SHA-256 beside it, in the place of an earlier pair. The earlier sum goes
-    /// first and the new one comes last: at no moment does one lie beside another archive. When a step fails, the
-    /// earlier pair is there again.
+    /// Refuses when something is where the archive of this version or its sum would go. An earlier release is never
+    /// exchanged here: a sum would for a moment lie beside another archive, and there would be a pair to put back.
+    static func isFree(_ name: String, in output: URL) throws {
+        for item in [name, name + ".sha256"].map({ output.appendingPathComponent($0) }) {
+            var info = stat()
+            if lstat(item.path, &info) == 0 { throw Refusal("\(item.path) 已經存在，沒有覆寫。請先移走再試。") }
+            guard errno == ENOENT else { throw Refusal("無法確認 \(item.path)") }
+        }
+    }
+
+    /// Puts an archive that passed, with its SHA-256 beside it, into the directory of the releases: both or none.
     static func publish(_ archive: URL, as name: String, into output: URL) throws -> URL {
         let files = FileManager.default
+        try files.createDirectory(at: output, withIntermediateDirectories: true)
         let target = output.appendingPathComponent(name)
         let sum = output.appendingPathComponent(name + ".sha256")
-        func move(_ from: URL, to: URL) -> Bool { rename(from.path, to.path) == 0 }
-        func kind(_ item: URL) -> FileAttributeType? {
-            (try? files.attributesOfItem(atPath: item.path))?[.type] as? FileAttributeType
-        }
-        for item in [target, sum] where kind(item) != nil && kind(item) != .typeRegular {
-            throw Refusal("保留原有項目，未覆寫 \(item.path)")
-        }
-        // Everything new is written on the disk of the output before anything there changes.
-        let own = output.appendingPathComponent("." + name + "." + UUID().uuidString)
-        try files.createDirectory(at: own, withIntermediateDirectories: true)
-        var tidy = true
-        defer { if tidy { try? files.removeItem(at: own) } }
-        let new = ["archive", "sum"].map { own.appendingPathComponent($0) }
-        let old = ["archive.before", "sum.before"].map { own.appendingPathComponent($0) }
+        // Written on the disk of the output first, and put in place under their names only when those are free.
+        let own = "." + name + "." + UUID().uuidString
+        let new = [own, own + ".sha256"].map { output.appendingPathComponent($0) }
+        defer { for item in new { unlink(item.path) } }
         try files.copyItem(at: archive, to: new[0])
         try Data((try digest(new[0]) + "  " + name + "\n").utf8).write(to: new[1])
-        let hadSum = move(sum, to: old[1])
-        let hadArchive = move(target, to: old[0])
-        // What could not be moved away is still there, and stops this.
-        if kind(sum) == nil, kind(target) == nil, move(new[0], to: target), move(new[1], to: sum) { return target }
-        if hadArchive { tidy = move(old[0], to: target) } else if kind(new[0]) == nil { try? files.removeItem(at: target) }
-        if hadSum, tidy { tidy = move(old[1], to: sum) }
-        throw Refusal(tidy ? "無法放到 \(target.path)，原有的檔案沒有改變。" : "無法放到 \(target.path)，原有的檔案在 \(own.path)。")
+        try isFree(name, in: output)
+        guard renamex_np(new[0].path, target.path, UInt32(RENAME_EXCL)) == 0 else { throw Refusal("無法放到 \(target.path)") }
+        guard renamex_np(new[1].path, sum.path, UInt32(RENAME_EXCL)) == 0 else {
+            unlink(target.path)
+            throw Refusal("無法放到 \(sum.path)")
+        }
+        return target
     }
 
     /// Runs one step of a release while no other one runs in the same project. They share a directory, and what one
