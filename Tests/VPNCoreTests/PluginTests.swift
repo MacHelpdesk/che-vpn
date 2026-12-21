@@ -699,6 +699,30 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(FileManager.default.fileExists(atPath: home.url.appendingPathComponent("reached").path))
         #expect(try tool("/usr/bin/pgrep", "-f", "sleep \(marker)") != 0)
         #expect(home.installed.isEmpty)
+        let next = try home.run(delivers(try home.archive("0.4.0")) + accepts)
+        #expect(next.status == 0 && next.output == "SERVING 0.4.0\n", "\(next.messages)")
+        #expect(home.installed.filter { $0.hasPrefix(".") }.isEmpty)
+    }
+
+    // spec-example: claude-code-plugin / an installation is interrupted
+    @Test func aSignalWhileTheLockIsAskedForLeavesNothingWaiting() throws {
+        let home = try Home()
+        let archive = try home.archive("0.4.0")
+        try FileManager.default.createDirectory(at: home.libexec, withIntermediateDirectories: true)
+        // Another launcher has the lock, and the signal comes before the number of the program that waits for it is noted.
+        let lock = home.libexec.path + "/.che-vpn-install.lock"
+        let other = Process()
+        other.executableURL = URL(fileURLWithPath: "/usr/bin/lockf")
+        other.arguments = ["-k", lock, "/bin/sleep", "30"]
+        try other.run()
+        defer { kill(other.processIdentifier, SIGTERM); other.waitUntilExit() }
+        let result = try home.run(
+            delivers(archive) + accepts
+                + "set -T; trap '[ \"$BASH_COMMAND\" != \"HOLDER=\\$!\" ] || { touch \"$HOME/reached\"; kill -TERM $$; }' DEBUG; ")
+        #expect(result.status != 0 && result.output.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: home.url.appendingPathComponent("reached").path))
+        #expect(try tool("/usr/bin/pgrep", "-f", "lockf -s -k -t 60 \(lock)") != 0)
+        #expect(home.installed.isEmpty)
     }
 
     // spec-example: claude-code-plugin / a check that fails after its result

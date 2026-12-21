@@ -75,6 +75,7 @@ cleanup() {
             mv "$CLI" "$WORK/command" 2>/dev/null || rm -f "$CLI"
         fi
     fi
+    [ "$HOLDER" != unknown ] || HOLDER="$(jobs -p)"
     if [ -n "$HOLDER" ]; then
         kill "$HOLDER" 2>/dev/null
         wait "$HOLDER" 2>/dev/null
@@ -337,6 +338,7 @@ lock() {
     pattern="$(printf '%s/' "$WORK" | LC_ALL=C sed 's/[][\.*^$()+?{}|]/\\&/g')" && [ -n "$pattern" ] || return 2
     # In a group of its own (-m): a signal for all programs in the group of this launcher, such as Ctrl-C, would else free
     # the lock before the launcher has put things back.
+    HOLDER=unknown
     set -m
     lockf -s -k -t 60 "$BASE/.che-vpn-install.lock" /bin/bash -p -c \
         ': >"$0/held"

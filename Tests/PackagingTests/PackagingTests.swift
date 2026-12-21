@@ -210,8 +210,9 @@ func theHomeDirectoryIsWrittenAsTheLauncherReadsIt(given: String, written: Strin
     let relative = given == "H without its first slash"
     let home = relative ? String(place.dropFirst()) : given.replacingOccurrences(of: "H", with: place)
     guard let written else {
+        let beside = Installation.tidy(home) + "/.local/libexec/che-vpn-build-2222222222222222"
         #expect(throws: Refusal("沒有設定家目錄。")) { try installed(scratch, home: home, at: place) }
-        #expect(!FileManager.default.fileExists(atPath: Installation.tidy(home) + "/.local"))
+        #expect(!FileManager.default.fileExists(atPath: beside))
         return
     }
     let expected = written.replacingOccurrences(of: "H", with: place)
@@ -534,34 +535,59 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
     }
     #expect(try contents() == before)
     #expect(!scratch.remains("ran"))
-    // One that passed takes the place of the one before, with its own sum.
+
+    // One that passed, but the sum or the archive cannot be moved away: both are as before.
+    func finish() throws -> URL {
+        try Release.finish(project: project, work: scratch.url, staple: { _ in }, check: { _, _ in })
+    }
+    for item in [sum, archive] {
+        try Tool.run("/usr/bin/chflags", ["uchg", item.path])
+        defer { _ = try? Tool.run("/usr/bin/chflags", ["nouchg", item.path]) }
+        #expect(throws: Refusal("無法放到 \(archive.path)，原有的檔案沒有改變。"), "\(item.lastPathComponent)") { try finish() }
+        #expect(try contents() == before, "\(item.lastPathComponent)")
+    }
+    // Something that is not a file is in one of the two places: it stays, with what is in it.
+    for item in [sum, archive] {
+        let aside = scratch.url.appendingPathComponent("aside")
+        let other = item == sum ? archive : sum
+        let bytes = try Data(contentsOf: other)
+        try FileManager.default.moveItem(at: item, to: aside)
+        try FileManager.default.createDirectory(at: item.appendingPathComponent("kept"), withIntermediateDirectories: true)
+        #expect(throws: Refusal("保留原有項目，未覆寫 \(item.path)")) { try finish() }
+        #expect(FileManager.default.fileExists(atPath: item.appendingPathComponent("kept").path))
+        #expect(try Data(contentsOf: other) == bytes)
+        try FileManager.default.removeItem(at: item)
+        try FileManager.default.moveItem(at: aside, to: item)
+    }
+    #expect(try contents() == before)
+}
+
+// spec-example: packaging / what is in the directory of the releases
+@Test func whatPassedIsPublishedWithItsOwnSum() throws {
+    let scratch = try Scratch()
+    let project = try project(scratch)
+    // The real programs, which the check runs. Only the signature of the publisher and the answer of Apple are stood in
+    // for. The output is a link to another place, as when a maintainer keeps the releases on another disk.
+    try Layout.assemble(
+        project: project, products: built, into: scratch.url.appendingPathComponent("package"), signing: .local)
+    let output = try scratch.directory("elsewhere")
+    _ = try scratch.directory("project/.build")
+    try FileManager.default.createSymbolicLink(
+        atPath: project.path + "/.build/dist", withDestinationPath: output.path)
+    let version = try Release.version(scratch.url.appendingPathComponent("package"))
+    let name = Release.name(version)
+    try Data("the one before".utf8).write(to: output.appendingPathComponent(name))
+    try Data("its sum".utf8).write(to: output.appendingPathComponent(name + ".sha256"))
     var checked = Data()
     let made = try Release.finish(project: project, work: scratch.url, staple: { _ in }) { file, version in
-        #expect(version == "9.8.7")
+        try Release.verify(archive: file, version: version, signed: { _ in }, notarized: { _ in })
         checked = try Data(contentsOf: file)
     }
-    #expect(made.path == archive.path)
-    #expect(try !checked.isEmpty && Data(contentsOf: archive) == checked)
-    let digest = try Tool.run("/usr/bin/shasum", ["-a", "256", archive.path]).text.prefix(64)
-    #expect(try String(contentsOf: sum, encoding: .utf8) == digest + "  che-vpn-9.8.7-macos.zip\n")
-    #expect(try FileManager.default.contentsOfDirectory(atPath: output.path).count == 2)
-    // The sum cannot be moved away: the archive stays as well.
-    let held = try Data(contentsOf: archive)
-    try Tool.run("/usr/bin/chflags", ["uchg", sum.path])
-    #expect(throws: Refusal("無法換掉 \(sum.path)")) {
-        try Release.finish(project: project, work: scratch.url, staple: { _ in }, check: { _, _ in })
-    }
-    try Tool.run("/usr/bin/chflags", ["nouchg", sum.path])
-    #expect(try Data(contentsOf: archive) == held)
-    #expect(try FileManager.default.contentsOfDirectory(atPath: output.path).count == 2)
-    // Something that cannot be replaced is in the place of the archive: the sum beside it stays.
-    try FileManager.default.removeItem(at: archive)
-    try FileManager.default.createDirectory(at: archive.appendingPathComponent("kept"), withIntermediateDirectories: true)
-    let kept = try String(contentsOf: sum, encoding: .utf8)
-    #expect(throws: Refusal("無法放到 \(archive.path)")) {
-        try Release.finish(project: project, work: scratch.url, staple: { _ in }, check: { _, _ in })
-    }
-    #expect(try String(contentsOf: sum, encoding: .utf8) == kept)
+    #expect(made.lastPathComponent == name)
+    #expect(try !checked.isEmpty && Data(contentsOf: output.appendingPathComponent(name)) == checked)
+    let digest = try Tool.run("/usr/bin/shasum", ["-a", "256", made.path]).text.prefix(64)
+    #expect(
+        try String(contentsOf: output.appendingPathComponent(name + ".sha256"), encoding: .utf8) == digest + "  \(name)\n")
     #expect(try FileManager.default.contentsOfDirectory(atPath: output.path).count == 2)
 }
 
@@ -580,7 +606,7 @@ func onlyTheCommandsThatUseTheSourcesAskForThem(arguments: [String], sources: Bo
     #expect((ran.messages == "請在 che-vpn 的原始碼目錄執行。\n") == sources, "\(ran.messages)")
     if arguments == ["check", "."] { #expect(ran.messages == "版面檢查沒有通過：缺少執行檔 che-vpn\n") }
     if arguments.count == 4 { #expect(ran.messages == "用法：che-vpn-package check <目錄>\n") }
-    if arguments[0] == "release-verify" { #expect(ran.messages.hasPrefix("/usr/bin/zipinfo -1 ")) }
+    if arguments[0] == "release-verify" { #expect(ran.messages == "無法讀取 \(scratch.url.path)/missing.zip\n") }
 }
 
 // spectra-scenario: packaging / The maintainer gives values to make
