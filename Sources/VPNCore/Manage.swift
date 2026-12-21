@@ -8,7 +8,7 @@ enum AddOutcome: Equatable, Sendable {
 
 /// What became of the text the person submitted in the add dialog.
 package enum AddResult: Equatable, Sendable {
-    case added(String), existing(String), invalid, limit
+    case added(String), existing(String), invalid, invalidName, limit
 }
 
 /// The exit status of the login program in its add mode, for the program and for the one that started it.
@@ -23,19 +23,22 @@ extension AddResult {
         case .added: .added
         case .existing: .existing
         case .limit: .limit
-        case .invalid: nil
+        case .invalid, .invalidName: nil
         }
     }
 }
 
 package enum AddEntry {
-    /// The decision of the add dialog, without a window. Only an accepted address is stored.
-    package static func submit(_ text: String, store: Store) throws -> AddResult {
+    /// The decision of the add dialog, without a window. Only an accepted address is stored, and only together with
+    /// an accepted name or with none.
+    package static func submit(_ text: String, name: String = "", store: Store) throws -> AddResult {
         do {
-            let (entry, new) = try store.insert(text.trimmingCharacters(in: .whitespacesAndNewlines))
+            let (entry, new) = try store.insert(text.trimmingCharacters(in: .whitespacesAndNewlines), name: name)
             return new ? .added(entry.id) : .existing(entry.id)
         } catch VPNError.invalidURL {
             return .invalid
+        } catch VPNError.invalidName {
+            return .invalidName
         } catch VPNError.invalidArguments {
             return .limit
         }

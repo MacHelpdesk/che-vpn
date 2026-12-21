@@ -72,9 +72,11 @@ struct Status: Codable, Sendable {
     var gatewayErrorType: UInt32? = nil
     /// The ended-session code of a session the gateway ended before its network clean-up failed.
     var endedBy: Failure? = nil
+    /// The name the person gave the connection. Absent when it has none.
+    var name: String? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id, slot, state, failure, phase, transport
+        case id, slot, state, failure, phase, transport, name
         case endedBy = "ended_by"
         case nextAction = "next_action"
         case gatewayErrorType = "gateway_error_type"
@@ -180,7 +182,7 @@ extension Store {
                 nextAction: .forStatus(state, phase: phase, failure: current?.failure),
                 gatewayErrorType: failed && (Self.endedSession(current?.failure) || endedBy != nil)
                     ? current?.gatewayErrorType : nil,
-                endedBy: endedBy)
+                endedBy: endedBy, name: ProfileName.shown(entry.name))
         }
     }
 

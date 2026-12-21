@@ -30,17 +30,20 @@ with subprocess.Popen([binary, "serve"], stdin=subprocess.PIPE, stdout=subproces
         tools = send("tools/list", {}, 2)["tools"]
         names = {x["name"] for x in tools}
         assert names == {"vpn_list", "vpn_keychain_status", "vpn_keychain_setup", "vpn_check", "vpn_connect", "vpn_reconnect", "vpn_status", "vpn_wait", "vpn_disconnect",
-                         "vpn_add", "vpn_remove", "vpn_forget", "vpn_remember", "vpn_preference", "vpn_protocol"}
+                         "vpn_add", "vpn_remove", "vpn_forget", "vpn_remember", "vpn_preference", "vpn_protocol", "vpn_rename"}
+        assert len(tools) == 16, len(tools)
         # spec-example: mcp-tools / tools and their arguments
         # This test runs against the real settings of this machine: never call vpn_add or a tool that changes anything.
         extra = {"vpn_list": set(), "vpn_add": set(), "vpn_protocol": {"profile_id", "mode"},
+                 "vpn_rename": {"profile_id", "name"},
                  "vpn_wait": {"profile_id", "target", "timeout_seconds"}}
         for tool in tools:
             schema = tool["inputSchema"]
             assert not schema["additionalProperties"]
             expected = extra.get(tool["name"], {"profile_id"})
             assert set(schema["properties"]) == expected, tool["name"]
-            assert set(schema["required"]) == expected & {"profile_id"}, tool["name"]
+            required = expected if tool["name"] == "vpn_rename" else expected & {"profile_id"}
+            assert set(schema["required"]) == required, tool["name"]
             if tool["name"] == "vpn_check":
                 assert tool["annotations"]["openWorldHint"] and not tool["annotations"]["destructiveHint"]
             assert tool["annotations"]["readOnlyHint"] == (tool["name"] in {"vpn_status", "vpn_list", "vpn_wait", "vpn_keychain_status", "vpn_preference"})
@@ -49,7 +52,7 @@ with subprocess.Popen([binary, "serve"], stdin=subprocess.PIPE, stdout=subproces
         assert json.loads(response["content"][0]["text"]) == payload
         assert payload["code"] == "profiles" and not payload["error"]
         for profile in payload["profiles"]:
-            assert set(profile) <= {"id", "slot", "state", "failure", "phase", "transport", "next_action", "gateway_error_type", "ended_by"}
+            assert set(profile) <= {"id", "slot", "state", "failure", "phase", "transport", "next_action", "gateway_error_type", "ended_by", "name"}
             assert profile["transport"] in {"pulse", "auto"} and profile["phase"] and profile["next_action"]
             assert len(profile["id"]) == 20 and profile["id"].startswith("vpn_")
         failure = send("tools/call", {"name": "vpn_connect", "arguments": {
