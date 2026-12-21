@@ -47,7 +47,11 @@ MADE=""
 WANTED=""
 
 say() { printf 'che-vpn: %s\n' "$1" >&2; }
+# From here on nothing but the end: whoever stops a program often sends two signals, and one that comes while bash ends
+# would end it before cleanup began.
+no_signals() { trap '' HUP INT TERM PIPE; }
 fail() {
+    no_signals
     say "$1"
     say "沒有啟動任何版本。也可以手動安裝，但要先有 Swift 工具鏈與 Xcode 命令列工具，見 https://github.com/$REPO#安裝與第一次使用"
     exit 1
@@ -56,8 +60,6 @@ fail() {
 # that the launcher makes for itself: a signal can come between a change and the note about it.
 in_use() { [ -n "$WANTED" ] && [ -d "$WANTED" ] && linked "$ACTIVE" && [ "$TARGET" = "$WANTED" ]; }
 cleanup() {
-    # A second signal does not stop it halfway. The caller takes this back before the server starts.
-    trap '' HUP INT TERM PIPE
     [ -z "$DOWNLOAD" ] || kill "$DOWNLOAD" 2>/dev/null
     if ! in_use; then
         # Put in place by this launcher and not in use: the link after that failed. Before the lock is given up.
@@ -261,11 +263,13 @@ walk() { # absolute path
 # change it and that the publisher signed it. Both parts have to be the version asked for: an older part can carry a
 # good signature too.
 accept() { # directory version
+    local application
     SEEN=()
     [ -d "$1" ] && [ ! -L "$1" ] || { say "安裝目錄是連結，或不是目錄。"; return 1; }
     walk "$1" && private_to_person "$REAL" || { say "裡面有連結，或其他帳號可以改寫。"; return 1; }
     verify "$1" || { say "沒有通過簽章或公證檢查。"; return 1; }
-    [ "$(program_version "$1/che-vpn")" = "$2" ] && [ "$(application_version "$1")" = "$2" ] || {
+    [ "$(program_version "$1/che-vpn")" = "$2" ] && application="$(application_version "$1")" &&
+        [ "$application" = "$2" ] || {
         say "內容不是 $2 版。"
         return 1
     }
@@ -324,6 +328,9 @@ link() { # target link
 lock() {
     local tries status pattern
     pattern="$(printf '%s/' "$WORK" | LC_ALL=C sed 's/[][\.*^$()+?{}|]/\\&/g')" && [ -n "$pattern" ] || return 2
+    # In a group of its own (-m): a signal for all programs in the group of this launcher, such as Ctrl-C, would else free
+    # the lock before the launcher has put things back.
+    set -m
     lockf -s -k -t 60 "$BASE/.che-vpn-install.lock" /bin/bash -p -c \
         ': >"$0/held"
         while { [ -e "$0/held" ] && kill -0 "$1"; } || pgrep -u "$3" -f -- "^(mv|ln) .*$2" >/dev/null; do
@@ -331,6 +338,7 @@ lock() {
         done 2>/dev/null' \
         "$WORK" "$$" "$pattern" "$(id -u)" 3>&- 5<&- &
     HOLDER=$!
+    set +m
     for ((tries = 0; tries < 700; tries++)); do
         [ ! -e "$WORK/held" ] || return 0
         kill -0 "$HOLDER" 2>/dev/null || break
@@ -362,9 +370,8 @@ install_release() { # version
     local archive digest destination="" present status=0
     umask 022
     mkdir -p "$BASE" "$(dirname "$CLI")" || fail "無法建立安裝目錄。"
-    trap cleanup EXIT
-    trap 'exit 1' HUP INT TERM PIPE
-    remove_leftovers
+    trap 'no_signals; cleanup' EXIT
+    trap 'no_signals; exit 1' HUP INT TERM PIPE
     WORK="$(mktemp -d "$BASE/.che-vpn-download.$$.XXXXXX")" || fail "無法建立暫存目錄。"
     present="$(program_version "$ACTIVE/che-vpn")"
     if [ -z "$present" ] || older "$present" "$1"; then
@@ -381,8 +388,8 @@ install_release() { # version
         mkdir "$WORK/package" && unpack "$archive" "$WORK/package" || fail "下載的檔案內容不符，已刪除。"
         accept "$WORK/package" "$1" || fail "下載的檔案不能使用，已刪除。"
         # From standard input: with a line break in the name, shasum would write the name differently, and the sum too.
-        digest="$(shasum -a 256 <"$archive" | cut -c1-16)"
-        [[ "$digest" =~ ^[0-9a-f]{16}$ ]] || fail "無法計算檔案的摘要。"
+        digest="$(shasum -a 256 <"$archive" | cut -c1-16)" && [[ "$digest" =~ ^[0-9a-f]{16}$ ]] ||
+            fail "無法計算檔案的摘要。"
         destination="$BASE/che-vpn-build-$digest"
     fi
 
@@ -392,6 +399,8 @@ install_release() { # version
         1) fail "另一個啟動程式正在安裝，等不到它完成。" ;;
         *) fail "無法鎖定安裝目錄：無法建立 ${BASE}/.che-vpn-install.lock，或所在的磁碟不支援鎖定。" ;;
     esac
+    # Not before the lock is held: an mv of the killed launcher could still need what is in there.
+    remove_leftovers
     links_are_ours
     installation_is_private
     # Another launcher may have installed this version or a newer one meanwhile. That one stays.

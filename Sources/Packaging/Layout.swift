@@ -41,11 +41,13 @@ package enum Layout {
             for module in modules {
                 let directory = project.appendingPathComponent("Sources").appendingPathComponent(module)
                 var sources = 0
-                let found = files.enumerator(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
+                let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey]
+                let found = files.enumerator(at: directory, includingPropertiesForKeys: Array(keys))
                 while let file = found?.nextObject() as? URL {
                     guard ["swift", "c", "h"].contains(file.pathExtension) else { continue }
-                    let changed = try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-                    newest = max(newest, changed ?? .distantPast)
+                    let values = try file.resourceValues(forKeys: keys)
+                    guard values.isRegularFile == true, let changed = values.contentModificationDate else { continue }
+                    newest = max(newest, changed)
                     sources += 1
                 }
                 // Without a source there is nothing to compare with, and any old program would pass.
@@ -132,7 +134,7 @@ package enum Layout {
         if !files.fileExists(atPath: artifact.path) { try files.moveItem(at: root, to: artifact) }
         try Links.put(
             build.appendingPathComponent("package").path, to: artifact.path,
-            permitted: { Links.parent($0) == build.path && Links.isBuild(Links.name($0)) })
+            permitted: { Links.parent($0) == build.path && Links.name($0).hasPrefix("che-vpn-build-") })
         return artifact
     }
 }

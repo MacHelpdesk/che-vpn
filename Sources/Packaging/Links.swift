@@ -82,7 +82,7 @@ package enum Installation {
         if !files.fileExists(atPath: destination) { try files.copyItem(atPath: root.path, toPath: destination) }
         try check(URL(fileURLWithPath: destination))
         try Links.put(active, to: destination) {
-            Links.same(Links.parent($0), base) && Links.isBuild(Links.name($0))
+            Links.isBuild(Links.name($0)) && Links.same($0, base + "/" + Links.name($0))
         }
         try Links.put(command, to: active + "/che-vpn") { Links.same($0, active + "/che-vpn") }
         return command

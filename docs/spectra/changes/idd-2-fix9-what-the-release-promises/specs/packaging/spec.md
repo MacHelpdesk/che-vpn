@@ -2,7 +2,7 @@
 
 ### Requirement: The layout is built and installed by a program of this repository
 
-`che-vpn-package stage` SHALL put the program `che-vpn` beside the application `Che VPN.app`, which holds `che-vpn-login`, `che-vpn-tunnel` and the text of the licence, sign each under its own name for this Mac, check the layout, and keep it as `.build/che-vpn-build-` followed by sixteen hexadecimal digits of a digest over the names and contents, to which `.build/package` leads. It SHALL refuse programs that are older than one of their sources, and SHALL refuse when a module of a program has no source to compare with. `stage --install` SHALL copy the layout to `~/.local/libexec`, and make the link `~/.local/libexec/che-vpn` to it and the link `~/.local/bin/che-vpn` to the program in it. The home directory SHALL be written into the links as the launcher of the plugin reads it; without an absolute home directory other than `/` nothing SHALL be installed. A file SHALL never be replaced by a link, and a link only when it was made by an installation of Che VPN: the link of the version leads to `che-vpn-build-` and exactly sixteen hexadecimal digits in `~/.local/libexec`, the link of the command to the program behind the link of the version. `check` SHALL look at the directory it is given and work in every directory; `stage` and the steps of a release that use the sources or `.build` SHALL refuse when the current directory is not that of the sources.
+`che-vpn-package stage` SHALL put the program `che-vpn` beside the application `Che VPN.app`, which holds `che-vpn-login`, `che-vpn-tunnel` and the text of the licence, sign each under its own name for this Mac, check the layout, and keep it as `.build/che-vpn-build-` followed by sixteen hexadecimal digits of a digest over the names and contents, to which `.build/package` leads. It SHALL refuse programs that are older than one of their sources, and SHALL refuse when a module of a program has no source file to compare with. `stage --install` SHALL copy the layout to `~/.local/libexec`, and make the link `~/.local/libexec/che-vpn` to it and the link `~/.local/bin/che-vpn` to the program in it. The home directory SHALL be written into the links as the launcher of the plugin reads it; without an absolute home directory other than `/` nothing SHALL be installed. A file SHALL never be replaced by a link, and a link only when it was made by an installation of Che VPN: the link of the version leads to `che-vpn-build-` and exactly sixteen hexadecimal digits in `~/.local/libexec`, the link of the command to the program behind the link of the version. `check` SHALL look at the directory it is given and work in every directory; `stage` and the steps of a release that use the sources or `.build` SHALL refuse when the current directory is not that of the sources.
 
 #### Scenario: The programs are staged and installed
 
@@ -15,10 +15,21 @@
 | ----- | ----- |
 | `.build/che-vpn-build-` and the digest | `che-vpn`, and in `Che VPN.app` the two other programs, the icon, the licence, the description and the signature; nothing else |
 | each of the three programs there | a signature for this Mac only, under its own name |
-| `.build/package` | a link to that directory; nothing else is left in `.build` |
+| `.build/package` | a link to that directory; no unfinished directory is left beside it |
 | staged a second time | the same directory |
-| `~/.local/libexec` | a copy with the same digest, and the link `che-vpn` to it |
+| `~/.local/libexec`, after `stage --install` | a copy with the same digest, and the link `che-vpn` to it |
 | `~/.local/bin/che-vpn` | a link to `~/.local/libexec/che-vpn/che-vpn`; run through it, the program says its version |
+
+#### Scenario: What was put together does not work
+
+- **WHEN** programs are staged that can be put together and signed, but do not answer the check as Che VPN does
+- **THEN** staging is refused and leaves nothing behind
+
+##### Example: a layout that does not pass its check
+
+| Programs | Outcome |
+| -------- | ------- |
+| all three print only a version | refused, no directory of a version and no `.build/package` |
 
 #### Scenario: The home directory is written into the links
 
@@ -54,6 +65,7 @@
 | ----- | ------------- | ------- |
 | the link of the version | nothing | made |
 | the link of the version | a link to `BASE/che-vpn-build-0123456789abcdef` | replaced |
+| the link of the version | a link to `BASE/che-vpn-build-0123456789abcdef/`, with a slash at the end | refused |
 | the link of the version | a link to `BASE/che-vpn-build-backup` | refused |
 | the link of the version | a link to `BASE/che-vpn-build-0123456789abcde`, one digit less | refused |
 | the link of the version | a link to `BASE/che-vpn-build-0123456789ABCDEF`, capital letters | refused |
@@ -77,7 +89,7 @@
 | not built | refused |
 | built after every source | goes on |
 | a source of the helper changed after the build | refused |
-| built, and a module has no source or no directory | refused |
+| built, and a module has no source file, only a directory with the name of one, or no directory | refused |
 
 #### Scenario: The layout is checked
 
@@ -108,9 +120,9 @@
 
 ### Requirement: A release is an archive the launcher accepts
 
-`che-vpn-package release-sign` SHALL refuse programs that are not built for both arm64 and x86_64 before it signs anything, SHALL sign the three programs with the Developer ID of the publisher, each under the name the launcher asks for, with the hardened runtime and a time stamp, and SHALL send nothing away apart from the request for the time stamp. With the identity `-` it signs for this Mac only, so that the step can be tried without the certificate; the steps that follow SHALL refuse such a layout. `release-notarize` SHALL unpack the archive it is about to send and check that the publisher signed each program in it, and only then send it to the notary service; it SHALL stop unless the answer is that it was accepted. `release-finish` SHALL attach the ticket to the application, pack the layout again as `che-vpn-<version>-macos.zip` with `che-vpn` and `Che VPN.app` at its top, and SHALL check that archive as it will be downloaded: its names, that it holds only files and directories, its version, the requirement of the launcher for each program and the notarization of `che-vpn` and of the application, and only then the layout, for which the programs are run. Only an archive that passed SHALL come into `.build/dist`, together with a file `.sha256` that holds its SHA-256 and its name; when the check fails, that directory SHALL stay as it was, and at no moment SHALL a sum lie beside an archive it does not belong to. `release-verify` SHALL do the same check on an archive and a version that it is given; it needs the network, but no certificate. The values the maintainer gives to make SHALL reach these commands as they are: neither make nor the shell SHALL read a quote, a `$` or a backquote in them.
+`che-vpn-package release-sign` SHALL refuse programs that are not built for both arm64 and x86_64 before it signs anything, SHALL sign the three programs with the Developer ID of the publisher, each under the name the launcher asks for, with the hardened runtime and a time stamp, and SHALL send nothing away apart from the request for the time stamp. With the identity `-` it signs for this Mac only, so that the step can be tried without the certificate; the steps that follow SHALL refuse such a layout. `release-notarize` SHALL unpack the archive it is about to send and check that the publisher signed each program in it, and only then send it to the notary service; it SHALL stop unless the answer is that it was accepted. `release-finish` SHALL attach the ticket to the application, pack the layout again as `che-vpn-<version>-macos.zip` with `che-vpn` and `Che VPN.app` at its top, and SHALL check that archive as it will be downloaded: its names, that it holds only files and directories, its version, the requirement of the launcher for each program and the notarization of `che-vpn` and of the application, and only then the layout, for which the programs are run. Only an archive that passed SHALL come into `.build/dist`, together with a file `.sha256` that holds its SHA-256 and its name; when the check fails, that directory SHALL stay as it was, and at no moment SHALL a sum lie beside an archive it does not belong to. `release-verify` SHALL do the same check on an archive and a version that it is given; it needs the network, but no certificate. Only one of the three steps SHALL run at a time in a project: they share a directory, and what one has checked could else be exchanged before it is sent or published. The values the maintainer gives to make SHALL reach these commands as they are: neither make nor the shell SHALL read a quote, a `$` or a backquote in them.
 
-No executable check: a signature of the publisher, the answer of the notary service and the ticket need the certificate and the account of the publisher, so an archive that passes every check is not a test. The maintainer runs these steps once for each release, and `release-finish` checks the result. What happens to everything that is not signed by the publisher is tested below.
+No executable check: making an archive that passes needs the certificate and the account of the publisher; the maintainer does it once for each release, and `release-finish` checks the result. Checking one that is published needs neither, but the network, so it is not a test either: `release-verify` passed for the archive of version 0.4.0 on 2026-12-21. The tests stand in for the publisher and for Apple where the Examples below need an archive or an answer that is accepted.
 
 #### Scenario: The programs are signed
 
@@ -169,10 +181,11 @@ No executable check: a signature of the publisher, the answer of the notary serv
 | What | Outcome |
 | ---- | ------- |
 | the programs are built for one kind of Mac only | `release-sign` refuses, and nothing was signed |
-| the unpacked archive holds a link | not only files and directories: refused |
-| the notary service answers `status: Accepted` | accepted |
-| the notary service answers `status: Invalid` | not accepted |
-| the answer names `status: Accepted` in a message, and the status is `In Progress` | not accepted |
+| another step runs in the same project | refused, and nothing is done |
+| the notary service answers `status: Accepted` | `release-notarize` goes on |
+| the notary service answers `status: Accepted`, and its program fails | `release-notarize` refuses |
+| the notary service answers `status: Invalid` | `release-notarize` refuses |
+| the answer names `status: Accepted` in a message, and the status is `In Progress` | `release-notarize` refuses |
 
 #### Scenario: An archive is checked
 
@@ -219,8 +232,8 @@ No executable check: a signature of the publisher, the answer of the notary serv
 
 | The new archive | The directory |
 | --------------- | ------------- |
-| does not pass | the archive and the sum from before, unchanged |
-| passed | the new archive and its own sum |
+| is not signed by the publisher | the archive and the sum from before, unchanged; no program was run |
+| passed | the archive that was checked and its own sum |
 
 #### Scenario: The maintainer gives values to make
 

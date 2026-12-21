@@ -48,19 +48,21 @@ do {
             throw Refusal("用法：che-vpn-package release-sign --identity <Developer ID> [--products <目錄>]")
         }
         try needsSources()
-        let made = try Release.sign(project: project, products: products, identity: identity)
+        let made = try Release.alone(in: project) {
+            try Release.sign(project: project, products: products, identity: identity)
+        }
         print("已簽章，尚未公證：" + made.appendingPathComponent("submission.zip").path)
     case "release-notarize":
         guard let profile = option("--profile"), arguments.isEmpty else {
             throw Refusal("用法：che-vpn-package release-notarize --profile <鑰匙圈裡的公證設定名稱>")
         }
         try needsSources()
-        try Release.notarize(work: work, profile: profile)
+        try Release.alone(in: project) { try Release.notarize(work: work, profile: profile) }
         print("公證通過。")
     case "release-finish":
         guard arguments.isEmpty else { throw Refusal("用法：che-vpn-package release-finish") }
         try needsSources()
-        let archive = try Release.finish(project: project, work: work)
+        let archive = try Release.alone(in: project) { try Release.finish(project: project, work: work) }
         print("發布檔：" + archive.path)
     case "release-verify":
         guard arguments.count == 2 else { throw Refusal("用法：che-vpn-package release-verify <發布檔> <版本>") }

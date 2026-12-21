@@ -253,7 +253,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         "first check of the names ends badly after its count", "second check of the names ends badly after its count",
         "a name twice", "a name twice, in other letters", "a name with a dot segment",
         "a name with a letter outside ASCII", "extra file", "link inside", "path out of the directory", "program missing",
-        "another version inside", "application of another version", "not signed", "signed by someone else", "signed, not notarized",
+        "another version inside", "application of another version",
+        "version of the application is read, and then the check fails", "not signed", "signed by someone else", "signed, not notarized",
     ])
     func aReleaseThatFailsACheckIsNotInstalled(_ flaw: String) throws {
         let home = try Home()
@@ -320,6 +321,9 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             // The release is good. Only the one call of grep cannot do its work.
             let call = flaw.hasPrefix("first") ? "-cE" : "-cvE"
             stubs += delivers(archive) + "grep() { [ \"$1\" != \(call) ] || return 2; command grep \"$@\"; }; "
+        case "version of the application is read, and then the check fails":
+            stubs += delivers(archive)
+                + "plutil() { command plutil \"$@\" || return; [ \"$2\" != CFBundleShortVersionString ]; }; "
         case "first check of the names ends badly after its count", "second check of the names ends badly after its count":
             // It prints the count of a good release, and then fails: the count alone does not say that it looked at all.
             let call = flaw.hasPrefix("first") ? "-cE" : "-cvE"
@@ -684,6 +688,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
     @Test(arguments: [
         ("the link of the command was just made", false, false), ("the link of the command was just made", true, false),
         ("the version was just switched", false, true), ("the version was just switched", true, true),
+        ("the link of the command was just made, and again before the cleaning", true, false),
         ("the link of the command was just made, and again during the cleaning", true, false),
         ("the new version was just put in its place, and again during the cleaning", true, false),
     ])
@@ -704,6 +709,10 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         } else {
             stubs += "eval \"real_$(declare -f \(name))\"; "
                 + "\(name)() { real_\(name) \"$@\" || return 1; if \(condition); then kill -TERM $$; fi; }; "
+        }
+        if when.hasSuffix("before the cleaning") {
+            // The same one twice: the second comes while the launcher acts on the first.
+            stubs += "set -T; trap '[ \"$BASH_COMMAND\" != \"exit 1\" ] || kill -TERM $$' DEBUG; "
         }
         if when.hasSuffix("during the cleaning") {
             // The person presses the keys twice.
@@ -1169,6 +1178,48 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         let next = try home.run(delivers(archive) + accepts)
         #expect(next.status == 0 && next.output == "SERVING 0.4.0\n", "\(next.messages)")
         #expect(ContinuousClock.now - begin < .seconds(20))
+    }
+
+    // spec-example: claude-code-plugin / a launcher is killed
+    @Test func theNextLauncherWaitsForWhatTheKilledOneStillMoves() throws {
+        let home = try Home()
+        try home.install("0.3.2")
+        let archive = try home.archive("0.4.0")
+        // The program that replaces the link is slow, and says whether what it moves is still there.
+        let slow = "mv() { if [ \"$1\" = -fh ] && [ \"$3\" = \"$ACTIVE\" ]; then touch \"$HOME/hung\"; "
+            + "(exec 3>&- 5<&-; exec -a mv /bin/sh -c '/bin/sleep 3; [ ! -L \"$0\" ] || touch \"$HOME/kept\"; "
+            + "exec /bin/mv -fh \"$0\" \"$1\"' \"$2\" \"$3\"); else command mv \"$@\"; fi; }; "
+        _ = try home.run(delivers(archive) + accepts + slow) { process in
+            for _ in 0..<1500 where !FileManager.default.fileExists(atPath: home.url.appendingPathComponent("hung").path) {
+                usleep(20_000)
+            }
+            kill(process.processIdentifier, SIGKILL)
+        }
+        let next = try home.run(delivers(archive) + accepts)
+        #expect(next.status == 0 && next.output == "SERVING 0.4.0\n", "\(next.messages)")
+        #expect(FileManager.default.fileExists(atPath: home.url.appendingPathComponent("kept").path))
+        #expect(home.installed.filter { $0.hasPrefix("che-vpn-build-") }.count == 2)
+        #expect(home.installed.filter { $0.hasPrefix(".") }.isEmpty)
+    }
+
+    // spec-example: claude-code-plugin / a launcher is killed
+    @Test func aSignalForTheWholeGroupDoesNotFreeTheLock() throws {
+        let home = try Home()
+        let archive = try home.archive("0.4.0")
+        // TERM for every program of the group, as when a client ends the launcher and all it started. The launcher puts
+        // things back, which takes a while here, and only then may another one have the lock.
+        let stubs = delivers(archive) + accepts
+            + "eval \"real_$(declare -f make_command)\"; make_command() { real_make_command; kill -TERM 0; }; "
+            + "eval \"real_$(declare -f in_use)\"; in_use() { sleep 1; "
+            + "lockf -s -t 0 \"$BASE/.che-vpn-install.lock\" true && touch \"$HOME/free\"; real_in_use; }; "
+        let result = try home.run(stubs)
+        #expect(result.status != 0 && result.output.isEmpty, "\(result.messages)")
+        #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("free").path))
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: home.command.path)) == nil)
+        // Free again as soon as the launcher has ended.
+        #expect(try tool("/usr/bin/lockf", "-s", "-t", "2", home.libexec.path + "/.che-vpn-install.lock", "/usr/bin/true") == 0)
+        // bash says nothing about the jobs it keeps.
+        #expect(!result.messages.contains("lockf") && !result.messages.contains("Done"), "\(result.messages)")
     }
 
     // spec-example: claude-code-plugin / the lock cannot be taken

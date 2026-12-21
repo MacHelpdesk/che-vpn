@@ -142,12 +142,13 @@ package enum Release {
     }
 
     /// Has the archive notarized. What would be sent is unpacked and checked first: programs that the publisher did
-    /// not sign never leave this Mac.
+    /// not sign never leave this Mac. The tests stand in for the publisher and for Apple.
     package static func notarize(
-        work: URL, profile: String, team: String = team, submit: (URL, String) throws -> Tool.Output = Release.submit
+        work: URL, profile: String, signed: (URL) throws -> Void = { try verifySigned($0) },
+        submit: (URL, String) throws -> Tool.Output = Release.submit
     ) throws {
         let archive = work.appendingPathComponent("submission.zip")
-        try unpacked(archive) { try verifySigned($0, team: team) }
+        try unpacked(archive, signed)
         let answer = try submit(archive, profile)
         guard answer.status == 0, accepted(answer: answer.text) else {
             throw Refusal("公證沒有通過。\n" + answer.text + answer.messages)
@@ -164,16 +165,18 @@ package enum Release {
     }
 
     /// Attaches the ticket to the application, packs again, and checks the archive that will be published. Only one
-    /// that passed gets the name of a release and comes into the directory of the releases.
+    /// that passed gets the name of a release and comes into the directory of the releases. The tests stand in for
+    /// Apple.
     package static func finish(
-        project: URL, work: URL, team: String = team, staple: (URL) throws -> Void = Release.staple
+        project: URL, work: URL, staple: (URL) throws -> Void = Release.staple,
+        check: (URL, String) throws -> Void = { try verify(archive: $0, version: $1) }
     ) throws -> URL {
         let root = work.appendingPathComponent("package")
         try staple(Layout.application(root))
         let version = try self.version(root)
         let archive = work.appendingPathComponent("unchecked.zip")
         try pack(root, to: archive)
-        try verify(archive: archive, version: version, team: team)
+        try check(archive, version)
         return try publish(archive, as: name(version), into: project.appendingPathComponent(".build/dist"))
     }
 
@@ -187,7 +190,19 @@ package enum Release {
         let line = try digest(archive) + "  " + name + "\n"
         if files.fileExists(atPath: sum.path) { try files.removeItem(at: sum) }
         guard rename(archive.path, target.path) == 0 else { throw Refusal("無法放到 \(target.path)") }
-        try Data(line.utf8).write(to: sum)
+        try Data(line.utf8).write(to: sum, options: .atomic)
         return target
+    }
+
+    /// Runs one step of a release while no other one runs in the same project. They share a directory, and what one
+    /// has just checked must not be exchanged by another before it is sent or published.
+    package static func alone<T>(in project: URL, _ step: () throws -> T) throws -> T {
+        let build = project.appendingPathComponent(".build")
+        try FileManager.default.createDirectory(at: build, withIntermediateDirectories: true)
+        let lock = open(build.appendingPathComponent(".che-vpn-release.lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard lock >= 0 else { throw Refusal("無法鎖定發版的工作目錄。") }
+        defer { close(lock) }
+        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw Refusal("另一個發版的步驟正在執行，請等它結束再試。") }
+        return try step()
     }
 }
