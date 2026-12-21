@@ -5,4 +5,4 @@
 - [x] 1.2 A wait whose target is reached ends at once; test with the marker `spec-example: mcp-tools / seconds a wait takes` compares the time with the seconds that were asked for. Same requirement.
 - [x] 1.3 The terminal command prints refusals on standard output and accepts seconds that fit; test with the marker `spec-example: mcp-tools / a wait in the terminal` runs the program and checks both outputs. Same requirement.
 - [x] 1.4 The usage text is read from the output of `--help`; test with the marker `spec-example: mcp-tools / the line of wait in the usage text`. Same requirement.
-- [ ] 1.5 [after: 1.4] `make test` passes on the branch; verification: its exit status is 0.
+- [x] 1.5 [after: 1.4] `make test` passes on the branch; verification: its exit status is 0.

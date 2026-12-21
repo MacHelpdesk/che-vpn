@@ -887,43 +887,63 @@ code:
 ---
 ### Requirement: A wait says which seconds it takes
 
-`vpn_wait` and the terminal command `wait` SHALL take a whole number of seconds from 1 to 45, and 15 when none is given. When the seconds are anything else, the reply SHALL be an error with the code `invalidArguments` whose message names `timeout_seconds`, states the range and the default, and says that a longer wait is another call. The message SHALL NOT repeat what was given. The terminal command SHALL give the same reply for an argument that is not a whole number, and SHALL end with the exit status 1. No state is read and nothing is changed.
+`vpn_wait` and the terminal command `wait` SHALL take a whole number of seconds from 1 to 45, and 15 when none is given. When the seconds are anything else, the reply SHALL be an error with the code `invalidArguments` whose message names `timeout_seconds`, states the range and the default, and says that a longer wait is another call. The message SHALL NOT repeat what was given. The terminal command SHALL give the same reply for an argument that is not a whole number. No state is read and nothing is changed.
 
 Another argument that does not fit (an unknown argument, an identifier of the wrong form, a target that is not one of the two) SHALL keep the general message of `invalidArguments`. The arguments are looked at in this order: the identifier and unknown arguments, the seconds, the target. The first that does not fit decides the message; seconds and target given in the wrong order are therefore answered with the message about the seconds.
 
+The terminal command `wait` SHALL print every such refusal as the reply on standard output and end with the exit status 1, whichever argument did not fit. Only a wrong number of arguments is answered with the general message on standard error.
+
 The usage text of the program SHALL state the range and the default in the line of `wait`. The range and the default SHALL be written once in the program: the schema of the tool, the check, the message and the usage text use the same values.
 
-#### Scenario: The seconds of a wait are outside the range or not a whole number
+#### Scenario: An argument of a wait does not fit
 
 - **WHEN** a wait of the Example is asked for
-- **THEN** the reply has the code and the message of the Example and the wait does not begin
+- **THEN** the reply is an error with the code `invalidArguments` and the message of the Example, no settings are read and the wait does not begin
 
-##### Example: seconds of a wait
+##### Example: arguments a wait refuses
 
-| Asked by | Seconds | Target | Code | Message |
-| -------- | ------- | ------ | ---- | ------- |
-| the tool | 0 | none | `invalidArguments` | names `timeout_seconds`, 1, 45 and 15 |
-| the tool | -1 | none | `invalidArguments` | the same |
-| the tool | 46 | none | `invalidArguments` | the same |
-| the tool | 240 | `connected` | `invalidArguments` | the same |
-| the tool | 1.5 | none | `invalidArguments` | the same |
-| the tool | the text `30` | none | `invalidArguments` | the same |
-| the tool | 1 | `disconnected`, on a connection that is disconnected | `target_reached` | the wait ends at once |
-| the tool | 45 | `disconnected`, on a connection that is disconnected | `target_reached` | the wait ends at once |
-| the tool | none | `disconnected`, on a connection that is disconnected | `target_reached` | the wait ends at once |
-| the tool | 30 | `other` | `invalidArguments` | the general message |
-| the tool | 60 | `other` | `invalidArguments` | names `timeout_seconds`, 1, 45 and 15 |
-| the tool, with the identifier `1` | 60 | none | `invalidArguments` | the general message |
+| Identifier | Seconds | Target | Message |
+| ---------- | ------- | ------ | ------- |
+| of a connection | 0 | none | names `timeout_seconds`, 1, 45 and 15 |
+| of a connection | -1 | none | the same |
+| of a connection | 46 | none | the same |
+| of a connection | 240 | `connected` | the same, and 240 is not in it |
+| of a connection | 1.5 | none | the same |
+| of a connection | the text `30` | none | the same |
+| of a connection | 60 | `other` | the same |
+| of a connection | 30 | `other` | the general message |
+| `1` | 60 | none | the general message |
 
-##### Example: seconds of a wait in the terminal
+#### Scenario: The connection is in the target state already
 
-| Arguments | Standard output | Exit status |
-| --------- | --------------- | ----------- |
-| `wait ID 60` | the reply with the code `invalidArguments` and the message that names the range | 1 |
-| `wait ID 240 connected` | the same | 1 |
-| `wait ID abc` | the same; `abc` is not in it | 1 |
-| `wait ID connected` | the same | 1 |
-| `wait ID connected 30` | the same | 1 |
+- **WHEN** a wait for `disconnected` is asked for on a connection that is disconnected
+- **THEN** the reply has the code `target_reached` and comes at once, not when the seconds are over
+
+##### Example: seconds a wait takes
+
+| Seconds |
+| ------- |
+| 1 |
+| 45 |
+| none |
+
+#### Scenario: The wait is asked for in the terminal
+
+- **WHEN** the program is run with the arguments of the Example, where ID is a connection that is disconnected
+- **THEN** its standard output, standard error and exit status are those of the Example
+
+##### Example: a wait in the terminal
+
+| Arguments | Standard output | Standard error | Exit status |
+| --------- | --------------- | -------------- | ----------- |
+| `wait ID 60` | the reply with the code `invalidArguments` and the message that names the range | empty | 1 |
+| `wait ID 240 connected` | the same | empty | 1 |
+| `wait ID abc` | the same; `abc` is nowhere in it | empty | 1 |
+| `wait ID connected` | the same | empty | 1 |
+| `wait ID connected 30` | the same | empty | 1 |
+| `wait 1 abc` | the reply with the code `invalidArguments` and the general message | empty | 1 |
+| `wait ID 1 disconnected` | the reply with the code `target_reached` | empty | 0 |
+| `wait` | empty | the general message | 1 |
 
 #### Scenario: The person reads the usage text
 
@@ -933,15 +953,5 @@ The usage text of the program SHALL state the range and the default in the line 
 ##### Example: the line of wait in the usage text
 
 - **GIVEN** the schema of `vpn_wait` declares a minimum of 1, a maximum of 45 and a default of 15
-- **WHEN** the usage text is read
-- **THEN** its line that begins with `che-vpn wait` contains `1 到 45` and `預設 15`
-
-<!-- @trace
-source: idd-39-wait-limit
-updated: 2026-12-21
-code:
-  - CHANGELOG.md
-  - Sources/VPNCore/API.swift
-  - Sources/VPNCore/Command.swift
-  - Tests/VPNCoreTests/WaitTests.swift
--->
+- **WHEN** `che-vpn --help` is run
+- **THEN** the line of its standard output that begins with `che-vpn wait` contains `1 到 45` and `預設 15`
