@@ -22,7 +22,7 @@ public enum Command {
           che-vpn connect <id>                 開啟本機登入視窗
           che-vpn reconnect <id>               重試已中斷或失敗的連線
           che-vpn disconnect <id>              中斷目前的通道
-          che-vpn wait <id> [秒數] [目標]      等待 connected 或 disconnected
+          che-vpn wait <id> [秒數] [目標]      等待 connected 或 disconnected；秒數 \(WaitSeconds.rule)，預設 \(WaitSeconds.standard)
         請在本機登入頁面完成驗證。請勿將密碼或驗證碼傳給 AI。
         """
 
@@ -89,8 +89,8 @@ public enum Command {
                 // The name is required, as it is for the tool: a forgotten argument must not clear a name.
                 if op == .rename { fields["name"] = .string(args[2]) }
                 if op != .rename, args.count >= 3 {
-                    guard let n = Int(args[2]) else { throw VPNError.invalidArguments }
-                    fields["timeout_seconds"] = .int(n)
+                    // What is not a whole number goes on as it is: the action refuses it and says what it takes.
+                    fields["timeout_seconds"] = Int(args[2]).map(Value.int) ?? .string(args[2])
                 }
                 if args.count == 4 { fields["target"] = .string(args[3]) }
                 let response = await api.call(op.rawValue, fields)
