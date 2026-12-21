@@ -13,10 +13,9 @@ private func text(_ value: Value?) -> String? {
     return nil
 }
 
-/// The message names the argument, the range, the default and the way to wait longer.
-private func namesTheRange(_ message: String) -> Bool {
-    ["timeout_seconds", "1 到 45", "整數", "預設 15", "再呼叫一次"].allSatisfy(message.contains)
-}
+/// The whole message: it names the argument, the range, the default and the way to wait longer, and nothing that was
+/// given. Written out here, so that a change of it is a change of this test.
+private let range = "timeout_seconds（等待的秒數）只能是 1 到 45 的整數，預設 15。要等更久，請再呼叫一次。"
 
 private struct Ran {
     let status: Int32
@@ -27,20 +26,22 @@ private struct Ran {
 private func run(_ arguments: [String], home: URL) throws -> Ran {
     let process = Process()
     let out = Pipe()
-    let err = Pipe()
+    // A file: a program that says much would else wait for a reader, and this test for its output.
+    let said = scratch()
+    defer { try? FileManager.default.removeItem(at: said) }
+    try Data().write(to: said)
     process.executableURL = products.appendingPathComponent("che-vpn")
     process.arguments = arguments
     process.environment = ["HOME": home.path, "CFFIXED_USER_HOME": home.path, "PATH": "/usr/bin:/bin"]
     process.standardInput = FileHandle.nullDevice
     process.standardOutput = out
-    process.standardError = err
+    process.standardError = try FileHandle(forWritingTo: said)
     try process.run()
     let printed = out.fileHandleForReading.readDataToEndOfFile()
-    let said = err.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
     return Ran(
         status: process.terminationStatus, out: String(decoding: printed, as: UTF8.self),
-        err: String(decoding: said, as: UTF8.self))
+        err: String(decoding: try Data(contentsOf: said), as: UTF8.self))
 }
 private func scratch() -> URL {
     FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-wait-\(UUID().uuidString)")
@@ -54,27 +55,27 @@ private func scratch() -> URL {
     defer { try? FileManager.default.removeItem(at: folder) }
     let store = Store(directory: folder)
     let id = try store.add("https://vpn.example.org/portal").id
-    // Whoever looks at the settings makes their directory first: it would be back.
-    try FileManager.default.removeItem(at: folder)
     let api = API(store: store, launch: { _ in Issue.record("a wait opens nothing") })
     let rows: [(String, Value, Value?, Bool)] = [
         (id, 0, nil, true), (id, -1, nil, true), (id, 46, nil, true), (id, 240, "connected", true), (id, 1.5, nil, true),
         (id, "30", nil, true), (id, 60, "other", true), (id, 30, "other", false), ("1", 60, nil, false),
     ]
-    for (index, row) in rows.enumerated() {
-        var args: [String: Value] = ["profile_id": .string(row.0), "timeout_seconds": row.1]
-        args["target"] = row.2
-        let result = await api.call("vpn_wait", args)
-        let fields = result.structuredContent?.objectValue ?? [:]
-        let message = text(fields["message"]) ?? ""
-        #expect(text(fields["code"]) == "invalidArguments" && result.isError == true, "row \(index + 1)")
-        #expect(namesTheRange(message) == row.3, "row \(index + 1): \(message)")
-        #expect(row.3 || message == VPNError.invalidArguments.message, "row \(index + 1): \(message)")
-        #expect(!message.contains("240"), "row \(index + 1)")
+    for settings in ["there", "gone"] {
+        // Whoever looks at the settings makes their directory first: it would be back.
+        if settings == "gone" { try FileManager.default.removeItem(at: folder) }
+        for (index, row) in rows.enumerated() {
+            var args: [String: Value] = ["profile_id": .string(row.0), "timeout_seconds": row.1]
+            args["target"] = row.2
+            let result = await api.call("vpn_wait", args)
+            let fields = result.structuredContent?.objectValue ?? [:]
+            #expect(text(fields["code"]) == "invalidArguments" && result.isError == true, "row \(index + 1), \(settings)")
+            #expect(
+                text(fields["message"]) == (row.3 ? range : VPNError.invalidArguments.message), "row \(index + 1), \(settings)")
+        }
+        // An argument that is not known comes before the seconds.
+        let unknown = await api.call("vpn_wait", ["profile_id": .string(id), "timeout_seconds": 60, "extra": 1])
+        #expect(text(unknown.structuredContent?.objectValue?["message"]) == VPNError.invalidArguments.message)
     }
-    // An argument that is not known comes before the seconds.
-    let unknown = await api.call("vpn_wait", ["profile_id": .string(id), "timeout_seconds": 60, "extra": 1])
-    #expect(text(unknown.structuredContent?.objectValue?["message"]) == VPNError.invalidArguments.message)
     #expect(!FileManager.default.fileExists(atPath: folder.path))
     _ = try? store.status(id)
     #expect(FileManager.default.fileExists(atPath: folder.path), "reading does not leave the trace this test looks for")
@@ -89,14 +90,19 @@ private func scratch() -> URL {
     let store = Store(directory: folder)
     let id = try store.add("https://vpn.example.org/portal").id
     let api = API(store: store, launch: { _ in Issue.record("a wait opens nothing") })
-    // Below what was asked for, and far above what a busy computer needs.
-    for (seconds, limit) in [(1, 1), (45, 5), (nil, 5)] as [(Value?, Int)] {
+    for seconds: Value? in [1, 45, nil] {
         var args: [String: Value] = ["profile_id": .string(id), "target": "disconnected"]
         args["timeout_seconds"] = seconds
-        let begin = ContinuousClock.now
-        let result = await api.call("vpn_wait", args)
-        #expect(text(result.structuredContent?.objectValue?["code"]) == "target_reached" && result.isError != true)
-        #expect(ContinuousClock.now - begin < .seconds(limit), "\(String(describing: seconds))")
+        // The fastest of a few: a busy computer makes one of them slow, but a wait that sleeps, for 350 milliseconds or
+        // more, is slow each time.
+        var fastest = Duration.seconds(60)
+        for _ in 0..<8 where fastest >= .milliseconds(300) {
+            let begin = ContinuousClock.now
+            let result = await api.call("vpn_wait", args)
+            fastest = min(fastest, ContinuousClock.now - begin)
+            #expect(text(result.structuredContent?.objectValue?["code"]) == "target_reached" && result.isError != true)
+        }
+        #expect(fastest < .milliseconds(300), "\(String(describing: seconds))")
     }
 }
 
@@ -124,12 +130,10 @@ private func scratch() -> URL {
         }
         #expect(ran.err.isEmpty, "\(arguments): \(ran.err)")
         let reply = try #require(JSONSerialization.jsonObject(with: Data(ran.out.utf8)) as? [String: Any], "\(arguments)")
-        let message = reply["message"] as? String ?? ""
         #expect(reply["code"] as? String == (expect == .reached ? "target_reached" : "invalidArguments"), "\(arguments)")
-        #expect(namesTheRange(message) == (expect == .range), "\(arguments): \(message)")
-        #expect(expect != .general || message == VPNError.invalidArguments.message, "\(arguments): \(message)")
-        #expect(!arguments.contains("abc") || !ran.out.replacingOccurrences(of: id, with: "").contains("abc"), "\(ran.out)")
-        #expect(!message.contains("240"), "\(arguments): \(message)")
+        let messages: [Expect: String] = [.range: range, .general: VPNError.invalidArguments.message]
+        #expect(messages[expect] == nil || reply["message"] as? String == messages[expect], "\(arguments): \(ran.out)")
+        #expect(!arguments.contains("abc") || !ran.out.contains("abc"), "\(ran.out)")
     }
 }
 
