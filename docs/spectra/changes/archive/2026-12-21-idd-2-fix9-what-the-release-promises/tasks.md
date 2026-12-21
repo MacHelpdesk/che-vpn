@@ -27,4 +27,4 @@
 ## 4. Texts and the whole
 
 - [x] 4.1 README says what the launcher does not check, that all three steps contact Apple, that the last one can need a second try, and how a published release is checked; CHANGELOG lists the changes. Verification: read both against the specification.
-- [ ] 4.2 [after: 1.1] `make test` passes on the branch; verification: its exit status is 0.
+- [x] 4.2 [after: 1.1] `make test` passes on the branch; verification: its exit status is 0.
