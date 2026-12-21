@@ -717,13 +717,13 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         other.arguments = ["-k", lock, "/bin/sh", "-c", "touch \"$0\"; exec /bin/sleep 60", ready]
         try other.run()
         for _ in 0..<500 where !FileManager.default.fileExists(atPath: ready) { usleep(10_000) }
-        #expect(FileManager.default.fileExists(atPath: ready))
+        try #require(FileManager.default.fileExists(atPath: ready))
         defer { kill(other.processIdentifier, SIGTERM); other.waitUntilExit() }
         let result = try home.run(
             delivers(archive) + accepts
                 // Only when the program really waits for the lock.
                 + "set -T; trap '[ \"$BASH_COMMAND\" != \"HOLDER=\\$!\" ] || { "
-                + "while ! ps -o comm= -p $! | grep -q lockf; do sleep 0.05; done; "
+                + "for i in $(seq 100); do ! ps -o comm= -p $! | grep -q lockf || break; sleep 0.05; done; sleep 0.2; "
                 + "echo $! > \"$HOME/reached\"; kill -TERM $$; }' DEBUG; ")
         #expect(result.status != 0 && result.output.isEmpty)
         let waiting = try String(contentsOf: home.url.appendingPathComponent("reached"), encoding: .utf8)

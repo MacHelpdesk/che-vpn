@@ -214,7 +214,8 @@ package enum Release {
         }
     }
 
-    /// Puts an archive that passed, with its SHA-256 beside it, into the directory of the releases: both or none.
+    /// Puts an archive that passed, with its SHA-256 beside it, into the directory of the releases. When the sum cannot
+    /// follow the archive, the archive is taken away again.
     static func publish(_ archive: URL, as name: String, into output: URL) throws -> URL {
         let files = FileManager.default
         try files.createDirectory(at: output, withIntermediateDirectories: true)
@@ -229,7 +230,9 @@ package enum Release {
         try isFree(name, in: output)
         guard renamex_np(new[0].path, target.path, UInt32(RENAME_EXCL)) == 0 else { throw Refusal("無法放到 \(target.path)") }
         guard renamex_np(new[1].path, sum.path, UInt32(RENAME_EXCL)) == 0 else {
-            unlink(target.path)
+            guard unlink(target.path) == 0 else {
+                throw Refusal("無法放到 \(sum.path)，也無法收回 \(target.path)。這個檔案沒有摘要，請移走再試。")
+            }
             throw Refusal("無法放到 \(sum.path)")
         }
         return target

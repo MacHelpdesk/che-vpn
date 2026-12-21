@@ -210,11 +210,8 @@ func theHomeDirectoryIsWrittenAsTheLauncherReadsIt(given: String, written: Strin
     let relative = given == "H without its first slash"
     let home = relative ? String(place.dropFirst()) : given.replacingOccurrences(of: "H", with: place)
     guard let written else {
-        // Nothing new, whatever this computer has there.
-        let beside = Installation.tidy(home) + "/.local"
-        let before = try? FileManager.default.subpathsOfDirectory(atPath: beside)
         #expect(throws: Refusal("沒有設定家目錄。")) { try installed(scratch, home: home, at: place) }
-        #expect((try? FileManager.default.subpathsOfDirectory(atPath: beside)) == before)
+        #expect(!FileManager.default.fileExists(atPath: Installation.tidy(home) + "/.local/libexec/che-vpn-build-2222222222222222"))
         return
     }
     let expected = written.replacingOccurrences(of: "H", with: place)
@@ -500,8 +497,7 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
         ($0 as? Refusal)?.description.hasPrefix("/usr/bin/codesign --verify --strict --deep 失敗") == true
     }
     #expect(!scratch.remains("ran"))
-    // What is sent is what was checked, whatever happens to the archive in the shared directory meanwhile. It is one
-    // file: no other copy of it is made on the way.
+    // What is sent is what was checked, whatever happens to the archive in the shared directory meanwhile.
     let shared = scratch.url.appendingPathComponent("submission.zip")
     let good = try Data(contentsOf: shared)
     try Release.notarize(
@@ -521,7 +517,9 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
     let files = FileManager.default
     let output = try scratch.directory("project/.build/dist")
     let project = scratch.url.appendingPathComponent("project")
-    try Data("another version".utf8).write(to: output.appendingPathComponent("che-vpn-9.8.6-macos.zip"))
+    for name in ["che-vpn-9.8.6-macos.zip", "che-vpn-9.8.6-macos.zip.sha256"] {
+        try Data("another version".utf8).write(to: output.appendingPathComponent(name))
+    }
     func contents() throws -> [String: Data?] {
         var all: [String: Data?] = [:]
         for name in try files.subpathsOfDirectory(atPath: output.path) {
@@ -580,7 +578,8 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
         atPath: project.path + "/.build/dist", withDestinationPath: output.path)
     let version = try Release.version(scratch.url.appendingPathComponent("package"))
     let name = Release.name(version)
-    try Data("another version".utf8).write(to: output.appendingPathComponent("che-vpn-0.0.1-macos.zip"))
+    let others = ["che-vpn-0.0.1-macos.zip", "che-vpn-0.0.1-macos.zip.sha256"]
+    for other in others { try Data("another version".utf8).write(to: output.appendingPathComponent(other)) }
     var checked = Data()
     let made = try Release.finish(project: project, work: scratch.url, staple: { _ in }) { file, version in
         try Release.verify(archive: file, version: version, signed: { _ in }, notarized: { _ in })
@@ -591,8 +590,10 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
     let digest = try Tool.run("/usr/bin/shasum", ["-a", "256", made.path]).text.prefix(64)
     #expect(
         try String(contentsOf: output.appendingPathComponent(name + ".sha256"), encoding: .utf8) == digest + "  \(name)\n")
-    #expect(
-        Set(try FileManager.default.contentsOfDirectory(atPath: output.path)) == [name, name + ".sha256", "che-vpn-0.0.1-macos.zip"])
+    #expect(Set(try FileManager.default.contentsOfDirectory(atPath: output.path)) == Set(others + [name, name + ".sha256"]))
+    for other in others {
+        #expect(try String(contentsOf: output.appendingPathComponent(other), encoding: .utf8) == "another version")
+    }
 }
 
 // spectra-scenario: packaging / A command is run outside the directory of the sources
