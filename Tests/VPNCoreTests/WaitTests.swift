@@ -4,9 +4,9 @@ import Testing
 
 @testable import VPNCore
 
-private let products = URL(fileURLWithPath: #filePath)
-    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    .appendingPathComponent(".build/debug")
+private final class ThisBuild {}
+/// Where the programs of this build are: beside the tests that run now, whatever the configuration.
+private let products = Bundle(for: ThisBuild.self).bundleURL.deletingLastPathComponent()
 
 private func text(_ value: Value?) -> String? {
     if case .string(let s)? = value { return s }
@@ -54,9 +54,8 @@ private func scratch() -> URL {
     defer { try? FileManager.default.removeItem(at: folder) }
     let store = Store(directory: folder)
     let id = try store.add("https://vpn.example.org/portal").id
-    // Settings that cannot be read: a wait that looked at them before it refused would say so instead.
-    try Data("no settings".utf8).write(to: folder.appendingPathComponent("state.json"))
-    #expect(throws: VPNError.self) { try store.status(id) }
+    // Whoever looks at the settings makes their directory first: it would be back.
+    try FileManager.default.removeItem(at: folder)
     let api = API(store: store, launch: { _ in Issue.record("a wait opens nothing") })
     let rows: [(String, Value, Value?, Bool)] = [
         (id, 0, nil, true), (id, -1, nil, true), (id, 46, nil, true), (id, 240, "connected", true), (id, 1.5, nil, true),
@@ -73,6 +72,12 @@ private func scratch() -> URL {
         #expect(row.3 || message == VPNError.invalidArguments.message, "row \(index + 1): \(message)")
         #expect(!message.contains("240"), "row \(index + 1)")
     }
+    // An argument that is not known comes before the seconds.
+    let unknown = await api.call("vpn_wait", ["profile_id": .string(id), "timeout_seconds": 60, "extra": 1])
+    #expect(text(unknown.structuredContent?.objectValue?["message"]) == VPNError.invalidArguments.message)
+    #expect(!FileManager.default.fileExists(atPath: folder.path))
+    _ = try? store.status(id)
+    #expect(FileManager.default.fileExists(atPath: folder.path), "reading does not leave the trace this test looks for")
 }
 
 // spectra-scenario: mcp-tools / The connection is in the target state already
@@ -84,14 +89,14 @@ private func scratch() -> URL {
     let store = Store(directory: folder)
     let id = try store.add("https://vpn.example.org/portal").id
     let api = API(store: store, launch: { _ in Issue.record("a wait opens nothing") })
-    for seconds: Value? in [1, 45, nil] {
+    // Below what was asked for, and far above what a busy computer needs.
+    for (seconds, limit) in [(1, 1), (45, 5), (nil, 5)] as [(Value?, Int)] {
         var args: [String: Value] = ["profile_id": .string(id), "target": "disconnected"]
         args["timeout_seconds"] = seconds
         let begin = ContinuousClock.now
         let result = await api.call("vpn_wait", args)
         #expect(text(result.structuredContent?.objectValue?["code"]) == "target_reached" && result.isError != true)
-        // Far below 15 and 45 seconds, and far above what a busy computer needs.
-        #expect(ContinuousClock.now - begin < .seconds(5), "\(String(describing: seconds))")
+        #expect(ContinuousClock.now - begin < .seconds(limit), "\(String(describing: seconds))")
     }
 }
 
@@ -123,7 +128,8 @@ private func scratch() -> URL {
         #expect(reply["code"] as? String == (expect == .reached ? "target_reached" : "invalidArguments"), "\(arguments)")
         #expect(namesTheRange(message) == (expect == .range), "\(arguments): \(message)")
         #expect(expect != .general || message == VPNError.invalidArguments.message, "\(arguments): \(message)")
-        #expect(!ran.out.contains("abc") && !message.contains("240"), "\(arguments): \(ran.out)")
+        #expect(!arguments.contains("abc") || !ran.out.replacingOccurrences(of: id, with: "").contains("abc"), "\(ran.out)")
+        #expect(!message.contains("240"), "\(arguments): \(message)")
     }
 }
 
@@ -133,6 +139,8 @@ private func scratch() -> URL {
 @Test func theUsageTextStatesTheRangeOfAWait() throws {
     let schema = Operation.wait.tool.inputSchema.objectValue?["properties"]?.objectValue?["timeout_seconds"]?.objectValue
     #expect(schema?["minimum"] == 1 && schema?["maximum"] == 45 && schema?["default"] == 15)
+    // What is said is what happens when the seconds are not given.
+    #expect(WaitSeconds.read(nil) == 15)
     let help = try run(["--help"], home: scratch())
     let line = try #require(
         help.out.split(separator: "\n").first { $0.trimmingCharacters(in: .whitespaces).hasPrefix("che-vpn wait") })
