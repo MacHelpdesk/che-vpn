@@ -462,7 +462,7 @@ func onlyTheCommandsThatUseTheSourcesAskForThem(arguments: [String], sources: Bo
 // spectra-scenario: packaging / The maintainer gives values to make
 // spectra-scenario: packaging / The maintainer gives values to make / the values of the maintainer
 // spec-example: packaging / the values of the maintainer
-@Test(arguments: ["Developer ID Application: A B (ABC)", "a\"; touch leaked; \"", "`touch leaked`", "a'b", ""])
+@Test(arguments: ["Developer ID Application: A B (ABC)", "a\"; touch leaked; \"", "`touch leaked`", "a'b", "a$b$(HOME)", ""])
 func theValuesOfTheMaintainerReachTheProgramAsTheyAre(value: String) throws {
     let scratch = try Scratch()
     // Stands in for the build, and for the program that it makes.

@@ -25,7 +25,10 @@ install:
 # second one uploads the programs.
 #   DEVELOPER_ID    the Developer ID Application identity of the publisher, as codesign takes it
 #   NOTARY_PROFILE  the name of the notarytool profile in the keychain
-# Handed on in the environment, not written into the text of the commands: the shell would read quotes in them.
+# Handed on in the environment, not written into the text of the commands: the shell would read quotes in them. And as
+# they were given: make itself would read a "$" in them.
+override DEVELOPER_ID := $(value DEVELOPER_ID)
+override NOTARY_PROFILE := $(value NOTARY_PROFILE)
 export DEVELOPER_ID
 export NOTARY_PROFILE
 release-sign:
