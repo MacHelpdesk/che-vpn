@@ -1,0 +1,238 @@
+## MODIFIED Requirements
+
+### Requirement: The layout is built and installed by a program of this repository
+
+`che-vpn-package stage` SHALL put the program `che-vpn` beside the application `Che VPN.app`, which holds `che-vpn-login`, `che-vpn-tunnel` and the text of the licence, sign each under its own name for this Mac, check the layout, and keep it as `.build/che-vpn-build-` followed by sixteen hexadecimal digits of a digest over the names and contents, to which `.build/package` leads. It SHALL refuse programs that are older than one of their sources, and SHALL refuse when a module of a program has no source to compare with. `stage --install` SHALL copy the layout to `~/.local/libexec`, and make the link `~/.local/libexec/che-vpn` to it and the link `~/.local/bin/che-vpn` to the program in it. The home directory SHALL be written into the links as the launcher of the plugin reads it; without an absolute home directory other than `/` nothing SHALL be installed. A file SHALL never be replaced by a link, and a link only when it was made by an installation of Che VPN: the link of the version leads to `che-vpn-build-` and exactly sixteen hexadecimal digits in `~/.local/libexec`, the link of the command to the program behind the link of the version. `check` SHALL look at the directory it is given and work in every directory; `stage` and the steps of a release that use the sources or `.build` SHALL refuse when the current directory is not that of the sources.
+
+#### Scenario: The programs are staged and installed
+
+- **WHEN** the programs of this repository are staged and the result is installed into an empty home directory
+- **THEN** each place is as the Example says
+
+##### Example: what is staged and installed
+
+| Place | Holds |
+| ----- | ----- |
+| `.build/che-vpn-build-` and the digest | `che-vpn`, and in `Che VPN.app` the two other programs, the icon, the licence, the description and the signature; nothing else |
+| each of the three programs there | a signature for this Mac only, under its own name |
+| `.build/package` | a link to that directory; nothing else is left in `.build` |
+| staged a second time | the same directory |
+| `~/.local/libexec` | a copy with the same digest, and the link `che-vpn` to it |
+| `~/.local/bin/che-vpn` | a link to `~/.local/libexec/che-vpn/che-vpn`; run through it, the program says its version |
+
+#### Scenario: The home directory is written into the links
+
+- **WHEN** a layout is installed and the home directory is given in one of the forms of the Example, where `H` stands for its absolute path
+- **THEN** both links are written as the Example says, or nothing is installed and the message says that no home directory is set
+
+##### Example: the home directory in the links
+
+| Given | Written |
+| ----- | ------- |
+| `H` | `H` |
+| `/H`, two slashes at the start | `/H` |
+| `//H`, three slashes at the start | `H` |
+| `H/` | `H` |
+| `H//./a` | `H/a` |
+| `H/a/../b` | `H/a/../b` |
+| empty | refused |
+| `H` without its first slash | refused |
+| `.` | refused |
+| `/` | refused |
+| `//` | refused |
+
+#### Scenario: Something is in the place of a link
+
+- **WHEN** a layout is installed and the place of the Example holds something already
+- **THEN** the outcome is the one of the Example; what is refused stays as it was, and no unfinished link stays behind
+
+##### Example: links that are replaced
+
+`BASE` stands for `~/.local/libexec`.
+
+| Place | There already | Outcome |
+| ----- | ------------- | ------- |
+| the link of the version | nothing | made |
+| the link of the version | a link to `BASE/che-vpn-build-0123456789abcdef` | replaced |
+| the link of the version | a link to `BASE/che-vpn-build-backup` | refused |
+| the link of the version | a link to `BASE/che-vpn-build-0123456789abcde`, one digit less | refused |
+| the link of the version | a link to `BASE/che-vpn-build-0123456789ABCDEF`, capital letters | refused |
+| the link of the version | a link to `/usr/local/che-vpn-build-0123456789abcdef` | refused |
+| the link of the version | a link to `/usr/bin/true` | refused |
+| the link of the version | a file | refused |
+| the link of the command | nothing | made |
+| the link of the command | a link to `BASE/che-vpn/che-vpn` | made again |
+| the link of the command | a link to `/usr/bin/true` | refused |
+| the link of the command | a file | refused |
+
+#### Scenario: A source is newer than its program
+
+- **WHEN** the programs are built as the Example says
+- **THEN** staging is refused or goes on as the Example says
+
+##### Example: programs older than their sources
+
+| Programs | Staging |
+| -------- | ------- |
+| not built | refused |
+| built after every source | goes on |
+| a source of the helper changed after the build | refused |
+| built, and a module has no source or no directory | refused |
+
+#### Scenario: The layout is checked
+
+- **WHEN** a directory without the three programs is checked
+- **THEN** the check refuses it and names the missing program
+
+##### Example: a layout that is not complete
+
+| Layout | Check |
+| ------ | ----- |
+| an empty directory | refused: the program `che-vpn` is missing |
+
+#### Scenario: A command is run outside the directory of the sources
+
+- **WHEN** a command of the Example is run in an empty directory
+- **THEN** it ends with exit status 1 and the reason of the Example
+
+##### Example: where the commands work
+
+| Command | Reason |
+| ------- | ------ |
+| `stage` | not the directory of the sources |
+| `release-sign --identity -` | not the directory of the sources |
+| `release-notarize --profile x` | not the directory of the sources |
+| `release-finish` | not the directory of the sources |
+| `check .` | what the check finds: the program `che-vpn` is missing |
+| `release-verify missing.zip 0.4.0` | the archive cannot be read |
+
+### Requirement: A release is an archive the launcher accepts
+
+`che-vpn-package release-sign` SHALL refuse programs that are not built for both arm64 and x86_64 before it signs anything, SHALL sign the three programs with the Developer ID of the publisher, each under the name the launcher asks for, with the hardened runtime and a time stamp, and SHALL send nothing away apart from the request for the time stamp. With the identity `-` it signs for this Mac only, so that the step can be tried without the certificate; the steps that follow SHALL refuse such a layout. `release-notarize` SHALL unpack the archive it is about to send and check that the publisher signed each program in it, and only then send it to the notary service; it SHALL stop unless the answer is that it was accepted. `release-finish` SHALL attach the ticket to the application, pack the layout again as `che-vpn-<version>-macos.zip` with `che-vpn` and `Che VPN.app` at its top, and SHALL check that archive as it will be downloaded: its names, that it holds only files and directories, its version, the requirement of the launcher for each program and the notarization of `che-vpn` and of the application, and only then the layout, for which the programs are run. Only an archive that passed SHALL come into `.build/dist`, together with a file `.sha256` that holds its SHA-256 and its name; when the check fails, that directory SHALL stay as it was, and at no moment SHALL a sum lie beside an archive it does not belong to. `release-verify` SHALL do the same check on an archive and a version that it is given; it needs the network, but no certificate. The values the maintainer gives to make SHALL reach these commands as they are, whatever characters they have.
+
+No executable check: a signature of the publisher, the answer of the notary service and the ticket need the certificate and the account of the publisher, so an archive that passes every check is not a test. The maintainer runs these steps once for each release, and `release-finish` checks the result. What happens to everything that is not signed by the publisher is tested below.
+
+#### Scenario: The programs are signed
+
+- **WHEN** a program is signed for this Mac or for a release
+- **THEN** codesign is given the arguments of the Example, and the signatures in the layout have the runtime of the Example
+
+##### Example: how the programs are signed
+
+| For | Arguments | Hardened runtime |
+| --- | --------- | ---------------- |
+| this Mac | `--force --sign - --identifier <name>` | no |
+| a release | `--force --sign <identity> --identifier <name> --options runtime --timestamp` | yes |
+
+#### Scenario: The names in the archive are checked
+
+- **WHEN** an archive has the names of the Example
+- **THEN** it is accepted or refused as the Example says
+
+##### Example: names in the archive of a release
+
+| Names | Accepted |
+| ----- | -------- |
+| `che-vpn`, `Che VPN.app/` and files in it | yes |
+| `che-vpn` alone | yes |
+| none | no |
+| an extra file `README` | no |
+| `./che-vpn` | no |
+| `__MACOSX/._che-vpn` | no |
+| a name with `..` | no |
+| `/che-vpn` | no |
+| `che-vpn` and `CHE-VPN` | no |
+| two names in the application that differ only in capital letters | no |
+| one name as a file and as a directory | no |
+| a name with characters outside ASCII | no |
+
+#### Scenario: The check uses the words of the launcher
+
+- **WHEN** the requirement, the team, the three names and the name of the archive are compared with plugin/scripts/serve.sh
+- **THEN** they are the same
+
+##### Example: what the launcher asks of a release
+
+| Value | In the launcher | In the packaging |
+| ----- | --------------- | ---------------- |
+| team | `TEAM` | the same |
+| requirement for each of the three names | `requirement <name>` | the same text |
+| archive of version 0.4.0 | `che-vpn-0.4.0-macos.zip`, as `download` asks for it | the same |
+
+#### Scenario: A release cannot be made or published
+
+- **WHEN** the Example holds
+- **THEN** the step stops as the Example says
+
+##### Example: what a release is refused for
+
+| What | Outcome |
+| ---- | ------- |
+| the programs are built for one kind of Mac only | `release-sign` refuses, and nothing was signed |
+| the unpacked archive holds a link | not only files and directories: refused |
+| the notary service answers `status: Accepted` | accepted |
+| the notary service answers `status: Invalid` | not accepted |
+| the answer names `status: Accepted` in a message, and the status is `In Progress` | not accepted |
+
+#### Scenario: An archive is checked
+
+- **WHEN** an archive has the flaw of the Example, and its programs would leave a mark when they are run
+- **THEN** the check refuses it for the reason of the Example, and there is no mark
+
+##### Example: what an archive is refused for
+
+| Flaw | Reason |
+| ---- | ------ |
+| another name beside the two items | a name the launcher does not accept |
+| a link in the application | not only files and directories |
+| another version | the version |
+| signed for this Mac only | the requirement of the launcher |
+
+#### Scenario: The layout is packed
+
+- **WHEN** a layout is packed and a file in it has an extended attribute
+- **THEN** the archive holds the names of the Example
+
+##### Example: what is at the top of an archive
+
+| At the top | Other names |
+| ---------- | ----------- |
+| `che-vpn` and `Che VPN.app` | all of them in the application, and accepted by the launcher; none for the attribute |
+
+#### Scenario: Programs of someone else are to be notarized
+
+- **WHEN** the archive to send holds programs of the Example
+- **THEN** the outcome is the one of the Example
+
+##### Example: what is sent to the notary service
+
+| Programs | Sent |
+| -------- | ---- |
+| signed for this Mac only | no; refused before the notary service is asked, and none of them is run |
+
+#### Scenario: The last step ends
+
+- **WHEN** `.build/dist` holds an archive and its sum, and the last step ends as the Example says
+- **THEN** the directory holds what the Example says
+
+##### Example: what is in the directory of the releases
+
+| The new archive | The directory |
+| --------------- | ------------- |
+| does not pass | the archive and the sum from before, unchanged |
+| passed | the new archive and its own sum |
+
+#### Scenario: The maintainer gives values to make
+
+- **WHEN** `make release-sign DEVELOPER_ID=…` or `make release-notarize NOTARY_PROFILE=…` is run with the value of the Example
+- **THEN** the command gets exactly this value as one argument, and nothing in it is run
+
+##### Example: the values of the maintainer
+
+| Value | Outcome |
+| ----- | ------- |
+| `Developer ID Application: A B (ABC)` | handed on |
+| `a"; touch leaked; "` | handed on |
+| `` `touch leaked` `` | handed on |
+| `a'b` | handed on |
+| empty | refused, and the message names the variable |

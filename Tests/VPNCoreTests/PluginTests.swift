@@ -245,10 +245,13 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(result.status == 0 && result.output == "initialize\n", "\(result.messages)")
     }
 
+    // spectra-scenario: claude-code-plugin / A release does not pass
+    // spectra-scenario: claude-code-plugin / A release does not pass / refused releases
     // spec-example: claude-code-plugin / refused releases
     @Test(arguments: [
-        "download fails", "not an archive", "first check of the names fails",
-        "second check of the names fails", "a name twice", "a name twice, in other letters", "a name with a dot segment",
+        "download fails", "not an archive", "first check of the names fails", "second check of the names fails",
+        "first check of the names ends badly after its count", "second check of the names ends badly after its count",
+        "a name twice", "a name twice, in other letters", "a name with a dot segment",
         "a name with a letter outside ASCII", "extra file", "link inside", "path out of the directory", "program missing",
         "another version inside", "application of another version", "not signed", "signed by someone else", "signed, not notarized",
     ])
@@ -317,6 +320,10 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             // The release is good. Only the one call of grep cannot do its work.
             let call = flaw.hasPrefix("first") ? "-cE" : "-cvE"
             stubs += delivers(archive) + "grep() { [ \"$1\" != \(call) ] || return 2; command grep \"$@\"; }; "
+        case "first check of the names ends badly after its count", "second check of the names ends badly after its count":
+            // It prints the count of a good release, and then fails: the count alone does not say that it looked at all.
+            let call = flaw.hasPrefix("first") ? "-cE" : "-cvE"
+            stubs += delivers(archive) + "grep() { [ \"$1\" != \(call) ] || { echo 0; return 2; }; command grep \"$@\"; }; "
         // unzip gives up when nobody answers its question. Here it does not ask, so that the launcher has to notice.
         case "a name twice", "a name twice, in other letters", "a name with a dot segment", "a name with a letter outside ASCII":
             stubs += delivers(archive) + "unzip() { command unzip -o \"$@\"; }; "
@@ -331,7 +338,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         let result = try home.run(stubs)
         #expect(result.status == 1)
         #expect(result.output.isEmpty)
-        #expect(result.messages.contains("沒有啟動任何版本") && result.messages.contains("手動安裝"))
+        #expect(result.messages.contains("沒有啟動任何版本") && result.messages.contains("手動安裝，但要先有 Swift 工具鏈"))
         if flaw.contains("check of the names") || flaw.hasPrefix("a name") || flaw == "path out of the directory" {
             #expect(result.messages.contains("下載的檔案內容不符"))
         }
@@ -485,6 +492,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("ran").path))
     }
 
+    // spectra-scenario: claude-code-plugin / The files of the plugin are read
+    // spectra-scenario: claude-code-plugin / The files of the plugin are read / contents of the plugin
     // spec-example: claude-code-plugin / contents of the plugin
     @Test func thePluginNamesTheVersionOfThisProgram() throws {
         let plugin = repository.appendingPathComponent("plugin")
@@ -506,6 +515,10 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         let script = try String(contentsOf: launcher, encoding: .utf8)
         #expect(script.firstMatch(of: /\$[A-Za-z_][A-Za-z_0-9]*[^\x00-\x7f]/) == nil)
         #expect(!FileManager.default.fileExists(atPath: plugin.appendingPathComponent("bin").path))
+        // Claude Code copies this directory only: the licence has to be in it.
+        #expect(
+            try Data(contentsOf: plugin.appendingPathComponent("LICENSE"))
+                == Data(contentsOf: repository.appendingPathComponent("LICENSE")))
     }
 
     // spec-example: claude-code-plugin / what the launcher reads from outside
@@ -549,6 +562,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(bad.installed.isEmpty)
     }
 
+    // spectra-scenario: claude-code-plugin / The shell of the person is set up to change commands
+    // spectra-scenario: claude-code-plugin / The shell of the person is set up to change commands / shell settings of the person
     // spec-example: claude-code-plugin / shell settings of the person
     @Test(arguments: ["function", "start file"])
     func shellSettingsDoNotReachTheLauncher(_ setting: String) throws {
@@ -564,6 +579,27 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("read").path))
     }
 
+    // spectra-scenario: claude-code-plugin / The shell of the person is set up to change commands
+    // spectra-scenario: claude-code-plugin / The shell of the person is set up to change commands / shell settings of the person
+    // spec-example: claude-code-plugin / shell settings of the person
+    @Test func shellSettingsDoNotReachALauncherThatTakesTheLock() throws {
+        let home = try Home()
+        // Only the command is missing: the launcher, started as Claude Code starts it, takes the lock and downloads
+        // nothing.
+        try home.install("99.0.0")
+        try FileManager.default.removeItem(at: home.command)
+        defer { _ = try? tool("/usr/bin/pkill", "-f", home.url.path) }
+        func leaves(_ mark: String) -> String { "() { echo x >> \"$HOME/read\"; \(mark); }" }
+        let result = try home.runAsConfigured([
+            "BASH_FUNC_[%%": leaves("return 0"), "BASH_FUNC_kill%%": leaves("return 0"),
+            "BASH_FUNC_sleep%%": leaves("return 0"), "BASH_FUNC_pgrep%%": leaves("return 0"),
+        ])
+        #expect(result.status == 0 && result.output == "SERVING 99.0.0\n", "\(result.messages)")
+        #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("read").path))
+    }
+
+    // spectra-scenario: claude-code-plugin / The shell of the person is set up to change commands
+    // spectra-scenario: claude-code-plugin / The shell of the person is set up to change commands / shell settings of the person
     // spec-example: claude-code-plugin / shell settings of the person
     @Test func shellSettingsDoNotReachTheHolderOfTheLock() throws {
         let home = try Home()
@@ -640,6 +676,48 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             at: home.libexec.appendingPathComponent(inUse), withIntermediateDirectories: true)
         #expect(try home.run(delivers(try home.archive("0.4.0")) + accepts).status == 0)
         #expect(home.installed.filter { $0.hasPrefix(".") } == [inUse])
+    }
+
+    // spectra-scenario: claude-code-plugin / A signal comes between the two links
+    // spectra-scenario: claude-code-plugin / A signal comes between the two links / a signal while the links are changed
+    // spec-example: claude-code-plugin / a signal while the links are changed
+    @Test(arguments: [
+        ("the link of the command was just made", false, false), ("the link of the command was just made", true, false),
+        ("the version was just switched", false, true), ("the version was just switched", true, true),
+    ])
+    func aSignalBetweenTheLinksLeavesOneSoundState(_ when: String, _ installed: Bool, _ active: Bool) throws {
+        let home = try Home()
+        if installed {
+            try home.install("0.3.2")
+            // The command is missing, so that this launcher makes it.
+            try FileManager.default.removeItem(at: home.command)
+        }
+        let archive = try home.archive("0.4.0")
+        // The launcher gets the signal right after the real function returned, before its next line.
+        let name = active ? "switch_to" : "link"
+        let condition = active ? "true" : "[ \"$2\" = \"$CLI\" ]"
+        let stubs = delivers(archive) + accepts
+            + "eval \"real_$(declare -f \(name))\"; "
+            + "\(name)() { real_\(name) \"$@\" || return 1; if \(condition); then kill -TERM $$; fi; }; "
+        let result = try home.run(stubs)
+        #expect(result.status != 0 && result.output.isEmpty, "\(result.messages)")
+        let files = FileManager.default
+        let command = try? files.destinationOfSymbolicLink(atPath: home.command.path)
+        let version = try? files.destinationOfSymbolicLink(atPath: home.active.path)
+        if active {
+            // The new version is in use: its directory and both links stay.
+            #expect(command == home.active.path + "/che-vpn")
+            #expect(version.map { !$0.hasSuffix("0000000000000000") && files.fileExists(atPath: $0) } == true)
+        } else {
+            // Nothing changed: the link of the command is gone again, and so is the directory of the new version.
+            #expect(command == nil)
+            #expect(version?.hasSuffix("0000000000000000") == (installed ? true : nil))
+        }
+        #expect(home.installed.filter { $0.hasPrefix(".") }.isEmpty)
+        #expect(home.installed.filter { $0.hasPrefix("che-vpn-build-") }.count == (active && installed ? 2 : active || installed ? 1 : 0))
+        // And the next launcher starts the version it wants.
+        let next = try home.run(delivers(archive) + accepts)
+        #expect(next.status == 0 && next.output == "SERVING 0.4.0\n", "\(next.messages)")
     }
 
     // spec-example: claude-code-plugin / two launchers install at the same time
@@ -1014,9 +1092,12 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(real.status == 0)
     }
 
+    // spectra-scenario: claude-code-plugin / A launcher is killed
+    // spectra-scenario: claude-code-plugin / A launcher is killed / a launcher is killed
     // spec-example: claude-code-plugin / a launcher is killed
     @Test(arguments: [
         "while it waits for the lock", "while it holds the lock and a program it started hangs",
+        "while it holds the lock and a program that only names its directory runs",
         "while a program it started changes the link",
     ])
     func aKilledLauncherDoesNotKeepTheLock(_ when: String) throws {
@@ -1036,8 +1117,13 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         } else if when.contains("changes the link") {
             // The program that replaces the link is slow: the lock has to wait for it, and the link is then the new one.
             stubs += "mv() { if [ \"$1\" = -fh ] && [ \"$3\" = \"$ACTIVE\" ]; then touch \"$HOME/hung\"; "
-                + "/bin/sh -c '/bin/sleep 5; exec /bin/mv -fh \"$0\" \"$1\"' \"$2\" \"$3\" 3>&- 5<&-; "
+                // Under the name mv, as the launcher starts it, and without the output for the server.
+                + "(exec 3>&- 5<&-; exec -a mv /bin/sh -c '/bin/sleep 5; exec /bin/mv -fh \"$0\" \"$1\"' \"$2\" \"$3\"); "
                 + "else command mv \"$@\"; fi; }; "
+        } else if when.contains("only names its directory") {
+            // Such as a program that watches the directory: it moves nothing into place.
+            stubs += "links_are_ours() { [ -z \"$HOLDER\" ] || { touch \"$HOME/hung\"; "
+                + "/bin/sh -c '/bin/sleep \(marker); :' \"$WORK/release.zip\" 3>&-; }; }; "
         } else {
             // A program that keeps running, with everything the launcher gives it, after the launcher is gone.
             // Not the output for the server, which this test reads to its end.

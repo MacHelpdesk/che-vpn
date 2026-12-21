@@ -21,18 +21,22 @@ install:
 	swift build -c release
 	.build/release/che-vpn-package stage --install
 
-# A release, in three steps. Only the second one sends anything away: the programs go to the notary service of Apple.
+# A release, in three steps. All of them ask Apple for something: a time stamp, the notarization, the ticket. Only the
+# second one uploads the programs.
 #   DEVELOPER_ID    the Developer ID Application identity of the publisher, as codesign takes it
 #   NOTARY_PROFILE  the name of the notarytool profile in the keychain
+# Handed on in the environment, not written into the text of the commands: the shell would read quotes in them.
+export DEVELOPER_ID
+export NOTARY_PROFILE
 release-sign:
-	@test -n "$(DEVELOPER_ID)" || { echo "請設定 DEVELOPER_ID（Developer ID Application 憑證）。" >&2; exit 1; }
+	@test -n "$$DEVELOPER_ID" || { echo "請設定 DEVELOPER_ID（Developer ID Application 憑證）。" >&2; exit 1; }
 	$(UNIVERSAL)
-	"$$($(UNIVERSAL) --show-bin-path)/che-vpn-package" release-sign --identity "$(DEVELOPER_ID)" \
+	"$$($(UNIVERSAL) --show-bin-path)/che-vpn-package" release-sign --identity "$$DEVELOPER_ID" \
 		--products "$$($(UNIVERSAL) --show-bin-path)"
 
 release-notarize:
-	@test -n "$(NOTARY_PROFILE)" || { echo "請設定 NOTARY_PROFILE（鑰匙圈裡的公證設定名稱）。" >&2; exit 1; }
-	"$$($(UNIVERSAL) --show-bin-path)/che-vpn-package" release-notarize --profile "$(NOTARY_PROFILE)"
+	@test -n "$$NOTARY_PROFILE" || { echo "請設定 NOTARY_PROFILE（鑰匙圈裡的公證設定名稱）。" >&2; exit 1; }
+	"$$($(UNIVERSAL) --show-bin-path)/che-vpn-package" release-notarize --profile "$$NOTARY_PROFILE"
 
 release-finish:
 	"$$($(UNIVERSAL) --show-bin-path)/che-vpn-package" release-finish

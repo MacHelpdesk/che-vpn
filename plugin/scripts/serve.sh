@@ -44,29 +44,33 @@ REAL=""
 TARGET=""
 MOVED=""
 MADE=""
+WANTED=""
 
 say() { printf 'che-vpn: %s\n' "$1" >&2; }
 fail() {
     say "$1"
-    say "沒有啟動任何版本。手動安裝的方式見 https://github.com/$REPO#安裝與第一次使用"
+    say "沒有啟動任何版本。也可以手動安裝，但要先有 Swift 工具鏈與 Xcode 命令列工具，見 https://github.com/$REPO#安裝與第一次使用"
     exit 1
 }
+# True when the version that this launcher wanted is in its place and the active one. Asked of the disk, not of a note
+# that the launcher makes for itself: a signal can come between a change and the note about it.
+in_use() { [ -n "$WANTED" ] && [ -d "$WANTED" ] && linked "$ACTIVE" && [ "$TARGET" = "$WANTED" ]; }
 cleanup() {
     [ -z "$DOWNLOAD" ] || kill "$DOWNLOAD" 2>/dev/null
-    # Put in place by this launcher and not in use: the link after that failed. Before the lock is given up.
-    # Out of its place in one step: a part of it that stayed would stop the next start.
-    if [ -n "$MOVED" ] && ! { linked "$ACTIVE" && [ "$TARGET" = "$MOVED" ]; }; then
-        mv "$MOVED" "$WORK/failed" 2>/dev/null || rm -rf "$MOVED"
+    if ! in_use; then
+        # Put in place by this launcher and not in use: the link after that failed. Before the lock is given up.
+        # Out of its place in one step: a part of it that stayed would stop the next start.
+        [ -z "$MOVED" ] || mv "$MOVED" "$WORK/failed" 2>/dev/null || rm -rf "$MOVED"
+        # The link of the command that this launcher made, for a version that did not become active.
+        if [ -n "$MADE" ] && linked "$CLI" && [ "$TARGET" = "$ACTIVE/che-vpn" ]; then rm -f "$CLI"; fi
     fi
-    # The link of the command that this launcher made, for a version that did not become active.
-    [ -z "$MADE" ] || rm -f "$CLI"
     if [ -n "$HOLDER" ]; then
         kill "$HOLDER" 2>/dev/null
         wait "$HOLDER" 2>/dev/null
     fi
     # Also ends what holds the lock for the case that it is not gone yet.
     [ -z "$WORK" ] || rm -rf "$WORK"
-    DOWNLOAD="" MOVED="" MADE="" HOLDER="" WORK=""
+    DOWNLOAD="" MOVED="" MADE="" WANTED="" HOLDER="" WORK=""
 }
 # Left by a launcher that was killed and could not clean up. Its process number is in the name.
 remove_leftovers() {
@@ -117,18 +121,25 @@ read_link() { # link
     TARGET="$(readlink -n "$1" && printf x)" && TARGET="${TARGET%x}" && [ -n "$TARGET" ]
 }
 
+# True when no line of the names matches: grep then prints 0 and ends with 1. As bytes: with a language set, grep does
+# not see a name that is not valid text. Both are asked for: a grep that cannot run prints no 0, and one that fails
+# after it printed its count has not looked at everything.
+no_name() { # grep options pattern names
+    local count status
+    count="$(LC_ALL=C grep "$1" "$2" <<<"$3")"
+    status=$?
+    [ "$count" = 0 ] && [ "$status" -eq 1 ]
+}
+
 # Only the two expected items, and nothing that points elsewhere. The permissions are set here: those in the archive
 # are not covered by any signature, and one of these programs is later run with administrator rights.
 unpack() { # file directory
     local names others programs twice
     programs="$2/Che VPN.app/Contents/MacOS"
     names="$(zipinfo -1 "$1" 2>/dev/null)" || return 1
-    # As bytes: with a language set, grep does not see a name that is not valid text. Counted: a grep that cannot
-    # run, or a list it cannot read, prints no 0 and refuses the archive.
-    [ "$(LC_ALL=C grep -cE '^/|(^|/)\.\.?(/|$)' <<<"$names")" = 0 ] || return 1
+    no_name -cE '^/|(^|/)\.\.?(/|$)' "$names" || return 1
     # Only the letters of the names of the release: two names that differ elsewhere could be one name on the disk.
-    [ "$(LC_ALL=C grep -cvE '^(che-vpn|Che VPN\.app(/[A-Za-z0-9._+-][A-Za-z0-9 ._+-]*)*/?)$' <<<"$names")" = 0 ] ||
-        return 1
+    no_name -cvE '^(che-vpn|Che VPN\.app(/[A-Za-z0-9._+-][A-Za-z0-9 ._+-]*)*/?)$' "$names" || return 1
     # One name for two items: unzip would ask which to keep. The disk may not tell capital letters from small ones.
     twice="$(LC_ALL=C sed 's#/$##' <<<"$names" | LC_ALL=C sort -f | LC_ALL=C uniq -di)" && [ -z "$twice" ] || return 1
     # -N: no access rules either, which a new file can take over from the directory above it.
@@ -303,8 +314,9 @@ link() { # target link
 }
 
 # One launcher at a time changes the installation. The lock is held by a process that watches this launcher: it ends
-# soon after the launcher does, however that ends, but not while a program started with a name in the working directory
-# runs, as mv does when it moves something into place. A program that does not, and hangs, cannot keep the lock.
+# soon after the launcher does, however that ends, but not while an mv or ln of this account that was started with a
+# name in the working directory runs: these two put things into place. Any other program cannot keep the lock, also when
+# it hangs, belongs to someone else or only names that directory.
 # It also ends when the working directory is gone, as the server keeps the process number of this launcher.
 # bash -p: a function in the environment could stand in for kill or the test.
 lock() {
@@ -312,8 +324,10 @@ lock() {
     pattern="$(printf '%s/' "$WORK" | LC_ALL=C sed 's/[][\.*^$()+?{}|]/\\&/g')" && [ -n "$pattern" ] || return 2
     lockf -s -k -t 60 "$BASE/.che-vpn-install.lock" /bin/bash -p -c \
         ': >"$0/held"
-        while { [ -e "$0/held" ] && kill -0 "$1"; } || pgrep -f -- "$2" >/dev/null; do sleep 0.2; done 2>/dev/null' \
-        "$WORK" "$$" "$pattern" 3>&- 5<&- &
+        while { [ -e "$0/held" ] && kill -0 "$1"; } || pgrep -u "$3" -f -- "^(mv|ln) .*$2" >/dev/null; do
+            sleep 0.2
+        done 2>/dev/null' \
+        "$WORK" "$$" "$pattern" "$(id -u)" 3>&- 5<&- &
     HOLDER=$!
     for ((tries = 0; tries < 700; tries++)); do
         [ ! -e "$WORK/held" ] || return 0
@@ -329,10 +343,12 @@ lock() {
 }
 
 # The link of the command, when it is missing. It leads through the link of the version, so it changes nothing by
-# itself, and is made before the version can be reached at all.
+# itself, and is made before the version can be reached at all. Noted before it is made: a signal right after it would
+# else leave it behind. cleanup looks at the link itself.
 make_command() {
     [ ! -L "$CLI" ] || return 0
-    link "$ACTIVE/che-vpn" "$CLI" && MADE=yes
+    MADE=yes
+    link "$ACTIVE/che-vpn" "$CLI"
 }
 # Makes the directory the active version: replacing this one link is the moment at which everything changes.
 # Links left over can lead to it already.
@@ -379,6 +395,7 @@ install_release() { # version
     # Another launcher may have installed this version or a newer one meanwhile. That one stays.
     present="$(program_version "$ACTIVE/che-vpn")"
     if [ -n "$present" ] && ! older "$present" "$1"; then
+        if linked "$ACTIVE"; then WANTED="$TARGET"; fi
         make_command || fail "無法更新連結。"
         MADE=""
         return
@@ -387,10 +404,11 @@ install_release() { # version
     make_command || fail "無法建立 ${CLI}，沒有改變使用中的版本。"
     if [ ! -e "$destination" ] && [ ! -L "$destination" ]; then
         # It passed every check where it was. Moving it in the same directory changes nothing in it.
-        MOVED="$destination"
+        MOVED="$destination" WANTED="$destination"
         mv "$WORK/package" "$destination" || fail "無法放到安裝目錄。"
     else
         accept "$destination" "$1" || fail "$destination 已存在，而且不能使用。請移除後再試。"
+        WANTED="$destination"
     fi
     switch_to "$destination" || fail "無法更新連結，沒有改變使用中的版本。"
     MOVED="" MADE=""

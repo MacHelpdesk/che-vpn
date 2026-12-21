@@ -26,6 +26,15 @@ package enum Links {
         return head.isEmpty ? "/" : String(head)
     }
 
+    /// The name of the directory of a version: `che-vpn-build-` and sixteen hexadecimal digits, as the launcher of the
+    /// plugin asks for it. A directory with another name belongs to someone else, also when it begins like that.
+    package static func isBuild(_ name: String) -> Bool {
+        let lead = "che-vpn-build-".utf8
+        let digits = name.utf8.dropFirst(lead.count)
+        return name.utf8.starts(with: lead) && digits.count == 16
+            && digits.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
+    }
+
     /// Makes `destination` a link to `target` in one step. A file is never replaced, and a link only when
     /// `permitted` says that what it holds was put there by an installation of Che VPN.
     package static func put(_ destination: String, to target: String, permitted: (String) -> Bool) throws {
@@ -62,6 +71,8 @@ package enum Installation {
     ) throws -> String {
         let files = FileManager.default
         let home = tidy(home)
+        // As the launcher does. An empty or relative one would make links that lead from where they are.
+        guard home.hasPrefix("/"), home.contains(where: { $0 != "/" }) else { throw Refusal("沒有設定家目錄。") }
         let base = home + "/.local/libexec"
         let destination = base + "/" + root.lastPathComponent
         let active = base + "/che-vpn"
@@ -71,7 +82,7 @@ package enum Installation {
         if !files.fileExists(atPath: destination) { try files.copyItem(atPath: root.path, toPath: destination) }
         try check(URL(fileURLWithPath: destination))
         try Links.put(active, to: destination) {
-            Links.same(Links.parent($0), base) && Links.name($0).hasPrefix("che-vpn-build-")
+            Links.same(Links.parent($0), base) && Links.isBuild(Links.name($0))
         }
         try Links.put(command, to: active + "/che-vpn") { Links.same($0, active + "/che-vpn") }
         return command
