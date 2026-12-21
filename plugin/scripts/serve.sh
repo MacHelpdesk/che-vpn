@@ -56,6 +56,8 @@ fail() {
 # that the launcher makes for itself: a signal can come between a change and the note about it.
 in_use() { [ -n "$WANTED" ] && [ -d "$WANTED" ] && linked "$ACTIVE" && [ "$TARGET" = "$WANTED" ]; }
 cleanup() {
+    # A second signal does not stop it halfway. The caller takes this back before the server starts.
+    trap '' HUP INT TERM PIPE
     [ -z "$DOWNLOAD" ] || kill "$DOWNLOAD" 2>/dev/null
     if ! in_use; then
         # Put in place by this launcher and not in use: the link after that failed. Before the lock is given up.

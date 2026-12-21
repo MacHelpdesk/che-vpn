@@ -684,6 +684,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
     @Test(arguments: [
         ("the link of the command was just made", false, false), ("the link of the command was just made", true, false),
         ("the version was just switched", false, true), ("the version was just switched", true, true),
+        ("the link of the command was just made, and again during the cleaning", true, false),
+        ("the new version was just put in its place, and again during the cleaning", true, false),
     ])
     func aSignalBetweenTheLinksLeavesOneSoundState(_ when: String, _ installed: Bool, _ active: Bool) throws {
         let home = try Home()
@@ -696,9 +698,17 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         // The launcher gets the signal right after the real function returned, before its next line.
         let name = active ? "switch_to" : "link"
         let condition = active ? "true" : "[ \"$2\" = \"$CLI\" ]"
-        let stubs = delivers(archive) + accepts
-            + "eval \"real_$(declare -f \(name))\"; "
-            + "\(name)() { real_\(name) \"$@\" || return 1; if \(condition); then kill -TERM $$; fi; }; "
+        var stubs = delivers(archive) + accepts
+        if when.hasPrefix("the new version was just put") {
+            stubs += "mv() { command mv \"$@\" || return 1; if [ \"$1\" = \"$WORK/package\" ]; then kill -TERM $$; fi; }; "
+        } else {
+            stubs += "eval \"real_$(declare -f \(name))\"; "
+                + "\(name)() { real_\(name) \"$@\" || return 1; if \(condition); then kill -TERM $$; fi; }; "
+        }
+        if when.hasSuffix("during the cleaning") {
+            // The person presses the keys twice.
+            stubs += "eval \"real_$(declare -f in_use)\"; in_use() { kill -INT $$; real_in_use; }; "
+        }
         let result = try home.run(stubs)
         #expect(result.status != 0 && result.output.isEmpty, "\(result.messages)")
         let files = FileManager.default
