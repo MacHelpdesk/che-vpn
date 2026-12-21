@@ -42,16 +42,19 @@ package enum Layout {
                 let directory = project.appendingPathComponent("Sources").appendingPathComponent(module)
                 var sources = 0
                 let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey]
-                let found = files.enumerator(at: directory, includingPropertiesForKeys: Array(keys))
+                var unread: Error?
+                let found = files.enumerator(
+                    at: directory, includingPropertiesForKeys: Array(keys), errorHandler: { unread = $1; return false })
                 while let file = found?.nextObject() as? URL {
                     guard ["swift", "c", "h"].contains(file.pathExtension) else { continue }
                     let values = try file.resourceValues(forKeys: keys)
-                    guard values.isRegularFile == true, let changed = values.contentModificationDate else { continue }
-                    newest = max(newest, changed)
+                    guard values.isRegularFile == true else { continue }
+                    // One without a date counts as new.
+                    newest = max(newest, values.contentModificationDate ?? .distantFuture)
                     sources += 1
                 }
                 // Without a source there is nothing to compare with, and any old program would pass.
-                guard sources > 0 else { throw Refusal("找不到 Sources/\(module) 的原始碼。") }
+                guard sources > 0, unread == nil else { throw Refusal("找不到 Sources/\(module) 的原始碼。") }
             }
             let built = products.appendingPathComponent(program)
             let values = try? built.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])

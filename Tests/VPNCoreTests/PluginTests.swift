@@ -686,8 +686,6 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(home.installed.filter { $0.hasPrefix(".") } == [inUse])
     }
 
-    // spectra-scenario: claude-code-plugin / A signal comes between the two links
-    // spectra-scenario: claude-code-plugin / A signal comes between the two links / a signal while the links are changed
     // spec-example: claude-code-plugin / an installation is interrupted
     @Test func aSignalRightAfterTheDownloadBeganEndsItToo() throws {
         let home = try Home()
@@ -704,6 +702,19 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
     }
 
     // spec-example: claude-code-plugin / a check that fails after its result
+    @Test func anAccountNumberThatIsNotCertainIsNone() throws {
+        // id is asked when the script is read, before the stubs: it stands in the environment here, which bash takes
+        // without -p.
+        let home = try Home()
+        try home.install("0.4.0")
+        let result = try home.execute(
+            "/bin/bash", ["-c", ". \"$1\"; main", "test", launcher.path],
+            environment: ["BASH_FUNC_id%%": "() { command id \"$@\"; return 1; }"])
+        #expect(result.status == 1 && result.output.isEmpty)
+        #expect(result.messages.contains("無法確認使用者的帳號"), "\(result.messages)")
+    }
+
+    // spec-example: claude-code-plugin / a check that fails after its result
     @Test(arguments: ["sort", "awk", "find"]) func aCheckThatFailsAfterItsResultCountsAsFailed(_ name: String) throws {
         let home = try Home()
         try home.install("0.4.0")
@@ -714,6 +725,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(result.messages.contains("其他帳號可以改寫"), "\(result.messages)")
     }
 
+    // spectra-scenario: claude-code-plugin / A signal comes between the two links
+    // spectra-scenario: claude-code-plugin / A signal comes between the two links / a signal while the links are changed
     // spec-example: claude-code-plugin / a signal while the links are changed
     @Test(arguments: [
         ("the link of the command was just made", false, false), ("the link of the command was just made", true, false),
@@ -1275,10 +1288,17 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         let killed = try home.run(stubs)
         #expect(killed.status != 0 && killed.output.isEmpty)
         #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: home.command.path)) != nil)
-        #expect(home.installed.filter { $0.hasPrefix("che-vpn-build-") }.count == (moved ? 1 : 0))
+        let builds = home.installed.filter { $0.hasPrefix("che-vpn-build-") }
+        #expect(builds.count == (moved ? 1 : 0))
+        func file(_ name: String) throws -> Int? {
+            try FileManager.default.attributesOfItem(atPath: home.libexec.path + "/" + name)[.systemFileNumber] as? Int
+        }
+        let before = try builds.first.map(file)
         let next = try home.run(delivers(archive) + accepts)
         #expect(next.status == 0 && next.output == "SERVING 0.4.0\n", "\(next.messages)")
         #expect(home.installed.filter { $0.hasPrefix("che-vpn-build-") }.count == 1)
+        // The same directory, not another one with its name.
+        if moved { #expect(try before == file(builds[0])) }
         #expect(home.installed.filter { $0.hasPrefix(".") }.isEmpty)
     }
 

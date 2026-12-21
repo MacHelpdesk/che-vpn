@@ -36,6 +36,8 @@ BASE="$PERSON/.local/libexec"
 ACTIVE="$BASE/che-vpn"
 CLI="$PERSON/.local/bin/che-vpn"
 DIGITS='[0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
+# The number of the person's account. Asked for once, so that one place can see whether the answer is one.
+ME="$(id -u)" && [[ "$ME" =~ ^[0-9]+$ ]] || ME=""
 WORK=""
 DOWNLOAD=""
 HOLDER=""
@@ -68,7 +70,10 @@ cleanup() {
         # Out of its place in one step: a part of it that stayed would stop the next start.
         [ -z "$MOVED" ] || mv "$MOVED" "$WORK/failed" 2>/dev/null || rm -rf "$MOVED"
         # The link of the command that this launcher made, for a version that did not become active.
-        if [ -n "$MADE" ] && linked "$CLI" && [ "$TARGET" = "$ACTIVE/che-vpn" ]; then rm -f "$CLI"; fi
+        # With mv as well: the lock waits for it, should this launcher be killed meanwhile.
+        if [ -n "$MADE" ] && linked "$CLI" && [ "$TARGET" = "$ACTIVE/che-vpn" ]; then
+            mv "$CLI" "$WORK/command" 2>/dev/null || rm -f "$CLI"
+        fi
     fi
     if [ -n "$HOLDER" ]; then
         kill "$HOLDER" 2>/dev/null
@@ -90,7 +95,7 @@ remove_leftovers() {
 }
 
 system_version() { sw_vers -productVersion; }
-user_id() { id -u; }
+user_id() { printf '%s' "$ME"; }
 
 wanted_version() { plutil -extract version raw -o - "$PLUGIN/.claude-plugin/plugin.json" 2>/dev/null; }
 
@@ -215,7 +220,7 @@ private_to_person() { # path [find option...]
     local path="$1" others disks
     shift
     [ ! -L "$path" ] && keeps_owners "$path" || return 1
-    others="$(find "$path" "$@" \( ! -user "$(id -u)" -o -perm +022 -o -type l \))" && [ -z "$others" ] &&
+    others="$(find "$path" "$@" \( ! -user "$ME" -o -perm +022 -o -type l \))" && [ -z "$others" ] &&
         no_rule_lets_others_write "$path" "$@" || return 1
     # All on the disk that was checked: another one mounted inside would not be.
     disks="$(find "$path" "$@" -exec stat -f %d {} +)" && [ -n "$disks" ] &&
@@ -226,7 +231,7 @@ private_to_person() { # path [find option...]
 holds_its_items() { # directory
     local found seen
     for seen in ${SEEN[@]+"${SEEN[@]}"}; do [ "$seen" != "$1" ] || return 0; done
-    found="$(find "$1" -maxdepth 0 \( \( ! -user "$(id -u)" ! -user 0 \) -o \( -perm +022 ! -perm -1000 \) \))" &&
+    found="$(find "$1" -maxdepth 0 \( \( ! -user "$ME" ! -user 0 \) -o \( -perm +022 ! -perm -1000 \) \))" &&
         [ -z "$found" ] && keeps_owners "$1" && no_rule_lets_others_write "$1" -maxdepth 0 && SEEN+=("$1")
 }
 # Walks the path from the root as the system does, through every link on it, and checks each directory that is passed:
@@ -249,7 +254,7 @@ walk() { # absolute path
         esac
         holds_its_items "${here:-/}" || return 1
         if [ -L "$here/$name" ]; then
-            owner="$(stat -f %u "$here/$name")" && { [ "$owner" = "$(id -u)" ] || [ "$owner" = 0 ]; } || return 1
+            owner="$(stat -f %u "$here/$name")" && { [ "$owner" = "$ME" ] || [ "$owner" = 0 ]; } || return 1
             read_link "$here/$name" && ((++links <= 20)) || return 1
             rest="/$TARGET$rest"
             [ "${TARGET#/}" = "$TARGET" ] || here=""
@@ -339,7 +344,7 @@ lock() {
         # What the launcher started last may not have its name yet.
         sleep 1
         while pgrep -u "$3" -f -- "^(mv|ln) .*$2" >/dev/null; do sleep 0.2; done' \
-        "$WORK" "$$" "$pattern" "$(id -u)" 3>&- 5<&- &
+        "$WORK" "$$" "$pattern" "$ME" 3>&- 5<&- &
     HOLDER=$!
     set +m
     for ((tries = 0; tries < 700; tries++)); do
@@ -436,7 +441,8 @@ main() {
     # And so is standard input: a tool that reads would take the messages of Claude Code away from the server.
     exec 3>&1 1>&2 5<&0 </dev/null
     [ "$PERSON" != / ] && [ -d "$PERSON" ] || fail "沒有設定家目錄。"
-    person="$(user_id)" && [ "$person" != 0 ] || fail "請不要以系統管理員身分執行。"
+    person="$(user_id)" && [ -n "$person" ] || fail "無法確認使用者的帳號。"
+    [ "$person" != 0 ] || fail "請不要以系統管理員身分執行。"
     system="$(system_version 2>/dev/null)" && [[ "$system" =~ ^([0-9]+)(\.|$) ]] && ((BASH_REMATCH[1] >= 14)) ||
         fail "需要 macOS 14 以上。"
     wanted="$(wanted_version)" && [[ "$wanted" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "讀不到 plugin 的版本。"

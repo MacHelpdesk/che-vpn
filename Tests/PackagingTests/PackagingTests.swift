@@ -165,6 +165,12 @@ private func signature(_ item: URL) throws -> String {
     #expect(try Layout.digest(URL(fileURLWithPath: copy)) == Layout.digest(artifact))
     #expect(try files.destinationOfSymbolicLink(atPath: home + "/.local/libexec/che-vpn") == copy)
     #expect(try files.destinationOfSymbolicLink(atPath: command) == home + "/.local/libexec/che-vpn/che-vpn")
+    // Without a home directory in the environment nothing is installed, also not beside the sources.
+    let homeless = try Tool.result(
+        built.appendingPathComponent("che-vpn-package").path, ["stage", "--install", "--products", built.path],
+        directory: project, environment: ["HOME": "", "PATH": "/usr/bin:/bin"])
+    #expect(homeless.status == 1 && homeless.messages == "沒有設定家目錄。\n", "\(homeless.messages)")
+    #expect(!files.fileExists(atPath: project.path + "/.local"))
     let version = try Tool.run(built.appendingPathComponent("che-vpn").path, ["--version"]).text
     #expect(try Tool.run(command, ["--version"]).text == version)
 }
@@ -205,6 +211,7 @@ func theHomeDirectoryIsWrittenAsTheLauncherReadsIt(given: String, written: Strin
     let home = relative ? String(place.dropFirst()) : given.replacingOccurrences(of: "H", with: place)
     guard let written else {
         #expect(throws: Refusal("沒有設定家目錄。")) { try installed(scratch, home: home, at: place) }
+        #expect(!FileManager.default.fileExists(atPath: Installation.tidy(home) + "/.local"))
         return
     }
     let expected = written.replacingOccurrences(of: "H", with: place)
@@ -243,15 +250,19 @@ func aLinkIsReplacedOnlyWhenItBelongsToAnInstallation(place: String, before: Str
         try files.createDirectory(atPath: directory, withIntermediateDirectories: true)
     }
     let held = before.replacingOccurrences(of: "BASE", with: base)
+    func item() -> Int? { (try? files.attributesOfItem(atPath: link))?[.systemFileNumber] as? Int }
     switch before {
     case "nothing": break
     case "a file": try Data("kept".utf8).write(to: URL(fileURLWithPath: link))
     default: try files.createSymbolicLink(atPath: link, withDestinationPath: held)
     }
+    let old = item()
     if replaced {
         #expect(try installed(scratch, home: home, at: home).hasSuffix("/che-vpn-build-2222222222222222"))
         #expect(
             try files.destinationOfSymbolicLink(atPath: home + "/.local/bin/che-vpn") == base + "/che-vpn/che-vpn")
+        // Another link, also where it leads to the same place as before.
+        #expect(item() != nil && item() != old)
     } else {
         let kind = before == "a file" ? "檔案" : "連結"
         #expect(throws: Refusal("保留原有\(kind)，未覆寫 \(link)")) { try installed(scratch, home: home, at: home) }
@@ -435,6 +446,24 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
     #expect(!scratch.remains("ran"))
 }
 
+// spec-example: packaging / what an archive is refused for
+@Test func nothingIsRunBeforeTheNotarizationIsKnown() throws {
+    let scratch = try Scratch()
+    let archive = scratch.url.appendingPathComponent("release.zip")
+    try Release.pack(try markedLayout(scratch, signing: .developerID("-")), to: archive)
+    // Counts as signed here, and is not notarized.
+    #expect(throws: Refusal("not notarized")) {
+        try Release.verify(
+            archive: archive, version: "9.8.7", signed: { _ in }, notarized: { _ in throw Refusal("not notarized") })
+    }
+    #expect(!scratch.remains("ran"))
+    // The mark does appear when the programs are run: the check of the layout does that, and refuses these.
+    #expect(throws: Refusal.self) {
+        try Release.verify(archive: archive, version: "9.8.7", signed: { _ in }, notarized: { _ in })
+    }
+    #expect(scratch.remains("ran"))
+}
+
 // spectra-scenario: packaging / The layout is packed
 // spectra-scenario: packaging / The layout is packed / what is at the top of an archive
 // spec-example: packaging / what is at the top of an archive
@@ -516,6 +545,15 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
     let digest = try Tool.run("/usr/bin/shasum", ["-a", "256", archive.path]).text.prefix(64)
     #expect(try String(contentsOf: sum, encoding: .utf8) == digest + "  che-vpn-9.8.7-macos.zip\n")
     #expect(try FileManager.default.contentsOfDirectory(atPath: output.path).count == 2)
+    // The sum cannot be moved away: the archive stays as well.
+    let held = try Data(contentsOf: archive)
+    try Tool.run("/usr/bin/chflags", ["uchg", sum.path])
+    #expect(throws: Refusal("無法換掉 \(sum.path)")) {
+        try Release.finish(project: project, work: scratch.url, staple: { _ in }, check: { _, _ in })
+    }
+    try Tool.run("/usr/bin/chflags", ["nouchg", sum.path])
+    #expect(try Data(contentsOf: archive) == held)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: output.path).count == 2)
     // Something that cannot be replaced is in the place of the archive: the sum beside it stays.
     try FileManager.default.removeItem(at: archive)
     try FileManager.default.createDirectory(at: archive.appendingPathComponent("kept"), withIntermediateDirectories: true)
@@ -586,9 +624,13 @@ func theValuesOfTheMaintainerReachTheProgramAsTheyAre(value: String) throws {
     try Data().write(to: scratch.url.appendingPathComponent("Package.swift"))
     // The programs of this build are for one kind of Mac only: the refusal says that they were found where --products
     // says, and so that the identity did not take its place.
-    let ran = try Tool.result(
-        built.appendingPathComponent("che-vpn-package").path,
-        ["release-sign", "--identity", "--products", "--products", built.path], directory: scratch.url)
-    #expect(ran.status == 1)
-    #expect(ran.messages == "che-vpn 不是 arm64 加 x86_64 的通用執行檔。請用 make release-sign 建置。\n", "\(ran.messages)")
+    func sign(_ options: String...) throws -> String {
+        try Tool.result(
+            built.appendingPathComponent("che-vpn-package").path, ["release-sign"] + options, directory: scratch.url).messages
+    }
+    let found = "che-vpn 不是 arm64 加 x86_64 的通用執行檔。請用 make release-sign 建置。\n"
+    #expect(try sign("--identity", "--products", "--products", built.path) == found)
+    #expect(try sign("--products", built.path, "--identity", "--products") == found)
+    // And the other way round: the programs are looked for in a directory with the name of an option.
+    #expect(try sign("--products", "--identity", "--identity", "-").contains("/--identity/che-vpn"))
 }

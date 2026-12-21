@@ -89,7 +89,8 @@ package enum Release {
     static func unpacked(_ archive: URL, _ body: (URL) throws -> Void) throws {
         guard accepted(names: try names(in: archive)) else { throw Refusal("發布檔裡有啟動程式不接受的名稱。") }
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-release-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: scratch) }
         try Tool.run("/usr/bin/unzip", ["-q", archive.path, "-d", scratch.path], environment: plain)
         guard try plainItems(scratch) else { throw Refusal("發布檔裡有連結或其他不是檔案的項目。") }
@@ -98,12 +99,15 @@ package enum Release {
 
     /// Checks an archive as it will be downloaded. Needs the network, but no certificate: a published release can be
     /// checked by anybody.
-    package static func verify(archive: URL, version: String, team: String = team) throws {
+    package static func verify(
+        archive: URL, version: String, signed: (URL) throws -> Void = { try verifySigned($0) },
+        notarized: (URL) throws -> Void = verifyNotarized
+    ) throws {
         try unpacked(archive) { root in
             guard try self.version(root) == version else { throw Refusal("發布檔裡的版本不是 \(version)。") }
             // Who signed it comes first: nothing in it is run before that, as in the launcher.
-            try verifySigned(root, team: team)
-            try verifyNotarized(root)
+            try signed(root)
+            try notarized(root)
             try BundleCheck.run(root)
         }
     }
@@ -154,7 +158,8 @@ package enum Release {
             at: own, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: own) }
         let archive = own.appendingPathComponent("submission.zip")
-        try FileManager.default.copyItem(at: work.appendingPathComponent("submission.zip"), to: archive)
+        // The bytes, not a copy of what may be a link.
+        try Data(contentsOf: work.appendingPathComponent("submission.zip")).write(to: archive)
         try unpacked(archive, signed)
         let answer = try submit(archive, profile)
         guard answer.status == 0, accepted(answer: answer.text) else {
@@ -181,7 +186,9 @@ package enum Release {
         let root = work.appendingPathComponent("package")
         try staple(Layout.application(root))
         let version = try self.version(root)
-        let archive = work.appendingPathComponent("unchecked.zip")
+        // Under a name of its own: a tool that a killed step left running writes to another one.
+        let archive = work.appendingPathComponent("unchecked-\(UUID().uuidString).zip")
+        defer { try? FileManager.default.removeItem(at: archive) }
         try pack(root, to: archive)
         try check(archive, version)
         return try publish(archive, as: name(version), into: project.appendingPathComponent(".build/dist"))
@@ -195,12 +202,14 @@ package enum Release {
         try files.createDirectory(at: output, withIntermediateDirectories: true)
         let target = output.appendingPathComponent(name)
         let sum = output.appendingPathComponent(name + ".sha256")
-        let before = output.appendingPathComponent("." + name + ".sha256.before")
-        let next = output.appendingPathComponent("." + name + ".sha256.next")
+        let own = "." + name + "." + UUID().uuidString
+        let before = output.appendingPathComponent(own + ".before")
+        let next = output.appendingPathComponent(own + ".next")
         defer { for item in [before, next] { try? files.removeItem(at: item) } }
         // Everything that can go wrong with the new sum goes wrong here, while nothing has changed.
         try Data((try digest(archive) + "  " + name + "\n").utf8).write(to: next)
         let kept = rename(sum.path, before.path) == 0
+        guard kept || errno == ENOENT else { throw Refusal("無法換掉 \(sum.path)") }
         guard rename(archive.path, target.path) == 0 else {
             if kept { _ = rename(before.path, sum.path) }
             throw Refusal("無法放到 \(target.path)")

@@ -4,10 +4,12 @@ import Foundation
 /// launcher of the plugin compares them the same way.
 package enum Links {
     /// A path with two slashes at the start is the same as with one, as the plugin writes it. A path without a slash
-    /// at the start is relative to the link, and so another place.
+    /// at the start is relative to the link, and so another place. Compared byte by byte, as the launcher does: to Swift
+    /// an accented letter is equal to the letter with the accent after it.
     package static func same(_ a: String, _ b: String) -> Bool {
-        guard a.hasPrefix("/"), b.hasPrefix("/") else { return a == b }
-        return "/" + a.drop { $0 == "/" } == "/" + b.drop { $0 == "/" }
+        let slash = UInt8(ascii: "/")
+        guard a.utf8.first == slash, b.utf8.first == slash else { return a.utf8.elementsEqual(b.utf8) }
+        return a.utf8.drop { $0 == slash }.elementsEqual(b.utf8.drop { $0 == slash })
     }
 
     static func trimmed(_ path: String) -> Substring {
