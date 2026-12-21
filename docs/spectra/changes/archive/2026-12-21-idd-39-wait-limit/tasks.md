@@ -8,4 +8,4 @@
 ## 2. Text and checks
 
 - [x] 2.1 [after: 1.2] CHANGELOG.md names the new message, the usage line and the change of the output stream; verification: content review against the proposal.
-- [ ] 2.2 [after: 2.1] `make test` passes on the branch; verification: its exit status is 0.
+- [x] 2.2 [after: 2.1] `make test` passes on the branch; verification: its exit status is 0.
