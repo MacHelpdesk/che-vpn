@@ -9,4 +9,4 @@
 
 - [x] 2.1 An account that is not certain stops the launcher; test with the marker `spec-example: claude-code-plugin / a check that fails after its result`. Requirement: The launcher replaces only what Che VPN installed.
 - [x] 2.2 A killed launcher; tests with the marker `spec-example: claude-code-plugin / a launcher is killed`. Same requirement.
-- [ ] 2.3 [after: 1.1] `make test` passes on the branch; verification: its exit status is 0.
+- [x] 2.3 [after: 1.1] `make test` passes on the branch; verification: its exit status is 0.

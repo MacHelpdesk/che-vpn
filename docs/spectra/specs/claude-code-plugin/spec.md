@@ -402,10 +402,11 @@ No executable check: that a program of another account does not keep the lock ne
 | `sort` |
 | `awk` |
 | `find` |
+| `id`, which tells the account of the person |
 
 #### Scenario: A launcher is killed
 
-- **WHEN** a launcher is ended with KILL in the situation of the Example; in the last row with TERM, which every program of its group gets
+- **WHEN** a launcher is ended with KILL in the situation of the Example; where the row says TERM, with TERM instead, which every program of its group gets
 - **THEN** the lock is free again within fifteen seconds without another launcher, and the next launcher starts 0.4.0, without waiting when nothing of the first one runs any more
 
 ##### Example: a launcher is killed

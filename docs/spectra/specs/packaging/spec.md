@@ -129,7 +129,7 @@ How the programs of Che VPN are put together, checked and installed on this Mac,
 ---
 ### Requirement: A release is an archive the launcher accepts
 
-`che-vpn-package release-sign` SHALL refuse programs that are not built for both arm64 and x86_64 before it signs anything, SHALL sign the three programs with the Developer ID of the publisher, each under the name the launcher asks for, with the hardened runtime and a time stamp, and SHALL send nothing away apart from the request for the time stamp. With the identity `-` it signs for this Mac only, so that the step can be tried without the certificate; the steps that follow SHALL refuse such a layout. `release-notarize` SHALL take a copy of the archive that no other step can reach, unpack it and check that the publisher signed each program in it, and only then send this same copy to the notary service; it SHALL stop unless the answer is that it was accepted. `release-finish` SHALL attach the ticket to the application, pack the layout again as `che-vpn-<version>-macos.zip` with `che-vpn` and `Che VPN.app` at its top, and SHALL check that archive as it will be downloaded: its names, that it holds only files and directories, its version, the requirement of the launcher for each program and the notarization of `che-vpn` and of the application, and only then the layout, for which the programs are run. Only an archive that passed SHALL come into `.build/dist`, together with a file `.sha256` that holds its SHA-256 and its name; when the check fails, or the archive cannot take its place there, that directory SHALL stay as it was, and at no moment SHALL a sum lie beside an archive it does not belong to. `release-verify` SHALL do the same check on an archive and a version that it is given; it needs the network, but no certificate. Only one of the three commands SHALL work at a time in a project, because they share a directory; a second one SHALL refuse. The value of an option SHALL be taken as a value also when it looks like an option. The values the maintainer gives to make SHALL reach these commands as they are: neither make nor the shell SHALL read a quote, a `$` or a backquote in them.
+`che-vpn-package release-sign` SHALL refuse programs that are not built for both arm64 and x86_64 before it signs anything, SHALL sign the three programs with the Developer ID of the publisher, each under the name the launcher asks for, with the hardened runtime and a time stamp, and SHALL send nothing away apart from the request for the time stamp. With the identity `-` it signs for this Mac only, so that the step can be tried without the certificate; the steps that follow SHALL refuse such a layout. `release-notarize` SHALL take a copy of the archive that no other step can reach, unpack it and check that the publisher signed each program in it, and only then send this same copy to the notary service; it SHALL stop unless the answer is that it was accepted. `release-finish` SHALL attach the ticket to the application, pack the layout again as `che-vpn-<version>-macos.zip` with `che-vpn` and `Che VPN.app` at its top, and SHALL check that archive as it will be downloaded: its names, that it holds only files and directories, its version, the requirement of the launcher for each program and the notarization of `che-vpn` and of the application, and only then the layout, for which the programs are run. Only an archive that passed SHALL come into `.build/dist`, together with a file `.sha256` that holds its SHA-256 and its name; when the check fails, or the archive cannot take its place there, that directory SHALL hold what it held before; when the sum cannot follow, the archive SHALL be taken away again, and the message SHALL say so when that is not possible either. Nothing that is there SHALL be exchanged: when something has the name of the archive or of its sum already, `release-finish` SHALL refuse before it does anything and name it. So at no moment does a sum lie beside an archive it does not belong to. `release-verify` SHALL do the same check on an archive and a version that it is given; it needs the network, but no certificate. Only one of the three commands SHALL work at a time in a project, because they share a directory; a second one SHALL refuse. The value of an option SHALL be taken as a value also when it looks like an option. The values the maintainer gives to make SHALL reach these commands as they are: neither make nor the shell SHALL read a quote, a `$` or a backquote in them.
 
 No executable check: making an archive that passes needs the certificate and the account of the publisher; the maintainer does it once for each release, and `release-finish` checks the result. Checking one that is published needs neither, but the network, so it is not a test either: `release-verify` passed for the archive of version 0.4.0 on 2026-12-21. The tests stand in for the publisher and for Apple where the Examples below need an archive or an answer that is accepted.
 
@@ -191,6 +191,7 @@ No executable check: making an archive that passes needs the certificate and the
 | ---- | ------- |
 | the programs are built for one kind of Mac only | `release-sign` refuses, and nothing was signed |
 | another step runs in the same project | refused, and nothing is done |
+| the identity is the text `--products` | taken as the identity; the programs are looked for where the option `--products` says |
 | the notary service answers `status: Accepted` | `release-notarize` goes on |
 | the notary service answers `status: Accepted`, and its program fails | `release-notarize` refuses |
 | the notary service answers `status: Invalid` | `release-notarize` refuses |
@@ -209,6 +210,7 @@ No executable check: making an archive that passes needs the certificate and the
 | a link in the application | not only files and directories |
 | another version | the version |
 | signed for this Mac only | the requirement of the launcher |
+| signed as asked, and not notarized | the notarization |
 
 #### Scenario: The layout is packed
 
@@ -235,16 +237,16 @@ No executable check: making an archive that passes needs the certificate and the
 
 #### Scenario: The last step ends
 
-- **WHEN** `.build/dist` holds an archive and its sum, and the last step ends as the Example says
+- **WHEN** `.build/dist` holds the archive of another version and its sum, and the last step ends as the Example says
 - **THEN** the directory holds what the Example says
 
 ##### Example: what is in the directory of the releases
 
 | The new archive | The directory |
 | --------------- | ------------- |
-| is not signed by the publisher | the archive and the sum from before, unchanged; no program was run |
-| passed | the archive that was checked and its own sum |
-| passed, but something else is in its place | what was there, and the sum from before |
+| is not signed by the publisher | what was there, unchanged; no program was run |
+| passed | what was there, and the archive that was checked with its own sum |
+| passed, but a file, a directory or a link with the name of the archive or of its sum is there already | what was there, unchanged; the ticket was not asked for |
 
 #### Scenario: The maintainer gives values to make
 
