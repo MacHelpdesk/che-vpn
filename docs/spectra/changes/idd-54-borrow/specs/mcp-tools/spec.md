@@ -85,7 +85,7 @@ The MCP server SHALL list exactly the eighteen tools of the Example. Every tool 
 
 ### Requirement: A borrow belongs to its caller and to one session
 
-A borrow whose identifier the caller did not get SHALL NOT stay recorded, and a borrow that is recorded for a window that was opened SHALL be reported even when the settings cannot be read for the reply. When the call that started a session is cancelled, only its own borrow SHALL end: the start SHALL go on when another borrow is recorded or the person asked for the connection. A `vpn_wait` with a `borrow_id` SHALL look at the session that holds this borrow only, and SHALL be answered with the error `borrow_gone` when there is none.
+A borrow whose identifier the caller did not get SHALL NOT stay recorded, and a borrow that is recorded for a window that was opened SHALL be reported even when the settings cannot be read for the reply. When the call that started a session is cancelled, only what is its own SHALL end: the start SHALL go on when another borrow is recorded, or when the call was a borrow and the person asked for the connection. A `vpn_wait` with a `borrow_id` SHALL look at the session that holds this borrow only, and SHALL be answered with the error `borrow_gone` when there is none, and also when it waits for `connected` and that session has ended.
 
 #### Scenario: The call that started a session is cancelled
 
@@ -94,11 +94,13 @@ A borrow whose identifier the caller did not get SHALL NOT stay recorded, and a 
 
 ##### Example: a cancelled borrow
 
-| Meanwhile | Sign-in window | Borrows left |
-| --------- | -------------- | ------------ |
-| nothing | not opened | 0 |
-| `vpn_borrow` by another client | opened | 1 |
-| `vpn_connect` | opened | 0 |
+| Cancelled call | Meanwhile | Sign-in window | Borrows left |
+| -------------- | --------- | -------------- | ------------ |
+| `vpn_borrow` | nothing | not opened | 0 |
+| `vpn_borrow` | `vpn_borrow` by another client | opened | 1 |
+| `vpn_borrow` | `vpn_connect` | opened | 0 |
+| `vpn_connect` | nothing | not opened | 0 |
+| `vpn_connect` | `vpn_borrow` | opened | 1 |
 
 #### Scenario: Another session takes the place of the borrowed one
 

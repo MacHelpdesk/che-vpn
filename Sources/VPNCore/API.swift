@@ -348,6 +348,9 @@ struct API: Sendable {
                             "borrow_gone", "這筆借用已經不在：那一次連線已經結束，或借用已經歸還。目前的連線不是借到的那一次，需要時請重新借用。",
                             error: true)
                     }
+                    if target == .connected, held.state == .disconnected || held.state == .disconnecting {
+                        return Reply("borrow_gone", "借到的那一次連線已經結束，不會再連上。需要時請重新借用。", [held], error: true)
+                    }
                     current = held
                 } else {
                     current = try store.status(id)
@@ -391,7 +394,9 @@ struct API: Sendable {
         let receipt = try store.request(intent, id: id, borrowing: op == .borrow)
         if let run = receipt.launch {
             if let borrow = receipt.borrow { return try await lend(borrow, run: run, id: id, asked: receipt.status) }
-            if let reply = try await start(run, id: id) { return reply }
+            if let reply = try await started(run, id: id, cancelled: { try store.cancelPending(run) }).get() {
+                return reply
+            }
             let latest = try store.status(id)
             if latest.state == .failed { return report(latest, asError: true) }
             return Reply("requested", "已要求開啟登入視窗。請在本機完成網站要求的驗證，再用 vpn_status 確認。", [latest])
@@ -451,16 +456,24 @@ struct API: Sendable {
         return nil
     }
 
+    /// The start of a session does not belong to the call that asked for it: others can borrow the session meanwhile.
+    /// When the call is cancelled, `cancelled` ends what is the caller's, and says whether the start ends with it.
+    private func started(
+        _ run: UUID, id: String, cancelled: @escaping @Sendable () throws -> Bool
+    ) async -> Result<Reply?, any Error> {
+        let work = Task { try await start(run, id: id) }
+        return await withTaskCancellationHandler {
+            await work.result
+        } onCancel: {
+            if (try? cancelled()) == true { work.cancel() }
+        }
+    }
+
     /// Starts a session that was opened to be borrowed. Others can borrow it, or the person can take it over, while
     /// it starts: the start does not belong to this call, and a call that is cancelled only gives its own borrow back.
     /// A borrow whose identifier is not in the reply is not left behind.
     private func lend(_ borrow: String, run: UUID, id: String, asked: Status) async throws -> Reply {
-        let work = Task { try await start(run, id: id) }
-        let result = await withTaskCancellationHandler {
-            await work.result
-        } onCancel: {
-            if (try? store.giveBack(borrow))??.stopped == true { work.cancel() }
-        }
+        let result = await started(run, id: id, cancelled: { try store.giveBack(borrow)?.stopped == true })
         do {
             if let refusal = try result.get() {
                 _ = try store.giveBack(borrow)
@@ -481,9 +494,11 @@ struct API: Sendable {
             // The window is open and the borrow is recorded: the caller must get the identifier to give it back.
             status = asked
         }
-        if status.state == .failed {
+        // Cancelled after the window was opened: nobody gets this reply, so nobody would give the borrow back.
+        if Task.isCancelled || !Store.inUse(status.state) {
             _ = try store.giveBack(borrow)
-            return report(status, asError: true)
+            return status.state == .failed
+                ? report(status, asError: true) : Reply("cancelled", "這次連線已經取消，沒有借到。", [status])
         }
         return Reply(
             "borrow_pending", "已借用，並要求開啟登入視窗。請本人在本機完成登入，再用 vpn_wait 帶這個 borrow_id 等 connected。不管有沒有連上，用完都要用 vpn_return 歸還。",

@@ -272,13 +272,17 @@ extension Store {
         }
     }
 
-    func cancelPending(_ run: UUID) throws {
+    /// Ends a start for the caller that asked for it, unless someone borrowed the session meanwhile.
+    /// The answer says whether the start has ended.
+    @discardableResult
+    func cancelPending(_ run: UUID) throws -> Bool {
         try update { value in
             guard let current = value.session, current.run == run, !current.attached,
-                current.state == .connecting
-            else { return }
+                current.state == .connecting, current.loan == nil
+            else { return false }
             value.session?.state = .disconnected
             value.session?.phase = .idle
+            return true
         }
     }
 

@@ -285,19 +285,24 @@ private final class Launches: @unchecked Sendable {
 // spectra-scenario: mcp-tools / The call that started a session is cancelled / a cancelled borrow
 // spec-example: mcp-tools / a cancelled borrow
 @Test func aCancelledBorrowTakesTheStartFromNobodyElse() async throws {
-    for (meanwhile, starts) in [("nothing", false), ("vpn_borrow", true), ("vpn_connect", true)] {
+    let rows = [
+        ("vpn_borrow", "nothing", false), ("vpn_borrow", "vpn_borrow", true), ("vpn_borrow", "vpn_connect", true),
+        ("vpn_connect", "nothing", false), ("vpn_connect", "vpn_borrow", true),
+    ]
+    for (tool, meanwhile, starts) in rows {
         let gate = Gate()
         let launches = Launches()
         let bench = try Bench(launch: { launches.note($0) }, preflight: { _, _ in await gate.pass() })
         defer { bench.remove() }
         try bench.store.setProtocol(bench.id, to: .pulse)
-        let first = Task { await bench.call("vpn_borrow") }
+        let first = Task { await bench.call(tool) }
         await gate.reached()
         if meanwhile != "nothing" { _ = await bench.call(meanwhile) }
         first.cancel()
         await gate.lift()
         let reply = await first.value
-        #expect(reply["borrow_id"] == nil && reply["code"] == "cancelled", "\(meanwhile)")
+        #expect(reply["borrow_id"] == nil, "\(tool) \(meanwhile)")
+        if tool == "vpn_borrow" || !starts { #expect(reply["code"] == "cancelled", "\(tool) \(meanwhile)") }
         #expect(launches.count == (starts ? 1 : 0), "\(meanwhile)")
         #expect(try bench.store.status(bench.id).state == (starts ? .connecting : .disconnected), "\(meanwhile)")
         let left = try bench.store.read().session?.loan?.ids.count ?? 0
@@ -335,6 +340,44 @@ private final class Launches: @unchecked Sendable {
         })
     try worker.change(.disconnected)
     let reply = await swapped.call("vpn_borrow", ["profile_id": .string(id)]).structuredContent?.objectValue ?? [:]
+    #expect(reply["code"] == "cancelled" && reply["borrow_id"] == nil)
+}
+
+/// Cancelled when the window is already open: the borrow nobody was told about ends, and the session with it.
+@Test func aBorrowCancelledAfterTheWindowOpenedEnds() async throws {
+    let gate = Gate()
+    let bench = try Bench()
+    defer { bench.remove() }
+    let api = API(
+        store: bench.store, launch: { _ in })
+    let id = bench.id
+    let call = Task {
+        await gate.pass()
+        return await api.call("vpn_borrow", ["profile_id": .string(id)]).structuredContent?.objectValue ?? [:]
+    }
+    await gate.reached()
+    call.cancel()
+    await gate.lift()
+    #expect(await call.value["borrow_id"] == nil)
+    #expect(try bench.store.read().session?.loan == nil)
+    #expect(try bench.store.status(id).state == .disconnected)
+}
+
+/// A session that ended is not waited for, although no other one has taken its place.
+@Test func aWaitForABorrowedSessionThatEndedStops() async throws {
+    let bench = try Bench()
+    defer { bench.remove() }
+    let borrow = await bench.call("vpn_borrow")["borrow_id"] ?? "none"
+    let worker = try bench.attach()
+    try worker.change(.disconnected)
+    var args: [String: Value] = ["profile_id": .string(bench.id), "timeout_seconds": 1, "borrow_id": borrow]
+    #expect(await bench.call("vpn_wait", args)["code"] == "borrow_gone")
+    args["target"] = "disconnected"
+    #expect(await bench.call("vpn_wait", args)["code"] == "target_reached")
+    // The same while the call that borrows is still opening the window.
+    let store = bench.store
+    let api = API(store: store, launch: { try store.attach($0).change(.disconnected) })
+    let reply = await api.call("vpn_borrow", ["profile_id": .string(bench.id)]).structuredContent?.objectValue ?? [:]
     #expect(reply["code"] == "cancelled" && reply["borrow_id"] == nil)
 }
 
