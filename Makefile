@@ -10,8 +10,9 @@ build:
 	.build/release/che-vpn-package stage
 
 test:
-	# The tests of the plugin start many programs. Some of the others measure time.
-	swift test --skip PluginTests
+	# The tests of the plugin start many programs. Some of the others measure time: one after another, because on a
+	# computer with few cores they would measure how long they waited for each other.
+	swift test --no-parallel --skip PluginTests
 	swift test --filter PluginTests
 	/usr/bin/python3 scripts/test_native.py
 	/usr/bin/python3 scripts/test_mcp.py .build/debug/che-vpn
