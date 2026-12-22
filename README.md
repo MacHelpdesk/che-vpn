@@ -2,7 +2,7 @@
 
 在 macOS 用自然語言管理 Pulse VPN。Che VPN 自行處理 TLS、IF-T 訊息、EAP 驗證和 IPv4 通道。執行時無須安裝 Ivanti、OpenConnect 或 Homebrew。網站登入與兩步驟驗證留在 Mac 上。
 
-目前的版本是 **0.5.0**，[發布檔](https://github.com/MacHelpdesk/che-vpn/releases/tag/v0.5.0)經過 Developer ID 簽章與 Apple 公證。0.3 系列已在一組獲授權的入口完成原生交握、網站登入、EAP 和雙向傳輸。伺服器的驗證方式可能不同，請先看 [支援範圍與實測結果](docs/compatibility.md)。
+目前的版本是 **0.6.0**，[發布檔](https://github.com/MacHelpdesk/che-vpn/releases/tag/v0.6.0)經過 Developer ID 簽章與 Apple 公證。0.3 系列已在一組獲授權的入口完成原生交握、網站登入、EAP 和雙向傳輸。伺服器的驗證方式可能不同，請先看 [支援範圍與實測結果](docs/compatibility.md)。
 
 ## 安裝與第一次使用
 
@@ -110,7 +110,10 @@ Codex 的註冊不受影響，兩邊可以同時使用同一份安裝。停用�
 | `vpn_preference` | `che-vpn preference ID` | 查詢登入偏好：`ask`、`remember` 或 `private` |
 | `vpn_protocol` | `che-vpn protocol ID [auto\|pulse]` | 查詢通道協定，帶 `mode` 時改用該協定 |
 | `vpn_rename` | `che-vpn rename ID 名稱` | 應本人要求，設定或清除連線的名稱 |
+| `vpn_borrow` | `che-vpn borrow ID` | 借用連線；沒連上時開啟登入視窗，由本人登入 |
+| `vpn_return` | `che-vpn return 借用識別碼` | 歸還借用；只中斷為借用而開的連線 |
 
+- `vpn_borrow` 與 `vpn_return` 給「某個步驟需要機構網路」的情況用，見下面的〈借用連線〉。
 - `vpn_wait` 可另指定 `target`（`connected` 或 `disconnected`）和 `timeout_seconds`（1 至 45 秒，預設 15）。逾時只停止等待，終端機回傳狀態碼 2。
 - `vpn_add` 最多等待 45 秒。視窗還開著時回覆 `add_pending`，完成後用 `vpn_list` 查看結果。視窗開啟 120 秒後自動關閉，同時只能開一個，第二次呼叫會回覆 `busy`。
 - 連線可以有名稱，方便分辨哪一組是哪個單位的 VPN。名稱是選填的：在新增連線的視窗裡填，或之後用 `vpn_rename`（終端機是 `che-vpn rename`）設定，`name` 給空字串就是清除。有名稱的連線，回覆裡的狀態多一個 `name` 欄位；沒有名稱的不帶這個欄位。名稱去掉頭尾空白後要有 1 到 40 個字元、最多 80 個 Unicode 碼位，不能以疊加符號開頭，空格後面也不能直接接疊加符號，不能有換行、控制字元或看不見的字元，空白只能用一般空格或全形空格，不能含有 `://`、`/`、`\`、`@` 或雙引號，不能有連續兩個冒號，不能含有連線的識別碼（`vpn_` 加十六個十六進位字元），文字、數字或連字號之間不能有點或冒號，也不能與另一組連線的名稱相同（只差在大小寫、全形半形或相容寫法的算相同，例如 `Ⅱ` 與 `II`）；不合規則時回覆 `invalidName`，設定不變。這些規則擋的是網址、主機名稱與 IP 位址常見的寫法（直接貼上的、用全形字寫的、用括號裡的數字或字母寫的），`v1.2` 這種寫法也會一起被擋。它們擋不住每一種寫法：點的旁邊加空白或別的符號、用其他文字系統的標點代替點或斜線、只有一段的主機名稱（例如 `localhost`）都會通過。一段普通文字是不是帳號、密碼，或是不是一句指令，程式也分辨不出來。連線中也可以改名，不影響通道。指定連線仍然只用 `profile_id`，不能用名稱。名稱會顯示給 AI，請勿放入網址、帳號或密碼。0.4.0 與更早的版本不認得名稱：它讀設定時會略過名稱，寫回設定時會把名稱丟掉。舊版的伺服器與還連著的舊版登入程式都會寫設定（登入程式在連線結束時寫），所以更新之前請先中斷所有連線，更新之後請重新啟動每一個 AI 用戶端（Claude Code 與 Codex 共用同一份安裝時，兩邊都要），再替連線取名稱。
@@ -119,6 +122,26 @@ Codex 的註冊不受影響，兩邊可以同時使用同一份安裝。停用�
 - `eap_start` 表示準備登入，`web_login` 等待本人完成網站驗證，`eap_confirm` 等待閘道核准，`tunnel_setup` 取得網路設定，`system_approval` 等待系統授權。請依 `next_action` 判斷下一步，不要循環呼叫重連。
 - 登入視窗在背景等待達 90 秒會提醒一次。短暫斷網時，在工作階段仍有效的前提下最多嘗試恢復三次，不重新開登入視窗。若要重新驗證、伺服器拒絕，或網路設定改變，就會停止。
 - 下列四種情況，`failure` 會是 `sessionTimedOut`、`sessionReplaced` 或 `sessionEnded` 之一，與登入階段被拒絕的 `gatewayDenied` 不同。前三種發生在已連上的連線。第一種是傳輸中收到閘道的結束通知，第二種是恢復時在取得網路設定那一步收到結束通知。這兩種照通知裡的數字分類：`sessionTimedOut` 表示工作階段逾時，`sessionReplaced` 表示同一個帳號在別處建立了新的連線，其他數字或讀不出數字時是 `sessionEnded`；通知裡有數字時，狀態會多一個 `gateway_error_type` 欄位，視窗的診斷代碼也會附上這個數字，隨通知送來的文字不會顯示或儲存。閘道送出通知後立刻關閉連線時，送出資料可能先以連線中斷或傳輸錯誤失敗；這時 Che VPN 會先等最多半秒，讓已經到達的通知被讀完，讀到了就照通知回報，沒有才當成斷網。這個做法沒有對真的閘道測過。連線若是被重設、已經到達的通知讀不出來，照原本的錯誤回報；送出失敗被歸成逾時或憑證錯誤時不等。第三種是恢復時被閘道拒絕而沒有收到結束通知（HTTP 401、403、驗證階段的拒絕，或閘道要求重新登入），沒有數字，一律回報 `sessionEnded`。第四種是登入成功後、第一次建立通道時收到結束通知，同樣照通知裡的數字分類，通知裡有數字時狀態同樣帶 `gateway_error_type`、診斷代碼同樣附上數字；這時連線還沒有建立過，視窗標題是「Che VPN 無法完成連線」，不是「Che VPN 連線已結束」。`sessionTimedOut` 與 `sessionEnded` 的 `next_action` 是 `retry`：重新連線並由本人登入。`sessionReplaced` 的 `next_action` 是 `review_failure`：重新連線可能中斷另一邊，請本人先確認。這四種以外的情況回報其他代碼，例如：恢復時閘道要求裝置檢查，回報 `hostCheckRequired`；閘道沒有送出結束通知就中斷，三次恢復都連不上時，回報 `transportError`；恢復時在版本交握或驗證階段就收到結束通知，回報 `pulseNegotiation` 或 `protocolMismatch`；連線結束後網路設定還原失敗時，`failure` 是 `networkCleanup`，`next_action` 是 `review_failure`，前三種情況也不例外：這時 `failure` 不是連線結束類的代碼，原本會回報的那個代碼改放在 `ended_by` 欄位（`sessionTimedOut`、`sessionReplaced` 或 `sessionEnded`），有數字時也帶 `gateway_error_type`。視窗與說明這個失敗的回覆（`vpn_status`、`vpn_wait`、被拒絕的 `vpn_connect`）先說明還原失敗，再用一句話說明閘道先前結束了這次連線與原因；診斷代碼寫成 `networkCleanup · sessionTimedOut (8) · pulse` 這樣的形式。連線不是在前三種情況下結束時，沒有 `ended_by`，也沒有 `gateway_error_type`。
+
+## 借用連線
+
+抓期刊全文、連只對機構開放的主機這類步驟，只在做的時候需要 VPN。借用讓 AI 用完就放掉，又不會關掉你自己開的連線。plugin 附的 `vpn-borrow` skill 寫明 AI 哪些直接做、哪些先問、哪些不做。
+
+| 情況 | 歸還最後一筆借用時 |
+| --- | --- |
+| 沒連上，由借用開啟 | 中斷 |
+| 你自己開的，後來被借用 | 不中斷 |
+| 由借用開啟，之後你要求 `vpn_connect` 或 `vpn_reconnect` | 不中斷，這次連線算你的 |
+| 還有別的借用沒歸還 | 不中斷 |
+| 那一次連線已經結束，後來又連上 | 不中斷，回覆 `borrow_gone` |
+
+- 借用立刻回覆，不等登入。回覆是 `borrowed`（已連上）或 `borrow_pending`（等登入或正在連線），兩者都帶 `borrow_id`。沒有 `borrow_id` 就是沒有借到。上次連線失敗時不會自動重試，回覆 `retry_required`。
+- 有借用時，狀態多兩個欄位：`borrows` 是筆數，`closes_on_return` 是歸還最後一筆時會不會中斷。沒有借用時，回覆和以前相同。
+- 你隨時可以中斷，不受借用影響。
+- 借用沒有期限。AI 沒有歸還就結束對話時，連線會留著，請自己中斷。一次連線最多 64 筆借用。
+- 0.5.0 與更早的版本不認得借用。更新後還在執行的舊版程式寫回設定時會丟掉紀錄，結果是連線留著、不會誤關。更新之後請重新啟動 AI 用戶端。
+- 只管 Che VPN 自己建立的連線，看不到其他 VPN 用戶端。那邊已經連著同一個機構時，借用仍會另外開一條。
+- 借用、歸還與接手的判斷有自動測試；從登入到歸還的整個流程還沒有對真的閘道測過。
 
 ## 測試與移除
 

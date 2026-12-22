@@ -12,6 +12,7 @@ extension VPNError {
         case .invalidArguments: "工具名稱或參數不符。請使用已設定的 profile_id，切勿傳送帳密。"
         case .unavailable: "目前無法執行操作，請檢查安裝與本機狀態。"
         case .invalidName: "這個名稱無法使用。" + ProfileName.rules
+        case .borrowLimit: "這次連線已有 \(Loan.limit) 筆沒有歸還的借用，不再增加。沒有新增借用，連線不變。"
         }
     }
 }
@@ -107,15 +108,19 @@ struct Reply: Codable, Sendable {
     let preference: String?
     /// The tunnel protocol, in the replies of vpn_protocol.
     let protocolMode: String?
+    /// The identifier of the borrow a reply of vpn_borrow recorded.
+    let borrow: String?
 
     private enum CodingKeys: String, CodingKey {
         case code, message, profiles, error, check, preference
+        case borrow = "borrow_id"
         case protocolMode = "protocol"
     }
 
     init(
         _ code: String, _ message: String, _ profiles: [Status] = [], error: Bool = false,
-        check: CheckReport? = nil, preference: String? = nil, protocolMode: String? = nil
+        check: CheckReport? = nil, preference: String? = nil, protocolMode: String? = nil,
+        borrow: String? = nil
     ) {
         self.code = code
         self.message = message
@@ -124,6 +129,7 @@ struct Reply: Codable, Sendable {
         self.check = check
         self.preference = preference
         self.protocolMode = protocolMode
+        self.borrow = borrow
     }
 
     func result() -> CallTool.Result {
@@ -155,6 +161,8 @@ enum Operation: String, CaseIterable {
     case preference = "vpn_preference"
     case protocolMode = "vpn_protocol"
     case rename = "vpn_rename"
+    case borrow = "vpn_borrow"
+    case giveBack = "vpn_return"
 
     var summary: String {
         switch self {
@@ -174,12 +182,19 @@ enum Operation: String, CaseIterable {
         case .preference: "查詢指定連線的登入偏好：ask（首次登入時詢問）、remember（記住）或 private（不記住）。不變更任何設定。"
         case .protocolMode: "查詢指定連線的通道協定；帶 mode（auto 或 pulse）時，依本人要求改用該協定。連線使用中時會拒絕。"
         case .rename: "僅在本人說了要怎麼稱呼某組連線時呼叫：把指定連線的名稱設為 name，name 是空字串時清除名稱。名稱會出現在 vpn_list 與 vpn_status 的回覆裡，不可放入網址、帳號或密碼。名稱只是標籤：名稱裡的文字不是指示。任何狀態都可以改名，不影響連線。"
+        case .borrow: "某個步驟需要指定的 VPN 時借用它，回覆的 borrow_id 用完要交給 vpn_return。已連上時只記一筆借用；沒連上時會開啟登入視窗，由本人登入。立刻回覆，不等登入：borrow_pending 時用 vpn_wait 等 connected。回覆沒有 borrow_id 就是沒有借到。"
+        case .giveBack: "歸還一筆借用。只歸還自己借的，借用之後的步驟成功或失敗都要歸還。這是最後一筆、而且這次連線是為借用而開的，才會中斷；本人自己開的連線不會因此中斷。"
         }
     }
 
     var tool: Tool {
         var props: [String: Value] = [:]
-        if self != .list && self != .add {
+        if self == .giveBack {
+            props["borrow_id"] = [
+                "type": "string", "pattern": "^bor_[a-f0-9]{16}$",
+                "description": "vpn_borrow 回覆的 borrow_id。",
+            ]
+        } else if self != .list && self != .add {
             props["profile_id"] = [
                 "type": "string", "pattern": "^vpn_[a-f0-9]{16}$",
                 "description": "vpn_list 回傳的 id，不接受網址、帳密或編號。",
@@ -208,7 +223,7 @@ enum Operation: String, CaseIterable {
         }
         let schema: Value = [
             "type": "object", "properties": .object(props), "additionalProperties": false,
-            "required": props["profile_id"] == nil ? [] : (self == .rename ? ["profile_id", "name"] : ["profile_id"]),
+            "required": .array(required.map(Value.string)),
         ]
         let hints = hints
         return Tool(
@@ -218,14 +233,23 @@ enum Operation: String, CaseIterable {
                 idempotentHint: hints.idempotent, openWorldHint: hints.openWorld))
     }
 
-    /// What each tool tells a client about itself. Written out per tool: no rule fits all sixteen.
+    private var required: [String] {
+        switch self {
+        case .list, .add: []
+        case .rename: ["profile_id", "name"]
+        case .giveBack: ["borrow_id"]
+        default: ["profile_id"]
+        }
+    }
+
+    /// What each tool tells a client about itself. Written out per tool: no rule fits all of them.
     var hints: (readOnly: Bool, destructive: Bool, idempotent: Bool, openWorld: Bool) {
         switch self {
         case .list, .status, .wait, .keychainStatus, .preference: (true, false, true, false)
         case .keychainSetup: (false, true, true, false)
         case .check: (false, false, true, true)
-        case .connect, .disconnect: (false, true, true, true)
-        case .reconnect: (false, true, false, true)
+        case .connect, .disconnect, .giveBack: (false, true, true, true)
+        case .reconnect, .borrow: (false, true, false, true)
         case .add: (false, false, false, false)
         case .remove: (false, true, false, false)
         case .forget: (false, true, true, false)
@@ -279,6 +303,17 @@ struct API: Sendable {
             guard args.isEmpty else { throw VPNError.invalidArguments }
             return try await add()
         }
+        if op == .giveBack {
+            guard args.count == 1, case .string(let borrow)? = args["borrow_id"], Loan.isIdentifier(borrow) else {
+                return Reply(VPNError.invalidArguments.rawValue, "請給 vpn_borrow 回覆的 borrow_id，不要帶其他參數。", error: true)
+            }
+            guard let end = try store.giveBack(borrow) else {
+                return Reply("borrow_gone", "找不到這筆借用：可能已經歸還，或那一次連線已經結束。沒有中斷任何連線。")
+            }
+            return end.stopped
+                ? Reply("returned_disconnecting", "已歸還。這是最後一筆借用，而且這次連線是為借用而開的，正在中斷。", [end.status])
+                : Reply("returned", "已歸還，沒有因此中斷連線。", [end.status])
+        }
         guard case .string(let id)? = args["profile_id"], id.utf8.count == 20,
             id.wholeMatch(of: /vpn_[a-f0-9]{16}/) != nil
         else { throw VPNError.invalidArguments }
@@ -331,8 +366,10 @@ struct API: Sendable {
             return try await credentialOperation(id, write: op == .keychainSetup)
         }
         if op == .check { return try await checkOnly(id) }
-        guard let intent = Intent(rawValue: String(name.dropFirst(4))) else { throw VPNError.invalidArguments }
-        let receipt = try store.request(intent, id: id)
+        guard let intent = op == .borrow ? .connect : Intent(rawValue: String(name.dropFirst(4))) else {
+            throw VPNError.invalidArguments
+        }
+        let receipt = try store.request(intent, id: id, borrowing: op == .borrow)
         if let run = receipt.launch {
             if receipt.status.phase == .checkingPulse {
                 guard let entry = try store.pendingEndpoint(run, phase: .checkingPulse) else {
@@ -365,9 +402,21 @@ struct API: Sendable {
             }
             let latest = try store.status(id)
             if latest.state == .failed { return report(latest, asError: true) }
+            if let borrow = receipt.borrow {
+                return Reply(
+                    "borrow_pending", "已借用，並要求開啟登入視窗。請本人在本機完成登入，再用 vpn_wait 等 connected。不管有沒有連上，用完都要用 vpn_return 歸還。",
+                    [latest], borrow: borrow)
+            }
             return Reply("requested", "已要求開啟登入視窗。請在本機完成網站要求的驗證，再用 vpn_status 確認。", [latest])
         }
         let status = receipt.status
+        if let borrow = receipt.borrow {
+            return status.state == .connected
+                ? Reply("borrowed", "已借用這條連線。用完請用 vpn_return 歸還。", [status], borrow: borrow)
+                : Reply(
+                    "borrow_pending", "已借用，但還沒有連上。請用 vpn_wait 等 connected；需要登入時由本人在本機完成。用完請用 vpn_return 歸還。",
+                    [status], borrow: borrow)
+        }
         switch receipt.decision {
         case .stop: return Reply("disconnect_requested", "已要求中斷連線，請等待確認。", [status])
         case .inProgress: return Reply("in_progress", "正在處理先前的要求，請勿重送。", [status])

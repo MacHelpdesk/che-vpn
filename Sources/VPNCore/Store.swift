@@ -4,6 +4,7 @@ import os
 
 enum VPNError: String, Error, Sendable {
     case invalidURL, unsafeStorage, invalidStorage, notFound, busy, invalidArguments, unavailable, invalidName
+    case borrowLimit = "borrow_limit"
 }
 
 /// The name a person gives a connection, so that it can be told apart in a list. One place decides what a name is:
