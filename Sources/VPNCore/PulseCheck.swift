@@ -18,6 +18,17 @@ struct PulseCheck: Sendable {
         try await check.run(entry, cancelled: cancelled)
     }
 
+    /// Not `waitUntilExit`: called after an `await` that came after `run`, it can stay forever on a program that has
+    /// ended. `isRunning` tells the end wherever it is asked.
+    private static func ended(_ child: Process, within limit: Duration) -> Bool {
+        let last = ContinuousClock.now.advanced(by: limit)
+        while child.isRunning {
+            guard ContinuousClock.now < last else { return false }
+            usleep(5000)
+        }
+        return true
+    }
+
     func run(_ entry: Endpoint, cancelled: @escaping @Sendable () -> Bool) async throws {
         try Task.checkCancellation()
         if cancelled() { throw CancellationError() }
@@ -44,7 +55,10 @@ struct PulseCheck: Sendable {
             // Only the process we started. It never owns a tunnel or modifies networking.
             if child.isRunning {
                 child.terminate()
-                child.waitUntilExit()
+                if !Self.ended(child, within: .seconds(2)) {
+                    kill(child.processIdentifier, SIGKILL)
+                    _ = Self.ended(child, within: .seconds(2))
+                }
             }
         }
         while child.isRunning {

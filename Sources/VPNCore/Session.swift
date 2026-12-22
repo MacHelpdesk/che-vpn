@@ -74,9 +74,14 @@ struct Status: Codable, Sendable {
     var endedBy: Failure? = nil
     /// The name the person gave the connection. Absent when it has none.
     var name: String? = nil
+    /// How many borrows the session in use has. Absent when it has none. Never which ones.
+    var borrows: Int? = nil
+    /// Whether the return of the last borrow disconnects. Present together with `borrows`.
+    var closesOnReturn: Bool? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id, slot, state, failure, phase, transport, name
+        case id, slot, state, failure, phase, transport, name, borrows
+        case closesOnReturn = "closes_on_return"
         case endedBy = "ended_by"
         case nextAction = "next_action"
         case gatewayErrorType = "gateway_error_type"
@@ -87,6 +92,49 @@ struct Receipt {
     let decision: Decision
     let launch: UUID?
     let status: Status
+    /// The borrow that was recorded. Nil when none was asked for, or when there is no session in use to borrow.
+    var borrow: String? = nil
+}
+
+/// The borrows of one session. They are a part of the session, so a new session starts without them. A version that
+/// does not know them drops them as a whole when it writes the file: then nothing says any more that the session was
+/// opened to be borrowed, and it stays up.
+struct Loan: Codable, Sendable, Equatable {
+    static let limit = 64
+    /// The session was opened to be borrowed, and the person has not asked for it since.
+    var opened: Bool
+    /// The borrows that were not returned.
+    var ids: [String]
+
+    init(opened: Bool, ids: [String] = []) {
+        self.opened = opened
+        self.ids = ids
+    }
+
+    private enum CodingKeys: String, CodingKey { case opened, ids }
+
+    /// Never throws: borrows that cannot be read must not make every connection unreadable. They count as none, and
+    /// the session as the person's.
+    init(from decoder: any Decoder) throws {
+        self.init(opened: false)
+        guard let values = try? decoder.container(keyedBy: CodingKeys.self),
+            let opened = try? values.decode(Bool.self, forKey: .opened),
+            let ids = try? values.decode([String].self, forKey: .ids),
+            // Without a borrow nothing shows that the session was opened to be borrowed.
+            (1...Self.limit).contains(ids.count), Set(ids).count == ids.count, ids.allSatisfy(Self.isIdentifier)
+        else { return }
+        self.init(opened: opened, ids: ids)
+    }
+
+    /// Nil when no borrow is left.
+    func without(_ borrow: String) -> Loan? {
+        let left = ids.filter { $0 != borrow }
+        return left.isEmpty ? nil : Loan(opened: opened, ids: left)
+    }
+
+    static func isIdentifier(_ text: String) -> Bool { text.wholeMatch(of: /bor_[a-f0-9]{16}/) != nil }
+
+    static func identifier() -> String { "bor_" + String(format: "%016llx", UInt64.random(in: .min ... .max)) }
 }
 
 struct Session: Codable, Sendable {
@@ -113,6 +161,8 @@ struct Session: Codable, Sendable {
     /// With the failure `networkCleanup`: the code of the gateway's end of session that came before the
     /// clean-up failed, as text, like `failureCode`. Absent in every other case.
     var endedCode: String?
+    /// Who still needs this session. Absent when nobody borrowed it.
+    var loan: Loan?
     /// The stored code when it is one of the three ended-session codes; nothing else is reported.
     var endedBy: Failure? {
         guard let code = endedCode.flatMap(Failure.init(rawValue:)), Store.endedSession(code) else { return nil }
@@ -138,7 +188,7 @@ struct Session: Codable, Sendable {
 
     /// `failureCode` is stored under the key `failure`: the file format is unchanged.
     private enum CodingKeys: String, CodingKey {
-        case id, run, created, attached, state, phase, transport, gatewayErrorType
+        case id, run, created, attached, state, phase, transport, gatewayErrorType, loan
         case failureCode = "failure"
         case endedCode = "endedBy"
     }
@@ -160,6 +210,14 @@ extension Store {
         failure == .sessionTimedOut || failure == .sessionReplaced || failure == .sessionEnded
     }
 
+    /// The states in which a session can be borrowed, and in which a return can end it.
+    static func inUse(_ state: VPNState) -> Bool {
+        switch state {
+        case .connecting, .authenticationRequired, .connected, .reconnecting: true
+        case .disconnected, .disconnecting, .failed, .unknown: false
+        }
+    }
+
     func snapshot(_ value: Registry, now: Date = Date()) throws -> [Status] {
         var session = value.session
         if let active = session, active.state != .failed && active.state != .disconnected {
@@ -175,6 +233,7 @@ extension Store {
             let state = current?.state ?? .disconnected
             let phase = current?.phase ?? (state == .disconnected ? .idle : .unknown)
             let failed = state == .failed
+            let loan = Self.inUse(state) ? current?.loan.flatMap { $0.ids.isEmpty ? nil : $0 } : nil
             let endedBy = failed && current?.failure == .networkCleanup ? current?.endedBy : nil
             return Status(
                 id: entry.id, slot: offset + 1, state: state,
@@ -182,7 +241,8 @@ extension Store {
                 nextAction: .forStatus(state, phase: phase, failure: current?.failure),
                 gatewayErrorType: failed && (Self.endedSession(current?.failure) || endedBy != nil)
                     ? current?.gatewayErrorType : nil,
-                endedBy: endedBy, name: ProfileName.shown(entry.name))
+                endedBy: endedBy, name: ProfileName.shown(entry.name),
+                borrows: loan?.ids.count, closesOnReturn: loan?.opened)
         }
     }
 
@@ -212,13 +272,17 @@ extension Store {
         }
     }
 
-    func cancelPending(_ run: UUID) throws {
+    /// Ends a start for the caller that asked for it, unless someone borrowed the session meanwhile.
+    /// The answer says whether the start has ended.
+    @discardableResult
+    func cancelPending(_ run: UUID) throws -> Bool {
         try update { value in
             guard let current = value.session, current.run == run, !current.attached,
-                current.state == .connecting
-            else { return }
+                current.state == .connecting, current.loan == nil
+            else { return false }
             value.session?.state = .disconnected
             value.session?.phase = .idle
+            return true
         }
     }
 
@@ -256,7 +320,12 @@ extension Store {
         }
     }
 
-    func request(_ intent: Intent, id: String, now: Date = Date()) throws -> Receipt {
+    /// With `borrowing`, a session that is in use afterwards gets a borrow. Without it, asking for a connection makes
+    /// a session in use the person's: no return ends it from then on.
+    /// Without `starting`, nothing is changed when a session would have to be started, and the decision says so.
+    func request(
+        _ intent: Intent, id: String, borrowing: Bool = false, starting: Bool = true, now: Date = Date()
+    ) throws -> Receipt {
         try update { value in
             let statuses = try snapshot(value, now: now)
             let profiles = zip(value.endpoints, statuses).map { entry, status in
@@ -265,6 +334,9 @@ extension Store {
             guard let index = profiles.firstIndex(where: { $0.id == id }) else { throw VPNError.notFound }
             let decision = profiles[index].decide(intent, others: profiles.filter { $0.id != id })
             var launch: UUID?
+            if decision == .start && !starting {
+                return Receipt(decision: decision, launch: nil, status: statuses[index])
+            }
             switch decision {
             case .start:
                 // The control lock covers the session reservation. A concurrent check will then
@@ -276,16 +348,65 @@ extension Store {
                 let phase: Phase = transport == .pulse ? .checkingPulse : .openingLogin
                 value.session = Session(id: id, run: run, created: now, phase: phase, transport: transport)
                 launch = run
-            case .stop:
-                let attached = value.session?.attached == true
-                value.session?.state = attached ? .disconnecting : .disconnected
-                value.session?.phase = attached ? .stopping : .idle
+            case .stop: Self.stop(&value)
             case .busy: throw VPNError.busy
             case .unsafe: throw VPNError.unavailable
             case .unchanged, .inProgress, .retryRequired, .checkLogin: break
             }
-            return Receipt(decision: decision, launch: launch, status: try snapshot(value, now: now)[index])
+            var borrow: String?
+            if borrowing, launch != nil || Self.inUse(statuses[index].state) {
+                var loan = value.session?.loan ?? Loan(opened: launch != nil)
+                guard loan.ids.count < Loan.limit else { throw VPNError.borrowLimit }
+                let new = Loan.identifier()
+                loan.ids.append(new)
+                value.session?.loan = loan
+                borrow = new
+            } else if !borrowing, intent != .disconnect, value.session?.id == id {
+                value.session?.loan?.opened = false
+            }
+            let status = try snapshot(value, now: now)[index]
+            if let new = borrow, !Self.inUse(status.state) {
+                // The login program ended in this very moment.
+                let left = value.session?.loan?.without(new)
+                value.session?.loan = left
+                borrow = nil
+            }
+            return Receipt(decision: decision, launch: launch, status: status, borrow: borrow)
         }
+    }
+
+    /// Ends one borrow. Nil when no session holds it: then nothing is known about it and nothing is changed.
+    /// The connection is ended in the same change, so that no borrow can come in between.
+    func giveBack(_ borrow: String, now: Date = Date()) throws -> (status: Status, stopped: Bool)? {
+        struct Gone: Error {}
+        do {
+            return try update { value in
+                // Thrown, not returned: a change that throws does not write the file.
+                guard let session = value.session, let loan = session.loan, loan.ids.contains(borrow),
+                    let index = value.endpoints.firstIndex(where: { $0.id == session.id })
+                else { throw Gone() }
+                let state = try snapshot(value, now: now)[index].state
+                let left = loan.without(borrow)
+                value.session?.loan = left
+                let stops = left == nil && loan.opened && Self.inUse(state)
+                if stops { Self.stop(&value) }
+                return (try snapshot(value, now: now)[index], stops)
+            }
+        } catch is Gone { return nil }
+    }
+
+    /// The status of the session that holds this borrow. Nil when no session holds it: another session of the same
+    /// connection is not the one that was borrowed.
+    func borrowed(_ borrow: String) throws -> Status? {
+        let value = try read()
+        guard let session = value.session, session.loan?.ids.contains(borrow) == true else { return nil }
+        return try snapshot(value).first { $0.id == session.id }
+    }
+
+    private static func stop(_ value: inout Registry) {
+        let attached = value.session?.attached == true
+        value.session?.state = attached ? .disconnecting : .disconnected
+        value.session?.phase = attached ? .stopping : .idle
     }
 
     package func attach(_ run: UUID) throws -> Worker {

@@ -38,23 +38,25 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
 // spec-example: mcp-tools / tools and their arguments
 // spectra-scenario: mcp-tools / A client lists the tools
 // spectra-scenario: mcp-tools / A client lists the tools / tools and their arguments
-@Test func theServerListsSixteenToolsWithAClosedSetOfArguments() {
+@Test func theServerListsNineteenToolsWithAClosedSetOfArguments() {
     let expected: [String: (Set<String>, Set<String>)] = [
         "vpn_list": ([], []), "vpn_add": ([], []),
         "vpn_status": (["profile_id"], ["profile_id"]), "vpn_check": (["profile_id"], ["profile_id"]),
         "vpn_connect": (["profile_id"], ["profile_id"]), "vpn_reconnect": (["profile_id"], ["profile_id"]),
         "vpn_disconnect": (["profile_id"], ["profile_id"]),
-        "vpn_wait": (["profile_id", "target", "timeout_seconds"], ["profile_id"]),
+        "vpn_wait": (["profile_id", "target", "timeout_seconds", "borrow_id"], ["profile_id"]),
         "vpn_keychain_status": (["profile_id"], ["profile_id"]),
         "vpn_keychain_setup": (["profile_id"], ["profile_id"]),
         "vpn_remove": (["profile_id"], ["profile_id"]), "vpn_forget": (["profile_id"], ["profile_id"]),
         "vpn_remember": (["profile_id"], ["profile_id"]), "vpn_preference": (["profile_id"], ["profile_id"]),
         "vpn_protocol": (["profile_id", "mode"], ["profile_id"]),
         "vpn_rename": (["profile_id", "name"], ["profile_id", "name"]),
+        "vpn_borrow": (["profile_id"], ["profile_id"]), "vpn_return": (["borrow_id"], ["borrow_id"]),
+        "vpn_others": ([], []),
     ]
     let tools = Operation.allCases.map(\.tool)
     #expect(Set(tools.map(\.name)) == Set(expected.keys))
-    #expect(tools.count == 16)
+    #expect(tools.count == 19)
     for tool in tools {
         let found = schema(tool)
         #expect(found.properties == expected[tool.name]?.0, "\(tool.name)")
@@ -86,6 +88,11 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
         ("vpn_rename", ["profile_id": id]),
         ("vpn_rename", ["profile_id": id, "name": 7]),
         ("vpn_rename", ["profile_id": id, "name": "臺大", "url": "https://vpn.example.org"]),
+        ("vpn_borrow", ["profile_id": id, "purpose": "papers"]),
+        ("vpn_return", ["profile_id": id]),
+        ("vpn_return", ["borrow_id": "1"]),
+        ("vpn_wait", ["profile_id": id, "borrow_id": "1"]),
+        ("vpn_others", ["profile_id": id]),
     ] {
         let result = await api.call(tool, args)
         #expect(code(result) == "invalidArguments", "\(tool)")

@@ -61,3 +61,17 @@ private func helperScript(_ dir: URL, _ body: String) throws -> URL {
     }
     #expect(start.duration(to: .now) < .seconds(3))
 }
+
+/// A helper that does not end when it is asked to is ended, and the check answers.
+@Test func aHelperThatIgnoresTheRequestToEndDoesNotHoldTheCheck() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = try helperScript(
+        folder, "trap '' TERM\ncat >/dev/null\nn=0\nwhile [ $n -lt 300 ]; do /bin/sleep 0.1; n=$((n+1)); done")
+    let check = PulseCheck(executable: file, timeout: .milliseconds(600))
+    let start = ContinuousClock.now
+    await #expect(throws: Failure.timeout) {
+        try await check.run(try Endpoint("https://vpn.example.org/"), cancelled: { false })
+    }
+    #expect(start.duration(to: .now) < .seconds(15))
+}
