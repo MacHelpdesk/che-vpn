@@ -11,7 +11,7 @@ set -u
 
 cd "$(dirname "$0")/.." || exit 2
 
-plugin="$(sed -nE 's/^  "version": "([0-9]+\.[0-9]+\.[0-9]+)",$/\1/p' plugin/.claude-plugin/plugin.json)"
+plugin="$(/usr/bin/python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' plugin/.claude-plugin/plugin.json)"
 program="$(sed -nE 's/^    static let version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' Sources/VPNCore/Command.swift)"
 readme="$(sed -nE 's/^目前的版本是 \*\*([0-9]+\.[0-9]+\.[0-9]+)\*\*.*/\1/p' README.md)"
 changelog="$(sed -nE 's/^## ([0-9]+\.[0-9]+\.[0-9]+)（.*/\1/p' CHANGELOG.md | sed -n 1p)"

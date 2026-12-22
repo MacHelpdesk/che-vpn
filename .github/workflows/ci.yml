@@ -11,7 +11,8 @@ permissions:
 jobs:
   check:
     # macOS, not Linux: the launcher runs under the system /bin/bash (3.2), and the program is for macOS only.
-    runs-on: macos-latest
+    # Not macos-latest: the sign-in window needs the macOS 27 SDK (README, 建置與安裝).
+    runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4

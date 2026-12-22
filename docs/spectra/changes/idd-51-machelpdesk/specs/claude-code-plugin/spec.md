@@ -106,7 +106,7 @@ No executable check: that a release of the publisher passes these checks is not 
 
 #### Scenario: The release is downloaded
 
-- **WHEN** plugin version 0.4.0 downloads its release
+- **WHEN** plugin version 0.5.0 downloads its release
 - **THEN** `curl` is started with the arguments of the Example
 
 ##### Example: the download
@@ -116,7 +116,7 @@ No executable check: that a release of the publisher passes these checks is not 
 | the first | `-q`, so that the settings file of the person is not read |
 | `--proto` and `--proto-redir` | `=https` |
 | `--fail` | present |
-| the address | `https://github.com/MacHelpdesk/che-vpn/releases/download/v0.4.0/che-vpn-0.4.0-macos.zip` |
+| the address | `https://github.com/MacHelpdesk/che-vpn/releases/download/v0.5.0/che-vpn-0.5.0-macos.zip` |
 
 #### Scenario: The installation is interrupted
 

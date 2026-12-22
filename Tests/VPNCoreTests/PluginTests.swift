@@ -627,7 +627,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
     // spec-example: claude-code-plugin / the download
     @Test func theReleaseIsFetchedOverHTTPSFromThisRepository() throws {
         let home = try Home()
-        let archive = try home.archive("0.4.0")
+        let archive = try home.archive("0.5.0")
         let stubs = try curl(
             home,
             """
@@ -635,12 +635,12 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             while [ "$1" != --output ]; do shift; done
             cp '\(archive.path)' "$2"
             """)
-        let result = try home.run(stubs + realDownload + accepts)
+        let result = try home.run(stubs + realDownload + accepts, wanted: "0.5.0")
         #expect(result.status == 0, "\(result.messages)")
         let arguments = try String(contentsOf: home.url.appendingPathComponent("arguments"), encoding: .utf8)
             .split(separator: "\n").map(String.init)
         #expect(arguments.first == "-q")
-        #expect(arguments.last == "https://github.com/MacHelpdesk/che-vpn/releases/download/v0.4.0/che-vpn-0.4.0-macos.zip")
+        #expect(arguments.last == "https://github.com/MacHelpdesk/che-vpn/releases/download/v0.5.0/che-vpn-0.5.0-macos.zip")
         for (option, value) in [("--proto", "=https"), ("--proto-redir", "=https")] {
             let place = try #require(arguments.firstIndex(of: option))
             #expect(arguments[place + 1] == value)
