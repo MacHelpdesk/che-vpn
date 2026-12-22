@@ -260,3 +260,28 @@ private final class Changing: @unchecked Sendable {
         #expect((try store.read().session?.loan == nil) == cancelled)
     }
 }
+
+private final class Count: @unchecked Sendable {
+    private let lock = NSLock()
+    private var number = 0
+    func add() { lock.withLock { number += 1 } }
+    var value: Int { lock.withLock { number } }
+}
+
+/// A call that is cancelled before anything is started opens no window, whoever asks.
+@Test func aCallThatIsAlreadyCancelledOpensNoWindow() async throws {
+    for tool in ["vpn_connect", "vpn_borrow"] {
+        let place = try Place()
+        defer { place.remove() }
+        let opened = Count()
+        let api = API(store: place.store, launch: { _ in opened.add() }, network: network([], [plain]))
+        let args: [String: Value] = ["profile_id": .string(place.id)]
+        let reply = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return fields(await api.call(tool, args))
+        }.value
+        #expect(reply["code"] == "cancelled" && reply["borrow_id"] == nil, "\(tool)")
+        #expect(opened.value == 0, "\(tool)")
+        #expect(try place.store.read().session?.loan == nil, "\(tool)")
+    }
+}
