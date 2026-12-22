@@ -360,7 +360,7 @@ func onlyTheNamesTheLauncherAcceptsAreInARelease(names: [String], accepted: Bool
     for name in [Identity.cli, Identity.login, Identity.tunnel] {
         #expect(try said("requirement \(name)") == Release.requirement(name))
     }
-    #expect(try said("printf %s \"$REPO\"") == "PsychQuant/che-vpn")
+    #expect(try said("printf %s \"$REPO\"") == "MacHelpdesk/che-vpn")
     #expect(Release.name("0.4.0") == "che-vpn-0.4.0-macos.zip")
     #expect(try said("declare -f download").contains("/releases/download/v$1/che-vpn-$1-macos.zip"))
     // The three names are the ones the launcher asks for, in its own check.

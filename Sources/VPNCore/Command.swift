@@ -3,7 +3,7 @@ import Foundation
 import MCP
 
 public enum Command {
-    static let version = "0.4.0"
+    static let version = "0.5.0"
     static let usage = """
         che-vpn \(version) · macOS 獨立 VPN
           che-vpn serve                        啟動本機 MCP（預設）

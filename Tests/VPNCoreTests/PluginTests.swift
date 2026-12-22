@@ -640,7 +640,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         let arguments = try String(contentsOf: home.url.appendingPathComponent("arguments"), encoding: .utf8)
             .split(separator: "\n").map(String.init)
         #expect(arguments.first == "-q")
-        #expect(arguments.last == "https://github.com/PsychQuant/che-vpn/releases/download/v0.4.0/che-vpn-0.4.0-macos.zip")
+        #expect(arguments.last == "https://github.com/MacHelpdesk/che-vpn/releases/download/v0.4.0/che-vpn-0.4.0-macos.zip")
         for (option, value) in [("--proto", "=https"), ("--proto-redir", "=https")] {
             let place = try #require(arguments.firstIndex(of: option))
             #expect(arguments[place + 1] == value)

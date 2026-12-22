@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # macOS, not Linux: the launcher runs under the system /bin/bash (3.2), and the program is for macOS only.
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Syntax under /bin/bash
+        run: |
+          for f in plugin/scripts/*.sh scripts/*.sh; do
+            /bin/bash -n "$f" || exit 1
+          done
+
+      - name: Manifests are valid JSON
+        run: |
+          for f in plugin/.claude-plugin/plugin.json plugin/.mcp.json; do
+            /usr/bin/python3 -m json.tool "$f" > /dev/null || exit 1
+          done
+
+      - name: No environment details in tracked files
+        run: /bin/bash scripts/check-privacy.sh
+
+      - name: The versions agree
+        run: /bin/bash scripts/check-version.sh
+
+      - name: Tests
+        run: make test
