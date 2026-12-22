@@ -38,7 +38,7 @@ private func run(_ arguments: [String], home: URL) throws -> Ran {
     process.standardError = try FileHandle(forWritingTo: said)
     try process.run()
     let printed = out.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
+    process.waitForEnd()
     return Ran(
         status: process.terminationStatus, out: String(decoding: printed, as: UTF8.self),
         err: String(decoding: try Data(contentsOf: said), as: UTF8.self))

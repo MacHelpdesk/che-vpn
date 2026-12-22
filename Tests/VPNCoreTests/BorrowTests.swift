@@ -248,7 +248,7 @@ private func status(_ reply: [String: Value]) -> [String: Value] {
         process.standardInput = FileHandle.nullDevice
         try process.run()
         let printed = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        process.waitForEnd()
         #expect(process.terminationStatus == row.1, "\(row.0)")
         let reply = try? JSONSerialization.jsonObject(with: printed) as? [String: Any]
         #expect(reply?["code"] as? String == row.2, "\(row.0)")

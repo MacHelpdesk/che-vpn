@@ -427,7 +427,7 @@ private let many = String(repeating: "名", count: 40)
         try stdin.fileHandleForWriting.close()
         let printed = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         let said = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
+        process.waitForEnd()
         return (printed, said, process.terminationStatus)
     }
     func reply(_ printed: String) throws -> [String: Any] {

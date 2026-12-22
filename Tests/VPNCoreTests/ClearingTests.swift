@@ -69,7 +69,7 @@ private final class Home: Sendable {
     defer { FileManager.default.createFile(atPath: home.url.appendingPathComponent("go").path, contents: nil) }
     #expect(await home.wait { home.has("started") })
     kill(process.processIdentifier, SIGKILL)
-    process.waitUntilExit()
+    process.waitForEnd()
     #expect(try String(contentsOf: home.url.appendingPathComponent("asked"), encoding: .utf8) == "--forget \(item.id)\n")
     // Nobody is there to write the change. Nothing starts as long as the data is being cleared.
     #expect(throws: VPNError.busy) { try store.request(.connect, id: other.id) }
@@ -87,7 +87,7 @@ private final class Home: Sendable {
     again.standardOutput = FileHandle.nullDevice
     again.standardError = FileHandle.nullDevice
     try again.run()
-    again.waitUntilExit()
+    again.waitForEnd()
     #expect(again.terminationReason == .exit && again.terminationStatus == 0)
     let entry = try store.read().endpoints.first { $0.id == item.id }
     #expect(command == "forget" ? entry?.rememberLogin == false && entry?.askOnFirstLogin == false : entry == nil)
@@ -116,7 +116,7 @@ func theRealLoginProgramClearsTheWebsiteData(command: String, stored: Bool) asyn
     process.standardOutput = FileHandle.nullDevice
     process.standardError = FileHandle.nullDevice
     try process.run()
-    process.waitUntilExit()
+    process.waitForEnd()
     #expect(process.terminationStatus == 0)
     #expect(!FileManager.default.fileExists(atPath: directory(item).path))
     #expect(FileManager.default.fileExists(atPath: directory(other).appendingPathComponent("Cookies/Cookies.binarycookies").path))

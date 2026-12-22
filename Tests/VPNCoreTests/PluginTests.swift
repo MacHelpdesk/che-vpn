@@ -85,7 +85,7 @@ private final class Home: Sendable {
         zip.arguments = ["-qry", file.path, "."]
         zip.currentDirectoryURL = package
         try zip.run()
-        zip.waitUntilExit()
+        zip.waitForEnd()
         #expect(zip.terminationStatus == 0)
         return file
     }
@@ -131,7 +131,7 @@ private final class Home: Sendable {
         try process.run()
         try during(process)
         let data = try output.fileHandleForReading.readToEnd() ?? Data()
-        process.waitUntilExit()
+        process.waitForEnd()
         return Outcome(
             status: process.terminationStatus, output: String(decoding: data, as: UTF8.self),
             messages: try String(contentsOf: messages, encoding: .utf8))
@@ -162,7 +162,7 @@ private func tool(_ path: String, _ arguments: String...) throws -> Int32 {
     process.executableURL = URL(fileURLWithPath: path)
     process.arguments = arguments
     try process.run()
-    process.waitUntilExit()
+    process.waitForEnd()
     return process.terminationStatus
 }
 
@@ -173,7 +173,7 @@ private func rule(_ text: String, on item: URL, inherited: Bool = false) throws 
     process.executableURL = URL(fileURLWithPath: "/bin/chmod")
     process.arguments = [inherited ? "+ai" : "+a", text, item.path]
     try process.run()
-    process.waitUntilExit()
+    process.waitForEnd()
     #expect(process.terminationStatus == 0)
 }
 
@@ -184,7 +184,7 @@ private func sign(_ file: URL, as identifier: String) throws -> Int32 {
     process.arguments = ["--force", "--sign", "-", "--identifier", identifier, file.path]
     process.standardError = FileHandle.nullDevice
     try process.run()
-    process.waitUntilExit()
+    process.waitForEnd()
     return process.terminationStatus
 }
 
@@ -718,7 +718,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         try other.run()
         for _ in 0..<500 where !FileManager.default.fileExists(atPath: ready) { usleep(10_000) }
         try #require(FileManager.default.fileExists(atPath: ready))
-        defer { kill(other.processIdentifier, SIGTERM); other.waitUntilExit() }
+        defer { kill(other.processIdentifier, SIGTERM); other.waitForEnd() }
         let result = try home.run(
             delivers(archive) + accepts
                 // Only when the program really waits for the lock.
@@ -1110,7 +1110,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
                 "test", build.path,
             ]
             try all.run()
-            all.waitUntilExit()
+            all.waitForEnd()
         case "an access rule on the installed program":
             try allowEveryone("write,append", on: build.appendingPathComponent("che-vpn"))
         case "an access rule on .local/libexec": try allowEveryone("add_file,delete_child", on: home.libexec)
@@ -1233,7 +1233,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             kill(process.processIdentifier, SIGKILL)
         }
         #expect(killed.status != 0 && killed.output.isEmpty)
-        if let other { kill(other.processIdentifier, SIGTERM); other.waitUntilExit() }
+        if let other { kill(other.processIdentifier, SIGTERM); other.waitForEnd() }
         defer { _ = try? tool("/usr/bin/pkill", "-f", "sleep \(marker)") }
         if when.contains("changes the link") {
             usleep(1_000_000)

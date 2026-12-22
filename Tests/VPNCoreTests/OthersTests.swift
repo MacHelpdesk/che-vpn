@@ -159,7 +159,7 @@ private func fields(_ result: CallTool.Result) -> [String: Value] { result.struc
         process.standardError = FileHandle.nullDevice
         try process.run()
         let printed = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        process.waitForEnd()
         if arguments.count == 1 {
             // What is measured depends on the computer. The reply and the status belong together.
             let reply = try #require(JSONSerialization.jsonObject(with: printed) as? [String: Any])
