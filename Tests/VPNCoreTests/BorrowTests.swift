@@ -11,10 +11,13 @@ private struct Bench {
     let id: String
     let other: String
 
-    init(launch: @escaping @Sendable (UUID) throws -> Void = { _ in }) throws {
+    init(
+        launch: @escaping @Sendable (UUID) throws -> Void = { _ in },
+        preflight: @escaping API.Preflight = { _, _ in }
+    ) throws {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         store = Store(directory: folder)
-        api = API(store: store, launch: launch)
+        api = API(store: store, launch: launch, preflight: preflight)
         id = try store.add("https://vpn.example.org/portal").id
         other = try store.add("https://other.example.org/").id
     }
@@ -56,6 +59,8 @@ private func status(_ reply: [String: Value]) -> [String: Value] {
         (nil, 0, false), (#"{"opened":true,"ids":["bor_0123456789abcdef"]}"#, 1, true),
         (#"{"opened":true,"ids":["https://vpn.example.org"]}"#, 0, false),
         (#"{"opened":true,"ids":7}"#, 0, false), (#"{"opened":"yes","ids":["bor_0123456789abcdef"]}"#, 0, false),
+        (#"{"opened":true,"ids":[]}"#, 0, false),
+        (#"{"opened":true,"ids":["bor_0123456789abcdef","bor_0123456789abcdef"]}"#, 0, false),
         (#""text""#, 0, false),
     ]
     for (index, row) in rows.enumerated() {
@@ -126,6 +131,8 @@ private func status(_ reply: [String: Value]) -> [String: Value] {
         }
         let shown = status(await bench.call("vpn_status"))["borrows"]
         #expect(shown == (row.count == 0 ? nil : .int(row.count)), "\(row.before)")
+        // What the file holds, not only what a status shows: a borrow nobody was told about must not stay.
+        #expect((try bench.store.read().session?.loan?.ids.count ?? 0) == row.count, "\(row.before)")
         if let opened = row.opened {
             #expect((try bench.store.read().session?.loan?.opened ?? false) == opened, "\(row.before)")
         }
@@ -247,6 +254,117 @@ private func status(_ reply: [String: Value]) -> [String: Value] {
 }
 
 private final class Marker {}
+
+private actor Gate {
+    private var open = false
+    private var arrived = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var watching: [CheckedContinuation<Void, Never>] = []
+    func pass() async {
+        arrived = true
+        watching.forEach { $0.resume() }
+        watching = []
+        if !open { await withCheckedContinuation { waiting.append($0) } }
+    }
+    func reached() async { if !arrived { await withCheckedContinuation { watching.append($0) } } }
+    func lift() {
+        open = true
+        waiting.forEach { $0.resume() }
+        waiting = []
+    }
+}
+
+private final class Launches: @unchecked Sendable {
+    private let lock = NSLock()
+    private var runs: [UUID] = []
+    func note(_ run: UUID) { lock.withLock { runs.append(run) } }
+    var count: Int { lock.withLock { runs.count } }
+}
+
+// spectra-scenario: mcp-tools / The call that started a session is cancelled
+// spectra-scenario: mcp-tools / The call that started a session is cancelled / a cancelled borrow
+// spec-example: mcp-tools / a cancelled borrow
+@Test func aCancelledBorrowTakesTheStartFromNobodyElse() async throws {
+    for (meanwhile, starts) in [("nothing", false), ("vpn_borrow", true), ("vpn_connect", true)] {
+        let gate = Gate()
+        let launches = Launches()
+        let bench = try Bench(launch: { launches.note($0) }, preflight: { _, _ in await gate.pass() })
+        defer { bench.remove() }
+        try bench.store.setProtocol(bench.id, to: .pulse)
+        let first = Task { await bench.call("vpn_borrow") }
+        await gate.reached()
+        if meanwhile != "nothing" { _ = await bench.call(meanwhile) }
+        first.cancel()
+        await gate.lift()
+        let reply = await first.value
+        #expect(reply["borrow_id"] == nil && reply["code"] == "cancelled", "\(meanwhile)")
+        #expect(launches.count == (starts ? 1 : 0), "\(meanwhile)")
+        #expect(try bench.store.status(bench.id).state == (starts ? .connecting : .disconnected), "\(meanwhile)")
+        let left = try bench.store.read().session?.loan?.ids.count ?? 0
+        #expect(left == (meanwhile == "vpn_borrow" ? 1 : 0), "\(meanwhile)")
+    }
+}
+
+// spectra-scenario: mcp-tools / Another session takes the place of the borrowed one
+// spectra-scenario: mcp-tools / Another session takes the place of the borrowed one / waiting with a borrow
+// spec-example: mcp-tools / waiting with a borrow
+@Test func aSessionOfSomeoneElseIsNotTheBorrowedOne() async throws {
+    let bench = try Bench()
+    defer { bench.remove() }
+    func wait(_ borrow: Value?) async -> [String: Value] {
+        await bench.call(
+            "vpn_wait", ["profile_id": .string(bench.id), "timeout_seconds": 1, "borrow_id": borrow ?? "none"])
+    }
+    let first = await bench.call("vpn_borrow")["borrow_id"]
+    #expect(await wait(first)["code"] == "timeout")
+    _ = await bench.call("vpn_disconnect")
+    let second = await bench.call("vpn_borrow")["borrow_id"]
+    let worker = try bench.attach()
+    try worker.change(.connected)
+    #expect(await wait(second)["code"] == "target_reached")
+    let gone = await wait(first)
+    #expect(gone["code"] == "borrow_gone" && gone["error"] == true)
+    // The same when it happens while the call that borrowed is still opening the window.
+    let store = bench.store
+    let id = bench.id
+    let swapped = API(
+        store: store,
+        launch: { _ in
+            _ = try store.request(.disconnect, id: id)
+            _ = try store.request(.connect, id: id)
+        })
+    try worker.change(.disconnected)
+    let reply = await swapped.call("vpn_borrow", ["profile_id": .string(id)]).structuredContent?.objectValue ?? [:]
+    #expect(reply["code"] == "cancelled" && reply["borrow_id"] == nil)
+}
+
+/// The window is open and the borrow recorded, but the settings cannot be read for the reply.
+@Test func aBorrowOfAnOpenedWindowIsAlwaysReported() async throws {
+    let folder = Launches()
+    let bench = try Bench()
+    defer { bench.remove() }
+    let file = bench.folder.appendingPathComponent("state.json").path
+    let api = API(
+        store: bench.store,
+        launch: {
+            folder.note($0)
+            try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file)
+        })
+    let reply = await api.call("vpn_borrow", ["profile_id": .string(bench.id)]).structuredContent?.objectValue ?? [:]
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file)
+    #expect(folder.count == 1 && reply["code"] == "borrow_pending")
+    #expect(await bench.giveBack(reply["borrow_id"])["code"] == "returned_disconnecting")
+}
+
+/// A return of a borrow nobody holds writes nothing, not even an empty file of settings.
+@Test func aReturnOfAnUnknownBorrowWritesNothing() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let api = API(store: Store(directory: folder), launch: { _ in })
+    let reply = await api.call("vpn_return", ["borrow_id": "bor_0000000000000000"]).structuredContent?.objectValue
+    #expect(reply?["code"] == "borrow_gone")
+    #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("state.json").path))
+}
 
 // spectra-scenario: mcp-tools / A client connects and reads about borrowing
 // spectra-scenario: mcp-tools / A client connects and reads about borrowing / guidance about borrowing

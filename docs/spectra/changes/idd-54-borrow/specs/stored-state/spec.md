@@ -18,4 +18,6 @@ A stored session SHALL be able to hold the borrows of that session: the identifi
 | `{"opened":true,"ids":["https://vpn.example.org"]}` | 0 | no |
 | `{"opened":true,"ids":7}` | 0 | no |
 | `{"opened":"yes","ids":["bor_0123456789abcdef"]}` | 0 | no |
+| `{"opened":true,"ids":[]}` | 0 | no |
+| `{"opened":true,"ids":["bor_0123456789abcdef","bor_0123456789abcdef"]}` | 0 | no |
 | `"text"` | 0 | no |

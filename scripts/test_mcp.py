@@ -37,7 +37,7 @@ with subprocess.Popen([binary, "serve"], stdin=subprocess.PIPE, stdout=subproces
         # This test runs against the real settings of this machine: never call vpn_add or a tool that changes anything.
         extra = {"vpn_list": set(), "vpn_add": set(), "vpn_protocol": {"profile_id", "mode"},
                  "vpn_rename": {"profile_id", "name"}, "vpn_return": {"borrow_id"},
-                 "vpn_wait": {"profile_id", "target", "timeout_seconds"}}
+                 "vpn_wait": {"profile_id", "target", "timeout_seconds", "borrow_id"}}
         for tool in tools:
             schema = tool["inputSchema"]
             assert not schema["additionalProperties"]

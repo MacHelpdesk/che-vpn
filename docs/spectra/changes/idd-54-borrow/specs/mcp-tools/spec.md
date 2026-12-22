@@ -27,7 +27,7 @@ The MCP server SHALL list exactly the eighteen tools of the Example. Every tool 
 | `vpn_connect` | `profile_id` | `profile_id` |
 | `vpn_reconnect` | `profile_id` | `profile_id` |
 | `vpn_disconnect` | `profile_id` | `profile_id` |
-| `vpn_wait` | `profile_id`, `target`, `timeout_seconds` | `profile_id` |
+| `vpn_wait` | `profile_id`, `target`, `timeout_seconds`, `borrow_id` | `profile_id` |
 | `vpn_keychain_status` | `profile_id` | `profile_id` |
 | `vpn_keychain_setup` | `profile_id` | `profile_id` |
 | `vpn_remove` | `profile_id` | `profile_id` |
@@ -58,6 +58,7 @@ The MCP server SHALL list exactly the eighteen tools of the Example. Every tool 
 | `vpn_borrow` with `profile_id` and `purpose` = `papers` | `invalidArguments` |
 | `vpn_return` with `profile_id` | `invalidArguments` |
 | `vpn_return` with `borrow_id` = `1` | `invalidArguments` |
+| `vpn_wait` with `profile_id` and `borrow_id` = `1` | `invalidArguments` |
 
 ### Requirement: Borrowing a connection records who still needs it
 
@@ -82,9 +83,38 @@ The MCP server SHALL list exactly the eighteen tools of the Example. Every tool 
 | the sign-in window cannot be opened | `failed` | no | none is shown | not shown |
 | connected with 64 borrows | `borrow_limit` | no | 64 | no |
 
+### Requirement: A borrow belongs to its caller and to one session
+
+A borrow whose identifier the caller did not get SHALL NOT stay recorded, and a borrow that is recorded for a window that was opened SHALL be reported even when the settings cannot be read for the reply. When the call that started a session is cancelled, only its own borrow SHALL end: the start SHALL go on when another borrow is recorded or the person asked for the connection. A `vpn_wait` with a `borrow_id` SHALL look at the session that holds this borrow only, and SHALL be answered with the error `borrow_gone` when there is none.
+
+#### Scenario: The call that started a session is cancelled
+
+- **WHEN** the call is cancelled during the version check, after the step of a row
+- **THEN** the start goes on or ends as the Example says
+
+##### Example: a cancelled borrow
+
+| Meanwhile | Sign-in window | Borrows left |
+| --------- | -------------- | ------------ |
+| nothing | not opened | 0 |
+| `vpn_borrow` by another client | opened | 1 |
+| `vpn_connect` | opened | 0 |
+
+#### Scenario: Another session takes the place of the borrowed one
+
+- **WHEN** the borrowed session ended and another borrow opened the connection again
+- **THEN** a wait with a borrow answers as the Example says
+
+##### Example: waiting with a borrow
+
+| Borrow | Reply code |
+| ------ | ---------- |
+| of the session that is connected | `target_reached` |
+| of the session that ended | `borrow_gone` |
+
 ### Requirement: Returning disconnects only what was opened to be borrowed
 
-`vpn_return` SHALL end the borrow `borrow_id`. It SHALL disconnect only when no other borrow of the session is left, the session is in use, and the session is marked as opened to be borrowed. In every other case it SHALL leave the connection as it is. `vpn_connect` and `vpn_reconnect` for a connection whose session is in use SHALL take that mark away and keep the borrows. A `borrow_id` that no session holds SHALL be answered with `borrow_gone`, which is not an error, and nothing SHALL be changed.
+`vpn_return` SHALL end the borrow `borrow_id`. It SHALL disconnect only when no other borrow of the session is left, the session is in use, and the session is marked as opened to be borrowed. In every other case it SHALL leave the connection as it is. `vpn_connect` and `vpn_reconnect` for a connection whose session is in use SHALL take that mark away and keep the borrows. A `borrow_id` that no session holds SHALL be answered with `borrow_gone`, which is not an error, and no file SHALL be written.
 
 #### Scenario: A borrow is returned
 

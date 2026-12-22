@@ -7,6 +7,7 @@ Some steps work only inside the network of an organisation. An AI client can con
 - New MCP tool `vpn_borrow` and terminal command `che-vpn borrow <id>`: records one borrow of a connection. When the connection is not up it opens the sign-in window for the person. It answers at once.
 - New MCP tool `vpn_return` and terminal command `che-vpn return <borrow id>`: ends one borrow. The connection is disconnected only when this was the last borrow and this very session was opened to be borrowed.
 - `vpn_connect` and `vpn_reconnect` on a session in use make it the session of the person: a later return does not disconnect it.
+- `vpn_wait` takes an optional `borrow_id`, so that a later session of someone else is not taken for the borrowed one.
 - A status shows how many borrows the session has, and whether the last return disconnects it.
 - The plugin gets the skill `vpn-borrow`, which lists what an AI client does by itself, what it asks first and what it does not do.
 

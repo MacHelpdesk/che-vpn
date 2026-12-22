@@ -44,7 +44,7 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
         "vpn_status": (["profile_id"], ["profile_id"]), "vpn_check": (["profile_id"], ["profile_id"]),
         "vpn_connect": (["profile_id"], ["profile_id"]), "vpn_reconnect": (["profile_id"], ["profile_id"]),
         "vpn_disconnect": (["profile_id"], ["profile_id"]),
-        "vpn_wait": (["profile_id", "target", "timeout_seconds"], ["profile_id"]),
+        "vpn_wait": (["profile_id", "target", "timeout_seconds", "borrow_id"], ["profile_id"]),
         "vpn_keychain_status": (["profile_id"], ["profile_id"]),
         "vpn_keychain_setup": (["profile_id"], ["profile_id"]),
         "vpn_remove": (["profile_id"], ["profile_id"]), "vpn_forget": (["profile_id"], ["profile_id"]),
@@ -90,6 +90,7 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
         ("vpn_borrow", ["profile_id": id, "purpose": "papers"]),
         ("vpn_return", ["profile_id": id]),
         ("vpn_return", ["borrow_id": "1"]),
+        ("vpn_wait", ["profile_id": id, "borrow_id": "1"]),
     ] {
         let result = await api.call(tool, args)
         #expect(code(result) == "invalidArguments", "\(tool)")

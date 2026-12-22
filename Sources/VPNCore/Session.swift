@@ -120,9 +120,16 @@ struct Loan: Codable, Sendable, Equatable {
         guard let values = try? decoder.container(keyedBy: CodingKeys.self),
             let opened = try? values.decode(Bool.self, forKey: .opened),
             let ids = try? values.decode([String].self, forKey: .ids),
-            ids.count <= Self.limit, ids.allSatisfy(Self.isIdentifier)
+            // Without a borrow nothing shows that the session was opened to be borrowed.
+            (1...Self.limit).contains(ids.count), Set(ids).count == ids.count, ids.allSatisfy(Self.isIdentifier)
         else { return }
         self.init(opened: opened, ids: ids)
+    }
+
+    /// Nil when no borrow is left.
+    func without(_ borrow: String) -> Loan? {
+        let left = ids.filter { $0 != borrow }
+        return left.isEmpty ? nil : Loan(opened: opened, ids: left)
     }
 
     static func isIdentifier(_ text: String) -> Bool { text.wholeMatch(of: /bor_[a-f0-9]{16}/) != nil }
@@ -347,25 +354,43 @@ extension Store {
             } else if !borrowing, intent != .disconnect, value.session?.id == id {
                 value.session?.loan?.opened = false
             }
-            return Receipt(
-                decision: decision, launch: launch, status: try snapshot(value, now: now)[index], borrow: borrow)
+            let status = try snapshot(value, now: now)[index]
+            if let new = borrow, !Self.inUse(status.state) {
+                // The login program ended in this very moment.
+                let left = value.session?.loan?.without(new)
+                value.session?.loan = left
+                borrow = nil
+            }
+            return Receipt(decision: decision, launch: launch, status: status, borrow: borrow)
         }
     }
 
     /// Ends one borrow. Nil when no session holds it: then nothing is known about it and nothing is changed.
     /// The connection is ended in the same change, so that no borrow can come in between.
     func giveBack(_ borrow: String, now: Date = Date()) throws -> (status: Status, stopped: Bool)? {
-        try update { value in
-            guard let session = value.session, var loan = session.loan, loan.ids.contains(borrow),
-                let index = value.endpoints.firstIndex(where: { $0.id == session.id })
-            else { return nil }
-            let state = try snapshot(value, now: now)[index].state
-            loan.ids.removeAll { $0 == borrow }
-            value.session?.loan = loan
-            let stops = loan.ids.isEmpty && loan.opened && Self.inUse(state)
-            if stops { Self.stop(&value) }
-            return (try snapshot(value, now: now)[index], stops)
-        }
+        struct Gone: Error {}
+        do {
+            return try update { value in
+                // Thrown, not returned: a change that throws does not write the file.
+                guard let session = value.session, let loan = session.loan, loan.ids.contains(borrow),
+                    let index = value.endpoints.firstIndex(where: { $0.id == session.id })
+                else { throw Gone() }
+                let state = try snapshot(value, now: now)[index].state
+                let left = loan.without(borrow)
+                value.session?.loan = left
+                let stops = left == nil && loan.opened && Self.inUse(state)
+                if stops { Self.stop(&value) }
+                return (try snapshot(value, now: now)[index], stops)
+            }
+        } catch is Gone { return nil }
+    }
+
+    /// The status of the session that holds this borrow. Nil when no session holds it: another session of the same
+    /// connection is not the one that was borrowed.
+    func borrowed(_ borrow: String) throws -> Status? {
+        let value = try read()
+        guard let session = value.session, session.loan?.ids.contains(borrow) == true else { return nil }
+        return try snapshot(value).first { $0.id == session.id }
     }
 
     private static func stop(_ value: inout Registry) {
