@@ -2,7 +2,7 @@
 
 在 macOS 用自然語言管理 Pulse VPN。Che VPN 自行處理 TLS、IF-T 訊息、EAP 驗證和 IPv4 通道。執行時無須安裝 Ivanti、OpenConnect 或 Homebrew。網站登入與兩步驟驗證留在 Mac 上。
 
-目前的版本是 **0.4.0**，[發布檔](https://github.com/PsychQuant/che-vpn/releases/tag/v0.4.0)經過 Developer ID 簽章與 Apple 公證。0.3 系列已在一組獲授權的入口完成原生交握、網站登入、EAP 和雙向傳輸。伺服器的驗證方式可能不同，請先看 [支援範圍與實測結果](docs/compatibility.md)。
+目前的版本是 **0.5.0**，[發布檔](https://github.com/MacHelpdesk/che-vpn/releases/tag/v0.5.0)經過 Developer ID 簽章與 Apple 公證。0.3 系列已在一組獲授權的入口完成原生交握、網站登入、EAP 和雙向傳輸。伺服器的驗證方式可能不同，請先看 [支援範圍與實測結果](docs/compatibility.md)。
 
 ## 安裝與第一次使用
 
@@ -28,8 +28,16 @@ codex mcp get che-vpn
 從 marketplace 安裝 plugin。不必先建置，也不需要 Swift 工具鏈：沒有安裝 Che VPN 時，plugin 第一次啟動會下載發布檔並安裝。
 
 ```sh
-claude plugin marketplace add PsychQuant/psychquant-claude-plugins
-claude plugin install che-vpn@psychquant-claude-plugins
+claude plugin marketplace add MacHelpdesk/mac-helpdesk
+claude plugin install che-vpn@mac-helpdesk
+```
+
+0.4.0 是從 `psychquant-claude-plugins` 安裝的。換到新的來源時，先移除舊的再安裝。程式、連線設定與已存的帳密都不受影響：
+
+```sh
+claude plugin uninstall che-vpn@psychquant-claude-plugins
+claude plugin marketplace add MacHelpdesk/mac-helpdesk
+claude plugin install che-vpn@mac-helpdesk
 ```
 
 plugin 的檔案在這個 repo 的 `plugin/`。開發時可以不經 marketplace，直接從 repo 載入：
@@ -140,7 +148,7 @@ make release-notarize NOTARY_PROFILE="<公證設定的名稱>"   # 確認是發�
 make release-finish                                        # 附上票證、重新壓縮、解開後檢查內容、版本、簽章與公證
 ```
 
-`make release-signed` 依序做完三步。公證剛通過時，第三步可能因為 Apple 那邊還查不到 `che-vpn` 的公證而停下；過幾分鐘再執行一次 `make release-finish` 就好，不必重做前兩步（[#36](https://github.com/PsychQuant/che-vpn/issues/36)）。
+`make release-signed` 依序做完三步。公證剛通過時，第三步可能因為 Apple 那邊還查不到 `che-vpn` 的公證而停下；過幾分鐘再執行一次 `make release-finish` 就好，不必重做前兩步（[#36](https://github.com/MacHelpdesk/che-vpn/issues/36)）。
 
 結果在 `.build/dist/`，旁邊有 SHA-256；沒有通過檢查的檔案不會放進去。那裡已經有同一版的壓縮檔或它的 `.sha256` 時，第三步會停下，不會覆寫；要重做同一版，先把這兩個檔移走。啟動程式不比對這個 `.sha256`。發布到 GitHub 時，tag 是 `v<版本>`，檔名照上面的格式，plugin 才找得到。
 

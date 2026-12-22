@@ -15,7 +15,7 @@ export PATH
 # Personal defaults of the tools used below. They could change what a check sees.
 unset GREP_OPTIONS GREP_COLOR UNZIP UNZIPOPT ZIPINFO ZIPINFOOPT CDPATH PERL5OPT PERL5LIB PERLLIB PERL5DB
 
-REPO="PsychQuant/che-vpn"
+REPO="MacHelpdesk/che-vpn"
 TEAM="6W377FS7BS"
 PLUGIN="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The home directory as make install writes it into its links. It drops empty and "." parts of a path and keeps

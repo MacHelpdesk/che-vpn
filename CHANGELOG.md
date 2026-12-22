@@ -2,7 +2,7 @@
 
 這份檔案記錄使用者看得到的行為變更。格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)。
 
-## 未發布
+## 0.5.0（2026-12-22）
 
 ### 新增
 
@@ -10,6 +10,7 @@
 
 ### 變更
 
+- repo 從 PsychQuant 轉到 [MacHelpdesk](https://github.com/MacHelpdesk/che-vpn)。plugin 從新位址下載發布檔，並改由 `mac-helpdesk` 這個 marketplace 安裝；換過來的步驟見 README。簽章的識別名稱與鑰匙圈的項目不變，所以已安裝的版本、連線設定與已存的帳密照常可用。(#51)
 - 發布檔與 plugin 都附上 MIT 授權條款的全文：發布檔放在 `Che VPN.app/Contents/Resources/LICENSE`，plugin 放在最上層。(#2)
 - plugin 啟動失敗的說明寫明：手動安裝要先有 Swift 工具鏈與 Xcode 命令列工具。(#2)
 - `make release-notarize` 上傳之前先確認每個程式都是發布者簽的，所以 `make release-signed DEVELOPER_ID=-` 不會再把本機簽章的程式送到 Apple。沒有通過最後檢查的發布檔不會放進 `.build/dist`；那裡已經有同一版的壓縮檔或摘要時會停下，不再覆寫。兩個發版的步驟同時要用同一個工作目錄時，第二個會停下。`che-vpn-package` 的 `check` 與 `release-verify` 在任何目錄都可以執行。(#2)
