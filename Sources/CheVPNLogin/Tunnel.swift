@@ -217,10 +217,45 @@ enum Tunnel {
         defer { cv_dispose(listener, path) }
         let socketName = path.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
         let args = authorizationArguments(helper: helper, path: socketName)
-        guard run(URL(fileURLWithPath: "/usr/bin/osascript"), args) else { throw Failure.notAuthorized }
-        let fd = cv_accept(listener, 0, helper.path, 15_000)
-        guard fd >= 0 else { throw Failure.helperUnavailable }
-        return fd
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = args
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { throw Failure.notAuthorized }
+        return try acceptHelper(listener, owner: 0, program: helper.path) { exitStatus(process) }
+    }
+
+    /// Nil while the program runs. Asked again and again, and not `waitUntilExit`: see `PulseCheck.ended`.
+    static func exitStatus(_ process: Process) -> Int32? {
+        if process.isRunning { return nil }
+        return process.terminationReason == .exit ? process.terminationStatus : -1
+    }
+
+    /// Waits for the tunnel program while the program that asks for the authorization may still be running. That one
+    /// can end long after the tunnel program connected, and the tunnel program leaves when it is not answered.
+    /// `ended` is the exit status of the program that asks, or nil while it runs. `patience` counts from the moment it
+    /// was seen to have succeeded. The installation was checked before the sign-in, so a tunnel program that does not
+    /// arrive is a timeout.
+    static func acceptHelper(
+        _ listener: Int32, owner: uid_t, program: String, patience: Duration = .seconds(15), ended: () -> Int32?
+    ) throws -> Int32 {
+        var last: ContinuousClock.Instant?
+        while true {
+            // Asked before the look at the listener, so that a program that connected before the end is still seen.
+            let status = ended()
+            var item = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+            if poll(&item, 1, 50) > 0 {
+                let fd = cv_accept(listener, owner, program, 0)
+                if fd >= 0 { return fd }
+            }
+            guard let status else { continue }
+            guard status == 0 else { throw Failure.notAuthorized }
+            let end = last ?? .now.advanced(by: patience)
+            guard ContinuousClock.now < end else { throw Failure.timeout }
+            last = end
+        }
     }
 
     private static func configure(_ channel: Int32, plan: TunnelPlan) throws -> Int32 {
