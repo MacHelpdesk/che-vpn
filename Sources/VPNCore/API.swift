@@ -16,6 +16,24 @@ extension VPNError {
     }
 }
 
+/// The seconds a wait takes. Written once: the schema of the tool, the check, the message and the usage text of the
+/// program use these values.
+enum WaitSeconds {
+    static let range = 1...45
+    static let standard = 15
+    /// The range, as a person reads it.
+    static let rule = "\(range.lowerBound) 到 \(range.upperBound)"
+    /// The answer to seconds that do not fit. What was given is not repeated.
+    static let message = "timeout_seconds（等待的秒數）只能是 \(rule) 的整數，預設 \(standard)。要等更久，請再呼叫一次。"
+
+    /// The seconds to wait, or nil when the argument is outside the range or not a whole number.
+    static func read(_ argument: Value?) -> Int? {
+        guard let argument else { return standard }
+        guard case .int(let seconds) = argument, range.contains(seconds) else { return nil }
+        return seconds
+    }
+}
+
 extension Failure {
     /// The message of this failure and, when the gateway had ended the session before it, one sentence
     /// saying so and why.
@@ -183,7 +201,10 @@ enum Operation: String, CaseIterable {
             props["target"] = [
                 "type": "string", "enum": ["connected", "disconnected"], "default": "connected",
             ]
-            props["timeout_seconds"] = ["type": "integer", "minimum": 1, "maximum": 45, "default": 15]
+            props["timeout_seconds"] = [
+                "type": "integer", "minimum": .int(WaitSeconds.range.lowerBound),
+                "maximum": .int(WaitSeconds.range.upperBound), "default": .int(WaitSeconds.standard),
+            ]
         }
         let schema: Value = [
             "type": "object", "properties": .object(props), "additionalProperties": false,
@@ -262,9 +283,15 @@ struct API: Sendable {
             id.wholeMatch(of: /vpn_[a-f0-9]{16}/) != nil
         else { throw VPNError.invalidArguments }
         if op == .wait {
-            guard Set(args.keys).isSubset(of: ["profile_id", "target", "timeout_seconds"]),
-                case .int(let seconds) = args["timeout_seconds"] ?? .int(15), (1...45).contains(seconds),
-                case .string(let raw) = args["target"] ?? .string("connected"),
+            guard Set(args.keys).isSubset(of: ["profile_id", "target", "timeout_seconds"]) else {
+                throw VPNError.invalidArguments
+            }
+            // Looked at before the target: the two given in the wrong order are answered with what the seconds take.
+            // The code is the one of every argument that does not fit; the message says which one and what it takes.
+            guard let seconds = WaitSeconds.read(args["timeout_seconds"]) else {
+                return Reply(VPNError.invalidArguments.rawValue, WaitSeconds.message, error: true)
+            }
+            guard case .string(let raw) = args["target"] ?? .string("connected"),
                 let target = VPNState(rawValue: raw), target == .connected || target == .disconnected
             else { throw VPNError.invalidArguments }
             let end = ContinuousClock.now.advanced(by: .seconds(seconds))
