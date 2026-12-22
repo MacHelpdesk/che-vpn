@@ -85,19 +85,45 @@ package enum Release {
         }
     }
 
-    /// Unpacks the archive as it will be downloaded and checks what the launcher checks.
-    package static func verify(archive: URL, version: String, team: String = team) throws {
+    /// Hands on a copy of the archive that nothing else can reach. The bytes, not a copy of what may be a link.
+    static func copied(_ archive: URL, _ body: (URL) throws -> Void) throws {
+        let own = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-archive-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: own, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: own) }
+        let copy = own.appendingPathComponent(archive.lastPathComponent)
+        guard let bytes = try? Data(contentsOf: archive) else { throw Refusal("無法讀取 \(archive.path)") }
+        try bytes.write(to: copy)
+        try body(copy)
+    }
+
+    /// Unpacks the archive as it will be downloaded and hands on the directory. Nothing in it is run here.
+    static func unpacked(_ archive: URL, _ body: (URL) throws -> Void) throws {
         guard accepted(names: try names(in: archive)) else { throw Refusal("發布檔裡有啟動程式不接受的名稱。") }
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-release-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: scratch) }
         try Tool.run("/usr/bin/unzip", ["-q", archive.path, "-d", scratch.path], environment: plain)
         guard try plainItems(scratch) else { throw Refusal("發布檔裡有連結或其他不是檔案的項目。") }
-        guard try self.version(scratch) == version else { throw Refusal("發布檔裡的版本不是 \(version)。") }
-        // Who signed it comes first: nothing in it is run before that, as in the launcher.
-        try verifySigned(scratch, team: team)
-        try verifyNotarized(scratch)
-        try BundleCheck.run(scratch)
+        try body(scratch)
+    }
+
+    /// Checks an archive as it will be downloaded. Needs the network, but no certificate: a published release can be
+    /// checked by anybody.
+    package static func verify(
+        archive: URL, version: String, signed: (URL) throws -> Void = { try verifySigned($0) },
+        notarized: (URL) throws -> Void = verifyNotarized
+    ) throws {
+        try copied(archive) { copy in
+            try unpacked(copy) { root in
+                guard try self.version(root) == version else { throw Refusal("發布檔裡的版本不是 \(version)。") }
+                // Who signed it comes first: nothing in it is run before that, as in the launcher.
+                try signed(root)
+                try notarized(root)
+                try BundleCheck.run(root)
+            }
+        }
     }
 
     package static func digest(_ file: URL) throws -> String {
@@ -120,21 +146,32 @@ package enum Release {
         try files.createDirectory(at: work, withIntermediateDirectories: true)
         try Layout.assemble(project: project, products: products, into: root, signing: .developerID(identity))
         try BundleCheck.run(root)
-        // "-" signs for this Mac only, to try the steps without the certificate. Such a layout is no release, and
-        // the last step refuses it.
+        // "-" signs for this Mac only, to try this step without the certificate. Such a layout is no release, and
+        // both steps that follow refuse it.
         if identity != "-" { try verifySigned(root, team: team) }
         try pack(root, to: work.appendingPathComponent("submission.zip"))
         return work
     }
 
-    /// Sends the archive to the notary service of Apple and waits for the answer. This uploads the programs.
-    package static func notarize(work: URL, profile: String) throws {
-        let answer = try Tool.result(
-            "/usr/bin/xcrun",
-            ["notarytool", "submit", work.appendingPathComponent("submission.zip").path, "--keychain-profile", profile, "--wait"],
-            limit: 3600)
-        guard answer.status == 0, accepted(answer: answer.text) else {
-            throw Refusal("公證沒有通過。\n" + answer.text + answer.messages)
+    /// Uploads the programs to the notary service of Apple and waits for the answer.
+    package static func submit(_ archive: URL, profile: String) throws -> Tool.Output {
+        try Tool.result(
+            "/usr/bin/xcrun", ["notarytool", "submit", archive.path, "--keychain-profile", profile, "--wait"], limit: 3600)
+    }
+
+    /// Has the archive notarized. What would be sent is unpacked and checked first: programs that the publisher did
+    /// not sign never leave this Mac. The tests stand in for the publisher and for Apple.
+    package static func notarize(
+        work: URL, profile: String, signed: (URL) throws -> Void = { try verifySigned($0) },
+        submit: (URL, String) throws -> Tool.Output = Release.submit
+    ) throws {
+        // What is checked is what is sent, also when the program that uploads it lives longer than this one and its lock.
+        try copied(work.appendingPathComponent("submission.zip")) { archive in
+            try unpacked(archive, signed)
+            let answer = try submit(archive, profile)
+            guard answer.status == 0, accepted(answer: answer.text) else {
+                throw Refusal("公證沒有通過。\n" + answer.text + answer.messages)
+            }
         }
     }
 
@@ -143,18 +180,73 @@ package enum Release {
         answer.split(separator: "\n").contains { $0.trimmingCharacters(in: .whitespaces) == "status: Accepted" }
     }
 
-    /// Attaches the ticket to the application, packs again, and checks the archive that will be published.
-    package static func finish(project: URL, work: URL, team: String = team) throws -> URL {
+    package static func staple(_ app: URL) throws {
+        try Tool.run("/usr/bin/xcrun", ["stapler", "staple", app.path])
+    }
+
+    /// Attaches the ticket to the application, packs again, and checks the archive that will be published. Only one
+    /// that passed gets the name of a release and comes into the directory of the releases. The tests stand in for
+    /// Apple.
+    package static func finish(
+        project: URL, work: URL, staple: (URL) throws -> Void = Release.staple,
+        check: (URL, String) throws -> Void = { try verify(archive: $0, version: $1) }
+    ) throws -> URL {
         let root = work.appendingPathComponent("package")
-        try Tool.run("/usr/bin/xcrun", ["stapler", "staple", Layout.application(root).path])
         let version = try self.version(root)
         let output = project.appendingPathComponent(".build/dist")
-        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        let archive = output.appendingPathComponent(name(version))
+        try isFree(name(version), in: output)
+        try staple(Layout.application(root))
+        // Under a name of its own: a tool that a killed step left running writes to another one.
+        let archive = work.appendingPathComponent("unchecked-\(UUID().uuidString).zip")
+        defer { try? FileManager.default.removeItem(at: archive) }
         try pack(root, to: archive)
-        try verify(archive: archive, version: version, team: team)
-        try Data((try digest(archive) + "  " + archive.lastPathComponent + "\n").utf8)
-            .write(to: output.appendingPathComponent(archive.lastPathComponent + ".sha256"))
-        return archive
+        try check(archive, version)
+        return try publish(archive, as: name(version), into: output)
+    }
+
+    /// Refuses when something is where the archive of this version or its sum would go. An earlier release is never
+    /// exchanged here: a sum would for a moment lie beside another archive, and there would be a pair to put back.
+    static func isFree(_ name: String, in output: URL) throws {
+        for item in [name, name + ".sha256"].map({ output.appendingPathComponent($0) }) {
+            var info = stat()
+            if lstat(item.path, &info) == 0 { throw Refusal("\(item.path) 已經存在，沒有覆寫。請先移走再試。") }
+            guard errno == ENOENT else { throw Refusal("無法確認 \(item.path)") }
+        }
+    }
+
+    /// Puts an archive that passed, with its SHA-256 beside it, into the directory of the releases. When the sum cannot
+    /// follow the archive, the archive is taken away again.
+    static func publish(_ archive: URL, as name: String, into output: URL) throws -> URL {
+        let files = FileManager.default
+        try files.createDirectory(at: output, withIntermediateDirectories: true)
+        let target = output.appendingPathComponent(name)
+        let sum = output.appendingPathComponent(name + ".sha256")
+        // Written on the disk of the output first, and put in place under their names only when those are free.
+        let own = "." + name + "." + UUID().uuidString
+        let new = [own, own + ".sha256"].map { output.appendingPathComponent($0) }
+        defer { for item in new { unlink(item.path) } }
+        try files.copyItem(at: archive, to: new[0])
+        try Data((try digest(new[0]) + "  " + name + "\n").utf8).write(to: new[1])
+        try isFree(name, in: output)
+        guard renamex_np(new[0].path, target.path, UInt32(RENAME_EXCL)) == 0 else { throw Refusal("無法放到 \(target.path)") }
+        guard renamex_np(new[1].path, sum.path, UInt32(RENAME_EXCL)) == 0 else {
+            guard unlink(target.path) == 0 else {
+                throw Refusal("無法放到 \(sum.path)，也無法收回 \(target.path)。這個檔案沒有摘要，請移走再試。")
+            }
+            throw Refusal("無法放到 \(sum.path)")
+        }
+        return target
+    }
+
+    /// Runs one step of a release while no other one runs in the same project. They share a directory, and what one
+    /// has just checked must not be exchanged by another before it is sent or published.
+    package static func alone<T>(in project: URL, _ step: () throws -> T) throws -> T {
+        let build = project.appendingPathComponent(".build")
+        try FileManager.default.createDirectory(at: build, withIntermediateDirectories: true)
+        let lock = open(build.appendingPathComponent(".che-vpn-release.lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard lock >= 0 else { throw Refusal("無法鎖定發版的工作目錄。") }
+        defer { close(lock) }
+        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else { throw Refusal("另一個發版的步驟正在執行，請等它結束再試。") }
+        return try step()
     }
 }

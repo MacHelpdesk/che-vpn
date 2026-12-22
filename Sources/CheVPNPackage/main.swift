@@ -1,7 +1,8 @@
 import Foundation
 import Packaging
 
-/// The packaging of Che VPN.
+/// The packaging of Che VPN. check and release-verify look at the path they are given and work anywhere; the others
+/// need the directory of the sources.
 ///   che-vpn-package stage [--install] [--products DIR]
 ///   che-vpn-package check DIR
 ///   che-vpn-package release-sign --identity ID [--products DIR]
@@ -9,11 +10,17 @@ import Packaging
 ///   che-vpn-package release-finish
 ///   che-vpn-package release-verify ARCHIVE VERSION
 var arguments = Array(CommandLine.arguments.dropFirst())
-@MainActor func option(_ name: String) -> String? {
-    guard let at = arguments.firstIndex(of: name), at + 1 < arguments.count else { return nil }
-    let value = arguments[at + 1]
-    arguments.removeSubrange(at...at + 1)
-    return value
+/// Takes the options with a value out of the arguments, from left to right: what follows such an option is its value,
+/// also when it looks like an option.
+@MainActor func options(_ names: Set<String>) -> [String: String] {
+    var found: [String: String] = [:]
+    var rest: [String] = []
+    var left = arguments[...]
+    while let first = left.popFirst() {
+        if names.contains(first), found[first] == nil, let value = left.popFirst() { found[first] = value } else { rest.append(first) }
+    }
+    arguments = rest
+    return found
 }
 @MainActor func flag(_ name: String) -> Bool {
     guard let at = arguments.firstIndex(of: name) else { return false }
@@ -22,38 +29,50 @@ var arguments = Array(CommandLine.arguments.dropFirst())
 }
 
 let project = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-let products = option("--products").map { URL(fileURLWithPath: $0) } ?? project.appendingPathComponent(".build/release")
+func products(_ given: [String: String]) -> URL {
+    given["--products"].map { URL(fileURLWithPath: $0) } ?? project.appendingPathComponent(".build/release")
+}
 let work = project.appendingPathComponent(".build/release-work")
-do {
+@MainActor func needsSources() throws {
     guard FileManager.default.fileExists(atPath: project.appendingPathComponent("Package.swift").path) else {
         throw Refusal("請在 che-vpn 的原始碼目錄執行。")
     }
+}
+do {
     let command = arguments.isEmpty ? "" : arguments.removeFirst()
     switch command {
     case "stage":
+        let given = options(["--products"])
         let install = flag("--install")
         guard arguments.isEmpty else { throw Refusal("不認得的引數：\(arguments.joined(separator: " "))") }
-        let artifact = try Layout.stage(project: project, products: products)
+        try needsSources()
+        let artifact = try Layout.stage(project: project, products: products(given))
         if install { print("已安裝 " + (try Installation.install(artifact))) }
     case "check":
         guard arguments.count == 1 else { throw Refusal("用法：che-vpn-package check <目錄>") }
         try BundleCheck.run(URL(fileURLWithPath: NSString(string: arguments[0]).expandingTildeInPath))
         print("Bundle OK")
     case "release-sign":
-        guard let identity = option("--identity"), arguments.isEmpty else {
+        let given = options(["--identity", "--products"])
+        guard let identity = given["--identity"], arguments.isEmpty else {
             throw Refusal("用法：che-vpn-package release-sign --identity <Developer ID> [--products <目錄>]")
         }
-        let made = try Release.sign(project: project, products: products, identity: identity)
+        try needsSources()
+        let made = try Release.alone(in: project) {
+            try Release.sign(project: project, products: products(given), identity: identity)
+        }
         print("已簽章，尚未公證：" + made.appendingPathComponent("submission.zip").path)
     case "release-notarize":
-        guard let profile = option("--profile"), arguments.isEmpty else {
+        guard let profile = options(["--profile"])["--profile"], arguments.isEmpty else {
             throw Refusal("用法：che-vpn-package release-notarize --profile <鑰匙圈裡的公證設定名稱>")
         }
-        try Release.notarize(work: work, profile: profile)
+        try needsSources()
+        try Release.alone(in: project) { try Release.notarize(work: work, profile: profile) }
         print("公證通過。")
     case "release-finish":
         guard arguments.isEmpty else { throw Refusal("用法：che-vpn-package release-finish") }
-        let archive = try Release.finish(project: project, work: work)
+        try needsSources()
+        let archive = try Release.alone(in: project) { try Release.finish(project: project, work: work) }
         print("發布檔：" + archive.path)
     case "release-verify":
         guard arguments.count == 2 else { throw Refusal("用法：che-vpn-package release-verify <發布檔> <版本>") }

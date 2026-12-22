@@ -40,12 +40,21 @@ package enum Layout {
             var newest = Date.distantPast
             for module in modules {
                 let directory = project.appendingPathComponent("Sources").appendingPathComponent(module)
-                let found = files.enumerator(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
+                var sources = 0
+                let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey]
+                var unread: Error?
+                let found = files.enumerator(
+                    at: directory, includingPropertiesForKeys: Array(keys), errorHandler: { unread = $1; return false })
                 while let file = found?.nextObject() as? URL {
                     guard ["swift", "c", "h"].contains(file.pathExtension) else { continue }
-                    let changed = try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-                    newest = max(newest, changed ?? .distantPast)
+                    let values = try file.resourceValues(forKeys: keys)
+                    guard values.isRegularFile == true else { continue }
+                    // One without a date counts as new.
+                    newest = max(newest, values.contentModificationDate ?? .distantFuture)
+                    sources += 1
                 }
+                // Without a source there is nothing to compare with, and any old program would pass.
+                guard sources > 0, unread == nil else { throw Refusal("找不到 Sources/\(module) 的原始碼。") }
             }
             let built = products.appendingPathComponent(program)
             let values = try? built.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
@@ -55,7 +64,7 @@ package enum Layout {
         }
     }
 
-    /// Puts the three programs, the icon and the description of the application into `root`, and signs them.
+    /// Puts the three programs, the icon, the licence and the description of the application into `root`, and signs them.
     package static func assemble(project: URL, products: URL, into root: URL, signing: Signing) throws {
         let files = FileManager.default
         try fresh(project: project, products: products)
@@ -64,8 +73,11 @@ package enum Layout {
         let resources = app.appendingPathComponent("Contents/Resources")
         try files.createDirectory(at: mac, withIntermediateDirectories: true)
         try files.createDirectory(at: resources, withIntermediateDirectories: false)
-        try Data(contentsOf: project.appendingPathComponent("Resources/CheVPN.icns"))
-            .write(to: resources.appendingPathComponent("CheVPN.icns"))
+        // The licence asks for its text with every copy, also with one that comes without this repository.
+        for item in ["Resources/CheVPN.icns", "LICENSE"] {
+            try Data(contentsOf: project.appendingPathComponent(item))
+                .write(to: resources.appendingPathComponent(Links.name(item)))
+        }
         for (name, directory) in [("che-vpn", root), ("che-vpn-login", mac), ("che-vpn-tunnel", mac)] {
             let target = directory.appendingPathComponent(name)
             // The bytes only: no attribute of the built file comes along.

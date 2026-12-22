@@ -36,6 +36,8 @@ BASE="$PERSON/.local/libexec"
 ACTIVE="$BASE/che-vpn"
 CLI="$PERSON/.local/bin/che-vpn"
 DIGITS='[0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
+# The number of the person's account. Asked for once, so that one place can see whether the answer is one.
+ME="$(id -u)" && [[ "$ME" =~ ^[0-9]+$ ]] || ME=""
 WORK=""
 DOWNLOAD=""
 HOLDER=""
@@ -44,29 +46,43 @@ REAL=""
 TARGET=""
 MOVED=""
 MADE=""
+WANTED=""
 
 say() { printf 'che-vpn: %s\n' "$1" >&2; }
+# From here on nothing but the end: whoever stops a program often sends two signals, and one that comes while bash ends
+# would end it before cleanup began.
+no_signals() { trap '' HUP INT TERM PIPE; }
 fail() {
+    no_signals
     say "$1"
-    say "沒有啟動任何版本。手動安裝的方式見 https://github.com/$REPO#安裝與第一次使用"
+    say "沒有啟動任何版本。也可以手動安裝，但要先有 Swift 工具鏈與 Xcode 命令列工具，見 https://github.com/$REPO#安裝與第一次使用"
     exit 1
 }
+# True when the version that this launcher wanted is in its place and the active one. Asked of the disk, not of a note
+# that the launcher makes for itself: a signal can come between a change and the note about it.
+in_use() { [ -n "$WANTED" ] && [ -d "$WANTED" ] && linked "$ACTIVE" && [ "$TARGET" = "$WANTED" ]; }
 cleanup() {
+    # A signal can come before the number of the download is known. It is then the only job there is.
+    [ "$DOWNLOAD" != unknown ] || DOWNLOAD="$(jobs -p)"
     [ -z "$DOWNLOAD" ] || kill "$DOWNLOAD" 2>/dev/null
-    # Put in place by this launcher and not in use: the link after that failed. Before the lock is given up.
-    # Out of its place in one step: a part of it that stayed would stop the next start.
-    if [ -n "$MOVED" ] && ! { linked "$ACTIVE" && [ "$TARGET" = "$MOVED" ]; }; then
-        mv "$MOVED" "$WORK/failed" 2>/dev/null || rm -rf "$MOVED"
+    if ! in_use; then
+        # Put in place by this launcher and not in use: the link after that failed. Before the lock is given up.
+        # Out of its place in one step: a part of it that stayed would stop the next start.
+        [ -z "$MOVED" ] || mv "$MOVED" "$WORK/failed" 2>/dev/null || rm -rf "$MOVED"
+        # The link of the command that this launcher made, for a version that did not become active.
+        # With mv as well: the lock waits for it, should this launcher be killed meanwhile.
+        if [ -n "$MADE" ] && linked "$CLI" && [ "$TARGET" = "$ACTIVE/che-vpn" ]; then
+            mv "$CLI" "$WORK/command" 2>/dev/null || rm -f "$CLI"
+        fi
     fi
-    # The link of the command that this launcher made, for a version that did not become active.
-    [ -z "$MADE" ] || rm -f "$CLI"
+    [ "$HOLDER" != unknown ] || HOLDER="$(jobs -p)"
     if [ -n "$HOLDER" ]; then
         kill "$HOLDER" 2>/dev/null
         wait "$HOLDER" 2>/dev/null
     fi
     # Also ends what holds the lock for the case that it is not gone yet.
     [ -z "$WORK" ] || rm -rf "$WORK"
-    DOWNLOAD="" MOVED="" MADE="" HOLDER="" WORK=""
+    DOWNLOAD="" MOVED="" MADE="" WANTED="" HOLDER="" WORK=""
 }
 # Left by a launcher that was killed and could not clean up. Its process number is in the name.
 remove_leftovers() {
@@ -80,7 +96,7 @@ remove_leftovers() {
 }
 
 system_version() { sw_vers -productVersion; }
-user_id() { id -u; }
+user_id() { printf '%s' "$ME"; }
 
 wanted_version() { plutil -extract version raw -o - "$PLUGIN/.claude-plugin/plugin.json" 2>/dev/null; }
 
@@ -117,18 +133,25 @@ read_link() { # link
     TARGET="$(readlink -n "$1" && printf x)" && TARGET="${TARGET%x}" && [ -n "$TARGET" ]
 }
 
+# True when no line of the names matches: grep then prints 0 and ends with 1. As bytes: with a language set, grep does
+# not see a name that is not valid text. Both are asked for: a grep that cannot run prints no 0, and one that fails
+# after it printed its count has not looked at everything.
+no_name() { # grep options pattern names
+    local count status
+    count="$(LC_ALL=C grep "$1" "$2" <<<"$3")"
+    status=$?
+    [ "$count" = 0 ] && [ "$status" -eq 1 ]
+}
+
 # Only the two expected items, and nothing that points elsewhere. The permissions are set here: those in the archive
 # are not covered by any signature, and one of these programs is later run with administrator rights.
 unpack() { # file directory
     local names others programs twice
     programs="$2/Che VPN.app/Contents/MacOS"
     names="$(zipinfo -1 "$1" 2>/dev/null)" || return 1
-    # As bytes: with a language set, grep does not see a name that is not valid text. Counted: a grep that cannot
-    # run, or a list it cannot read, prints no 0 and refuses the archive.
-    [ "$(LC_ALL=C grep -cE '^/|(^|/)\.\.?(/|$)' <<<"$names")" = 0 ] || return 1
+    no_name -cE '^/|(^|/)\.\.?(/|$)' "$names" || return 1
     # Only the letters of the names of the release: two names that differ elsewhere could be one name on the disk.
-    [ "$(LC_ALL=C grep -cvE '^(che-vpn|Che VPN\.app(/[A-Za-z0-9._+-][A-Za-z0-9 ._+-]*)*/?)$' <<<"$names")" = 0 ] ||
-        return 1
+    no_name -cvE '^(che-vpn|Che VPN\.app(/[A-Za-z0-9._+-][A-Za-z0-9 ._+-]*)*/?)$' "$names" || return 1
     # One name for two items: unzip would ask which to keep. The disk may not tell capital letters from small ones.
     twice="$(LC_ALL=C sed 's#/$##' <<<"$names" | LC_ALL=C sort -f | LC_ALL=C uniq -di)" && [ -z "$twice" ] || return 1
     # -N: no access rules either, which a new file can take over from the directory above it.
@@ -198,18 +221,18 @@ private_to_person() { # path [find option...]
     local path="$1" others disks
     shift
     [ ! -L "$path" ] && keeps_owners "$path" || return 1
-    others="$(find "$path" "$@" \( ! -user "$(id -u)" -o -perm +022 -o -type l \))" && [ -z "$others" ] &&
+    others="$(find "$path" "$@" \( ! -user "$ME" -o -perm +022 -o -type l \))" && [ -z "$others" ] &&
         no_rule_lets_others_write "$path" "$@" || return 1
     # All on the disk that was checked: another one mounted inside would not be.
     disks="$(find "$path" "$@" -exec stat -f %d {} +)" && [ -n "$disks" ] &&
-        [ "$(LC_ALL=C sort -u <<<"$disks" | wc -l | tr -d ' ')" = 1 ]
+        disks="$(LC_ALL=C sort -u <<<"$disks" | wc -l | tr -d ' ')" && [ "$disks" = 1 ]
 }
 # True when nobody else can exchange what is in the directory: it belongs to the person or the system, and others
 # cannot write it or, as in /tmp, only their own items.
 holds_its_items() { # directory
     local found seen
     for seen in ${SEEN[@]+"${SEEN[@]}"}; do [ "$seen" != "$1" ] || return 0; done
-    found="$(find "$1" -maxdepth 0 \( \( ! -user "$(id -u)" ! -user 0 \) -o \( -perm +022 ! -perm -1000 \) \))" &&
+    found="$(find "$1" -maxdepth 0 \( \( ! -user "$ME" ! -user 0 \) -o \( -perm +022 ! -perm -1000 \) \))" &&
         [ -z "$found" ] && keeps_owners "$1" && no_rule_lets_others_write "$1" -maxdepth 0 && SEEN+=("$1")
 }
 # Walks the path from the root as the system does, through every link on it, and checks each directory that is passed:
@@ -232,7 +255,7 @@ walk() { # absolute path
         esac
         holds_its_items "${here:-/}" || return 1
         if [ -L "$here/$name" ]; then
-            owner="$(stat -f %u "$here/$name")" && { [ "$owner" = "$(id -u)" ] || [ "$owner" = 0 ]; } || return 1
+            owner="$(stat -f %u "$here/$name")" && { [ "$owner" = "$ME" ] || [ "$owner" = 0 ]; } || return 1
             read_link "$here/$name" && ((++links <= 20)) || return 1
             rest="/$TARGET$rest"
             [ "${TARGET#/}" = "$TARGET" ] || here=""
@@ -248,11 +271,13 @@ walk() { # absolute path
 # change it and that the publisher signed it. Both parts have to be the version asked for: an older part can carry a
 # good signature too.
 accept() { # directory version
+    local application
     SEEN=()
     [ -d "$1" ] && [ ! -L "$1" ] || { say "安裝目錄是連結，或不是目錄。"; return 1; }
     walk "$1" && private_to_person "$REAL" || { say "裡面有連結，或其他帳號可以改寫。"; return 1; }
     verify "$1" || { say "沒有通過簽章或公證檢查。"; return 1; }
-    [ "$(program_version "$1/che-vpn")" = "$2" ] && [ "$(application_version "$1")" = "$2" ] || {
+    [ "$(program_version "$1/che-vpn")" = "$2" ] && application="$(application_version "$1")" &&
+        [ "$application" = "$2" ] || {
         say "內容不是 $2 版。"
         return 1
     }
@@ -303,18 +328,27 @@ link() { # target link
 }
 
 # One launcher at a time changes the installation. The lock is held by a process that watches this launcher: it ends
-# soon after the launcher does, however that ends, but not while a program started with a name in the working directory
-# runs, as mv does when it moves something into place. A program that does not, and hangs, cannot keep the lock.
+# soon after the launcher does, however that ends, but not while an mv or ln of this account that was started with a
+# name in the working directory runs: these two put things into place. Any other program cannot keep the lock, also when
+# it hangs, belongs to someone else or only names that directory.
 # It also ends when the working directory is gone, as the server keeps the process number of this launcher.
 # bash -p: a function in the environment could stand in for kill or the test.
 lock() {
     local tries status pattern
     pattern="$(printf '%s/' "$WORK" | LC_ALL=C sed 's/[][\.*^$()+?{}|]/\\&/g')" && [ -n "$pattern" ] || return 2
+    # In a group of its own (-m): a signal for all programs in the group of this launcher, such as Ctrl-C, would else free
+    # the lock before the launcher has put things back.
+    HOLDER=unknown
+    set -m
     lockf -s -k -t 60 "$BASE/.che-vpn-install.lock" /bin/bash -p -c \
         ': >"$0/held"
-        while { [ -e "$0/held" ] && kill -0 "$1"; } || pgrep -f -- "$2" >/dev/null; do sleep 0.2; done 2>/dev/null' \
-        "$WORK" "$$" "$pattern" 3>&- 5<&- &
+        while [ -e "$0/held" ] && kill -0 "$1"; do sleep 0.2; done 2>/dev/null
+        # What the launcher started last may not have its name yet.
+        sleep 1
+        while pgrep -u "$3" -f -- "^(mv|ln) .*$2" >/dev/null; do sleep 0.2; done' \
+        "$WORK" "$$" "$pattern" "$ME" 3>&- 5<&- &
     HOLDER=$!
+    set +m
     for ((tries = 0; tries < 700; tries++)); do
         [ ! -e "$WORK/held" ] || return 0
         kill -0 "$HOLDER" 2>/dev/null || break
@@ -329,10 +363,12 @@ lock() {
 }
 
 # The link of the command, when it is missing. It leads through the link of the version, so it changes nothing by
-# itself, and is made before the version can be reached at all.
+# itself, and is made before the version can be reached at all. Noted before it is made: a signal right after it would
+# else leave it behind. cleanup looks at the link itself.
 make_command() {
     [ ! -L "$CLI" ] || return 0
-    link "$ACTIVE/che-vpn" "$CLI" && MADE=yes
+    MADE=yes
+    link "$ACTIVE/che-vpn" "$CLI"
 }
 # Makes the directory the active version: replacing this one link is the moment at which everything changes.
 # Links left over can lead to it already.
@@ -344,9 +380,8 @@ install_release() { # version
     local archive digest destination="" present status=0
     umask 022
     mkdir -p "$BASE" "$(dirname "$CLI")" || fail "無法建立安裝目錄。"
-    trap cleanup EXIT
-    trap 'exit 1' HUP INT TERM PIPE
-    remove_leftovers
+    trap 'no_signals; cleanup' EXIT
+    trap 'no_signals; exit 1' HUP INT TERM PIPE
     WORK="$(mktemp -d "$BASE/.che-vpn-download.$$.XXXXXX")" || fail "無法建立暫存目錄。"
     present="$(program_version "$ACTIVE/che-vpn")"
     if [ -z "$present" ] || older "$present" "$1"; then
@@ -354,6 +389,7 @@ install_release() { # version
         say "正在下載 Che VPN $1…"
         # In the background, so that a signal ends the wait at once and not when the download is over.
         # It does not keep the output for the server open, should this launcher be killed.
+        DOWNLOAD=unknown
         download "$1" "$archive" 3>&- 5<&- &
         DOWNLOAD=$!
         wait "$DOWNLOAD"
@@ -363,8 +399,8 @@ install_release() { # version
         mkdir "$WORK/package" && unpack "$archive" "$WORK/package" || fail "下載的檔案內容不符，已刪除。"
         accept "$WORK/package" "$1" || fail "下載的檔案不能使用，已刪除。"
         # From standard input: with a line break in the name, shasum would write the name differently, and the sum too.
-        digest="$(shasum -a 256 <"$archive" | cut -c1-16)"
-        [[ "$digest" =~ ^[0-9a-f]{16}$ ]] || fail "無法計算檔案的摘要。"
+        digest="$(shasum -a 256 <"$archive" | cut -c1-16)" && [[ "$digest" =~ ^[0-9a-f]{16}$ ]] ||
+            fail "無法計算檔案的摘要。"
         destination="$BASE/che-vpn-build-$digest"
     fi
 
@@ -376,9 +412,12 @@ install_release() { # version
     esac
     links_are_ours
     installation_is_private
+    # Not before the lock is held: an mv of the killed launcher could still need what is in there.
+    remove_leftovers
     # Another launcher may have installed this version or a newer one meanwhile. That one stays.
     present="$(program_version "$ACTIVE/che-vpn")"
     if [ -n "$present" ] && ! older "$present" "$1"; then
+        if linked "$ACTIVE"; then WANTED="$TARGET"; fi
         make_command || fail "無法更新連結。"
         MADE=""
         return
@@ -387,10 +426,11 @@ install_release() { # version
     make_command || fail "無法建立 ${CLI}，沒有改變使用中的版本。"
     if [ ! -e "$destination" ] && [ ! -L "$destination" ]; then
         # It passed every check where it was. Moving it in the same directory changes nothing in it.
-        MOVED="$destination"
+        MOVED="$destination" WANTED="$destination"
         mv "$WORK/package" "$destination" || fail "無法放到安裝目錄。"
     else
         accept "$destination" "$1" || fail "$destination 已存在，而且不能使用。請移除後再試。"
+        WANTED="$destination"
     fi
     switch_to "$destination" || fail "無法更新連結，沒有改變使用中的版本。"
     MOVED="" MADE=""
@@ -398,16 +438,16 @@ install_release() { # version
 }
 
 main() {
-    local wanted installed system mask
+    local wanted installed system person mask
     # Standard output is kept for the server: anything a tool below should print goes to standard error.
     # And so is standard input: a tool that reads would take the messages of Claude Code away from the server.
     exec 3>&1 1>&2 5<&0 </dev/null
     [ "$PERSON" != / ] && [ -d "$PERSON" ] || fail "沒有設定家目錄。"
-    [ "$(user_id)" != 0 ] || fail "請不要以系統管理員身分執行。"
-    system="$(system_version 2>/dev/null)"
-    [[ "$system" =~ ^([0-9]+)(\.|$) ]] && ((BASH_REMATCH[1] >= 14)) || fail "需要 macOS 14 以上。"
-    wanted="$(wanted_version)"
-    [[ "$wanted" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "讀不到 plugin 的版本。"
+    person="$(user_id)" && [ -n "$person" ] || fail "無法確認使用者的帳號。"
+    [ "$person" != 0 ] || fail "請不要以系統管理員身分執行。"
+    system="$(system_version 2>/dev/null)" && [[ "$system" =~ ^([0-9]+)(\.|$) ]] && ((BASH_REMATCH[1] >= 14)) ||
+        fail "需要 macOS 14 以上。"
+    wanted="$(wanted_version)" && [[ "$wanted" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "讀不到 plugin 的版本。"
     links_are_ours
     installation_is_private
     installed="$(program_version "$CLI")"
