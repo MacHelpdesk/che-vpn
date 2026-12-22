@@ -410,12 +410,14 @@ struct API: Sendable {
             throw VPNError.invalidArguments
         }
         var receipt = try store.request(intent, id: id, borrowing: op == .borrow, starting: op != .borrow)
-        if op == .borrow, receipt.decision == .start {
+        if op == .borrow, receipt.decision == .start || receipt.decision == .retryRequired {
             let refusal = try await refusedBesideOthers(id, receipt.status)
             try Task.checkCancellation()
             // The connection can have been opened meanwhile. Then there is nothing to start, and nothing to refuse.
             receipt = try store.request(intent, id: id, borrowing: true, starting: refusal == nil)
             if let refusal, receipt.decision == .start { return refusal }
+            // After a failure nothing is started anyway. Another client on the same entry makes a retry needless.
+            if let refusal, !refusal.error, receipt.decision == .retryRequired { return refusal }
         }
         if let run = receipt.launch {
             if let borrow = receipt.borrow { return try await lend(borrow, run: run, id: id, asked: receipt.status) }

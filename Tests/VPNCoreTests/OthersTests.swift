@@ -285,3 +285,29 @@ private final class Count: @unchecked Sendable {
         #expect(try place.store.read().session?.loan == nil, "\(tool)")
     }
 }
+
+// spectra-scenario: mcp-tools / A connection that failed is borrowed
+// spectra-scenario: mcp-tools / A connection that failed is borrowed / borrowing after a failed attempt
+// spec-example: mcp-tools / borrowing after a failed attempt
+@Test func aBorrowAfterAFailedAttemptLooksForAnotherClientFirst() async throws {
+    let rows: [(Network, String, Bool)] = [
+        (network(["utun4"], [into("utun4"), pin]), "other_client_connected", false),
+        (network(["utun4"], [into("utun4")]), "retry_required", true),
+        (network([], [plain]), "retry_required", true),
+        (unreadable, "retry_required", true),
+    ]
+    for (index, row) in rows.enumerated() {
+        let place = try Place()
+        defer { place.remove() }
+        let args: [String: Value] = ["profile_id": .string(place.id)]
+        // The window cannot be opened: the attempt has failed.
+        _ = await API(store: place.store, launch: { _ in throw VPNError.unavailable }).call("vpn_connect", args)
+        #expect(try place.store.status(place.id).state == .failed)
+        let opened = Count()
+        let api = API(store: place.store, launch: { _ in opened.add() }, network: row.0)
+        let result = await api.call("vpn_borrow", args)
+        #expect(fields(result)["code"] == .string(row.1) && result.isError == row.2, "row \(index + 1)")
+        #expect(fields(result)["borrow_id"] == nil && opened.value == 0, "row \(index + 1)")
+        #expect(try place.store.status(place.id).state == .failed, "row \(index + 1)")
+    }
+}
