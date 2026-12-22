@@ -1,6 +1,6 @@
 ---
 name: vpn-borrow
-description: 某個步驟需要機構的 VPN 時，用 che-vpn 借用那條連線、用完歸還；只有為借用而開的連線才會在歸還時中斷，本人自己開的不會。使用者說「用學校的網路抓全文」「計算主機只有校內連得到」「現在有沒有連 VPN」，或別的 skill 要依機構 IP 取全文、連只對機構網段開放的主機時使用。只管 che-vpn 自己的連線，看不到其他 VPN 用戶端；瀏覽器裡的網頁模式 VPN 不在範圍。
+description: 某個步驟需要機構的 VPN 時，用 che-vpn 借用那條連線、用完歸還；只有為借用而開的連線才會在歸還時中斷，本人自己開的不會。使用者說「用學校的網路抓全文」「計算主機只有校內連得到」「現在有沒有連 VPN」，或別的 skill 要依機構 IP 取全文、連只對機構網段開放的主機時使用。只開關 che-vpn 自己的連線，其他 VPN 用戶端只看不動；瀏覽器裡的網頁模式 VPN 不在範圍。
 ---
 
 # vpn-borrow：借用 VPN，用完歸還
@@ -9,14 +9,16 @@ description: 某個步驟需要機構的 VPN 時，用 che-vpn 借用那條連�
 
 ## 步驟
 
-只問「有沒有連、連的是哪個」時，用 `vpn_list` 回答就結束，不要借用。有步驟需要機構網路時才往下做。
+只問「有沒有連、連的是哪個」時，用 `vpn_list` 與 `vpn_others` 回答就結束，不要借用。有步驟需要機構網路時才往下做。
 
 1. `vpn_list` 找出那個機構的連線。連線有名稱時看名稱；沒有名稱、或看不出是哪個機構時問本人。清單是空的就告訴本人，不要自己新增。
 2. 看狀態。已連上（`connected`）就直接借；已中斷（`disconnected`）時照下面的「先問」。
 3. `vpn_borrow`，記下回覆的 `borrow_id`。
    - `borrowed`：已經可以用。
    - `borrow_pending`：用 `vpn_wait` 帶 `borrow_id` 等 `connected`；狀態的 `next_action` 是 `finish_login`、`choose_preference` 或 `approve_network` 時，請本人在視窗完成。一次最多等 45 秒，可以再等，不要重複借。回 `borrow_gone` 表示那一次連線已經不在，這時的連線不是借到的，要用就重新借。
-   - 沒有 `borrow_id`：沒有借到，把回覆的原因告訴本人，不要重試。
+   - `other_client_connected`：別的 VPN 用戶端已經連到這個入口。直接做下一步，做完不必歸還。
+   - `other_vpn` 或 `network_unknown`：別的用戶端連著，或量不到。告訴本人，由本人決定。
+   - 其他沒有 `borrow_id` 的回覆：沒有借到，把回覆的原因告訴本人，不要重試。
 4. 做需要機構網路的步驟。
 5. `vpn_return`，帶那個 `borrow_id`。步驟成功或失敗、本人取消、一直沒連上，都要歸還。
    - `returned_disconnecting`：連線是為借用而開的，正在中斷。
@@ -31,7 +33,7 @@ description: 某個步驟需要機構的 VPN 時，用 che-vpn 借用那條連�
 
 **直接做**
 
-1. 查狀態：`vpn_list`、`vpn_status`、`vpn_wait`。
+1. 查狀態：`vpn_list`、`vpn_status`、`vpn_wait`、`vpn_others`。
 2. 借用已經連上、正在連線或正在恢復的連線：只加一筆借用，不會多開視窗。
 3. 歸還這個對話自己借的連線。
 

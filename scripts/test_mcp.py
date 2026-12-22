@@ -31,11 +31,11 @@ with subprocess.Popen([binary, "serve"], stdin=subprocess.PIPE, stdout=subproces
         names = {x["name"] for x in tools}
         assert names == {"vpn_list", "vpn_keychain_status", "vpn_keychain_setup", "vpn_check", "vpn_connect", "vpn_reconnect", "vpn_status", "vpn_wait", "vpn_disconnect",
                          "vpn_add", "vpn_remove", "vpn_forget", "vpn_remember", "vpn_preference", "vpn_protocol", "vpn_rename",
-                         "vpn_borrow", "vpn_return"}
-        assert len(tools) == 18, len(tools)
+                         "vpn_borrow", "vpn_return", "vpn_others"}
+        assert len(tools) == 19, len(tools)
         # spec-example: mcp-tools / tools and their arguments
         # This test runs against the real settings of this machine: never call vpn_add or a tool that changes anything.
-        extra = {"vpn_list": set(), "vpn_add": set(), "vpn_protocol": {"profile_id", "mode"},
+        extra = {"vpn_list": set(), "vpn_others": set(), "vpn_add": set(), "vpn_protocol": {"profile_id", "mode"},
                  "vpn_rename": {"profile_id", "name"}, "vpn_return": {"borrow_id"},
                  "vpn_wait": {"profile_id", "target", "timeout_seconds", "borrow_id"}}
         for tool in tools:
@@ -47,7 +47,7 @@ with subprocess.Popen([binary, "serve"], stdin=subprocess.PIPE, stdout=subproces
             assert set(schema["required"]) == required, tool["name"]
             if tool["name"] == "vpn_check":
                 assert tool["annotations"]["openWorldHint"] and not tool["annotations"]["destructiveHint"]
-            assert tool["annotations"]["readOnlyHint"] == (tool["name"] in {"vpn_status", "vpn_list", "vpn_wait", "vpn_keychain_status", "vpn_preference"})
+            assert tool["annotations"]["readOnlyHint"] == (tool["name"] in {"vpn_status", "vpn_list", "vpn_wait", "vpn_keychain_status", "vpn_preference", "vpn_others"})
         response = send("tools/call", {"name": "vpn_list", "arguments": {}}, 3)
         payload = response["structuredContent"]
         assert json.loads(response["content"][0]["text"]) == payload

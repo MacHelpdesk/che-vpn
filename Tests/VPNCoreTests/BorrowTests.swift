@@ -4,6 +4,9 @@ import Testing
 
 @testable import VPNCore
 
+/// No other VPN client, whatever runs on the computer the tests run on.
+private let quiet = Network(read: { Surroundings(services: [], routes: []) }, addresses: { _ in nil })
+
 private struct Bench {
     let store: Store
     let folder: URL
@@ -17,7 +20,7 @@ private struct Bench {
     ) throws {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         store = Store(directory: folder)
-        api = API(store: store, launch: launch, preflight: preflight)
+        api = API(store: store, launch: launch, preflight: preflight, network: quiet)
         id = try store.add("https://vpn.example.org/portal").id
         other = try store.add("https://other.example.org/").id
     }
@@ -337,7 +340,7 @@ private final class Launches: @unchecked Sendable {
         launch: { _ in
             _ = try store.request(.disconnect, id: id)
             _ = try store.request(.connect, id: id)
-        })
+        }, network: quiet)
     try worker.change(.disconnected)
     let reply = await swapped.call("vpn_borrow", ["profile_id": .string(id)]).structuredContent?.objectValue ?? [:]
     #expect(reply["code"] == "cancelled" && reply["borrow_id"] == nil)
@@ -349,7 +352,7 @@ private final class Launches: @unchecked Sendable {
     let bench = try Bench()
     defer { bench.remove() }
     let api = API(
-        store: bench.store, launch: { _ in })
+        store: bench.store, launch: { _ in }, network: quiet)
     let id = bench.id
     let call = Task {
         await gate.pass()
@@ -376,7 +379,7 @@ private final class Launches: @unchecked Sendable {
     #expect(await bench.call("vpn_wait", args)["code"] == "target_reached")
     // The same while the call that borrows is still opening the window.
     let store = bench.store
-    let api = API(store: store, launch: { try store.attach($0).change(.disconnected) })
+    let api = API(store: store, launch: { try store.attach($0).change(.disconnected) }, network: quiet)
     let reply = await api.call("vpn_borrow", ["profile_id": .string(bench.id)]).structuredContent?.objectValue ?? [:]
     #expect(reply["code"] == "cancelled" && reply["borrow_id"] == nil)
 }
@@ -392,7 +395,7 @@ private final class Launches: @unchecked Sendable {
         launch: {
             folder.note($0)
             try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file)
-        })
+        }, network: quiet)
     let reply = await api.call("vpn_borrow", ["profile_id": .string(bench.id)]).structuredContent?.objectValue ?? [:]
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file)
     #expect(folder.count == 1 && reply["code"] == "borrow_pending")

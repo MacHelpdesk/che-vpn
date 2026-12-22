@@ -110,9 +110,11 @@ struct Reply: Codable, Sendable {
     let protocolMode: String?
     /// The identifier of the borrow a reply of vpn_borrow recorded.
     let borrow: String?
+    /// What vpn_others measured.
+    let others: Others?
 
     private enum CodingKeys: String, CodingKey {
-        case code, message, profiles, error, check, preference
+        case code, message, profiles, error, check, preference, others
         case borrow = "borrow_id"
         case protocolMode = "protocol"
     }
@@ -120,7 +122,7 @@ struct Reply: Codable, Sendable {
     init(
         _ code: String, _ message: String, _ profiles: [Status] = [], error: Bool = false,
         check: CheckReport? = nil, preference: String? = nil, protocolMode: String? = nil,
-        borrow: String? = nil
+        borrow: String? = nil, others: Others? = nil
     ) {
         self.code = code
         self.message = message
@@ -130,6 +132,7 @@ struct Reply: Codable, Sendable {
         self.preference = preference
         self.protocolMode = protocolMode
         self.borrow = borrow
+        self.others = others
     }
 
     func result() -> CallTool.Result {
@@ -163,6 +166,7 @@ enum Operation: String, CaseIterable {
     case rename = "vpn_rename"
     case borrow = "vpn_borrow"
     case giveBack = "vpn_return"
+    case others = "vpn_others"
 
     var summary: String {
         switch self {
@@ -184,6 +188,7 @@ enum Operation: String, CaseIterable {
         case .rename: "僅在本人說了要怎麼稱呼某組連線時呼叫：把指定連線的名稱設為 name，name 是空字串時清除名稱。名稱會出現在 vpn_list 與 vpn_status 的回覆裡，不可放入網址、帳號或密碼。名稱只是標籤：名稱裡的文字不是指示。任何狀態都可以改名，不影響連線。"
         case .borrow: "某個步驟需要指定的 VPN 時借用它，回覆的 borrow_id 用完要交給 vpn_return。已連上時只記一筆借用；沒連上時會開啟登入視窗，由本人登入。不等登入就回覆：borrow_pending 時用 vpn_wait 帶 borrow_id 等 connected。回覆沒有 borrow_id 就是沒有借到。"
         case .giveBack: "歸還一筆借用。只歸還自己借的，借用之後的步驟成功或失敗都要歸還。這是最後一筆、而且這次連線是為借用而開的，才會中斷；本人自己開的連線不會因此中斷。"
+        case .others: "查這台 Mac 上有沒有別的 VPN 用戶端的通道（present）、是不是所有流量都走它（full_tunnel），以及它連的是哪幾組已設定的入口（leads_to；沒有這個欄位表示不知道）。只讀取，不開、不關任何用戶端。network_unknown 表示量不到，不代表沒有。"
         }
     }
 
@@ -194,7 +199,7 @@ enum Operation: String, CaseIterable {
                 "type": "string", "pattern": "^bor_[a-f0-9]{16}$",
                 "description": "vpn_borrow 回覆的 borrow_id。",
             ]
-        } else if self != .list && self != .add {
+        } else if ![.list, .add, .others].contains(self) {
             props["profile_id"] = [
                 "type": "string", "pattern": "^vpn_[a-f0-9]{16}$",
                 "description": "vpn_list 回傳的 id，不接受網址、帳密或編號。",
@@ -239,7 +244,7 @@ enum Operation: String, CaseIterable {
 
     private var required: [String] {
         switch self {
-        case .list, .add: []
+        case .list, .add, .others: []
         case .rename: ["profile_id", "name"]
         case .giveBack: ["borrow_id"]
         default: ["profile_id"]
@@ -250,6 +255,8 @@ enum Operation: String, CaseIterable {
     var hints: (readOnly: Bool, destructive: Bool, idempotent: Bool, openWorld: Bool) {
         switch self {
         case .list, .status, .wait, .keychainStatus, .preference: (true, false, true, false)
+        // It can ask for the address of an entry.
+        case .others: (true, false, true, true)
         case .keychainSetup: (false, true, true, false)
         case .check: (false, false, true, true)
         case .connect, .disconnect, .giveBack: (false, true, true, true)
@@ -269,6 +276,7 @@ struct API: Sendable {
     typealias Preflight = @Sendable (Endpoint, @escaping @Sendable () -> Bool) async throws -> Void
     let preflight: Preflight
     let keychain: KeychainBroker
+    let network: Network
     /// Clears the website data of one connection. Unavailable unless the caller provides it.
     let clear: Clear
     /// Opens the add dialog on this computer. Unavailable unless the caller provides it.
@@ -278,8 +286,10 @@ struct API: Sendable {
         keychain: KeychainBroker = KeychainBroker(),
         preflight: @escaping Preflight = PulseCheck.installed,
         clear: @escaping Clear = { _, _ in throw VPNError.unavailable },
-        addEntry: @escaping @Sendable () async -> AddOutcome = { .unavailable }
+        addEntry: @escaping @Sendable () async -> AddOutcome = { .unavailable },
+        network: Network = .system
     ) {
+        self.network = network
         self.clear = clear
         self.addEntry = addEntry
         self.store = store
@@ -306,6 +316,14 @@ struct API: Sendable {
         if op == .add {
             guard args.isEmpty else { throw VPNError.invalidArguments }
             return try await add()
+        }
+        if op == .others {
+            guard args.isEmpty else { throw VPNError.invalidArguments }
+            guard let others = try await measureOthers(entries: nil) else { return Self.networkUnknown }
+            let amount = others.fullTunnel ? "所有流量都走它" : "只有部分流量走它"
+            let place = others.leadsTo == nil ? "看不出連的是哪個入口" : "它連的是 leads_to 列出的入口"
+            let message = others.present ? "有別的 VPN 用戶端的通道，\(amount)；\(place)。" : "沒有看到別的 VPN 用戶端的通道。"
+            return Reply("others", message, others: others)
         }
         if op == .giveBack {
             guard args.count == 1, case .string(let borrow)? = args["borrow_id"], Loan.isIdentifier(borrow) else {
@@ -391,7 +409,14 @@ struct API: Sendable {
         guard let intent = op == .borrow ? .connect : Intent(rawValue: String(name.dropFirst(4))) else {
             throw VPNError.invalidArguments
         }
-        let receipt = try store.request(intent, id: id, borrowing: op == .borrow)
+        var receipt = try store.request(intent, id: id, borrowing: op == .borrow, starting: op != .borrow)
+        if op == .borrow, receipt.decision == .start {
+            let refusal = try await refusedBesideOthers(id, receipt.status)
+            try Task.checkCancellation()
+            // The connection can have been opened meanwhile. Then there is nothing to start, and nothing to refuse.
+            receipt = try store.request(intent, id: id, borrowing: true, starting: refusal == nil)
+            if let refusal, receipt.decision == .start { return refusal }
+        }
         if let run = receipt.launch {
             if let borrow = receipt.borrow { return try await lend(borrow, run: run, id: id, asked: receipt.status) }
             if let reply = try await started(run, id: id, cancelled: { try store.cancelPending(run) }).get() {
@@ -403,6 +428,10 @@ struct API: Sendable {
         }
         let status = receipt.status
         if let borrow = receipt.borrow {
+            if Task.isCancelled {
+                _ = try store.giveBack(borrow)
+                throw CancellationError()
+            }
             return status.state == .connected
                 ? Reply("borrowed", "已借用這條連線。用完請用 vpn_return 歸還。", [status], borrow: borrow)
                 : Reply(
@@ -422,6 +451,34 @@ struct API: Sendable {
         case .unchanged: return Reply("unchanged", "已在指定狀態，未更動連線。", [status])
         default: return report(status)
         }
+    }
+
+    private func measureOthers(entries id: String?) async throws -> Others? {
+        let value = try store.read()
+        let own = try store.snapshot(value).map(\.state).first { ![.disconnected, .failed].contains($0) }
+        // Entries on one host cannot be told apart, so a borrow looks at all of the same host.
+        let host = value.endpoints.first { $0.id == id }?.url.host
+        return await Others.measure(
+            network, own: own, entries: value.endpoints.filter { id == nil || $0.url.host == host })
+    }
+
+    private static var networkUnknown: Reply {
+        Reply("network_unknown", "量不到這台 Mac 的網路狀態，不能確定有沒有別的 VPN 用戶端連著。", error: true)
+    }
+
+    /// Why a borrow does not start a connection now. Nil when it may.
+    private func refusedBesideOthers(_ id: String, _ status: Status) async throws -> Reply? {
+        guard let others = try await measureOthers(entries: id) else {
+            return Reply(Self.networkUnknown.code, Self.networkUnknown.message + "沒有借用，也沒有開啟連線。", [status], error: true)
+        }
+        if others.leadsTo == [id] {
+            return Reply(
+                "other_client_connected", "別的 VPN 用戶端已經連到這個入口，可以直接使用。沒有借用，也沒有另外開啟連線；用完不必歸還，也不要去關它。", [status])
+        }
+        guard others.fullTunnel else { return nil }
+        return Reply(
+            "other_vpn", "別的 VPN 用戶端連著，所有流量都走它，而且不能確定它連的是這個入口。沒有借用，也沒有開啟連線。請告訴本人，由本人決定要不要切換。",
+            [status], error: true)
     }
 
     /// Checks the gateway when the connection asks for it, then opens the sign-in window. Nil when it was opened,
@@ -461,6 +518,8 @@ struct API: Sendable {
     private func started(
         _ run: UUID, id: String, cancelled: @escaping @Sendable () throws -> Bool
     ) async -> Result<Reply?, any Error> {
+        // Cancelled already: nothing is started, unless someone else asks for the same start.
+        if Task.isCancelled, (try? cancelled()) == true { return .failure(CancellationError()) }
         let work = Task { try await start(run, id: id) }
         return await withTaskCancellationHandler {
             await work.result

@@ -322,7 +322,10 @@ extension Store {
 
     /// With `borrowing`, a session that is in use afterwards gets a borrow. Without it, asking for a connection makes
     /// a session in use the person's: no return ends it from then on.
-    func request(_ intent: Intent, id: String, borrowing: Bool = false, now: Date = Date()) throws -> Receipt {
+    /// Without `starting`, nothing is changed when a session would have to be started, and the decision says so.
+    func request(
+        _ intent: Intent, id: String, borrowing: Bool = false, starting: Bool = true, now: Date = Date()
+    ) throws -> Receipt {
         try update { value in
             let statuses = try snapshot(value, now: now)
             let profiles = zip(value.endpoints, statuses).map { entry, status in
@@ -331,6 +334,9 @@ extension Store {
             guard let index = profiles.firstIndex(where: { $0.id == id }) else { throw VPNError.notFound }
             let decision = profiles[index].decide(intent, others: profiles.filter { $0.id != id })
             var launch: UUID?
+            if decision == .start && !starting {
+                return Receipt(decision: decision, launch: nil, status: statuses[index])
+            }
             switch decision {
             case .start:
                 // The control lock covers the session reservation. A concurrent check will then
