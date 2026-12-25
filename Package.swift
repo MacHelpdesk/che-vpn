@@ -21,7 +21,7 @@ let package = Package(
         .executableTarget(name: "CheVPNTunnel", dependencies: ["NativePulse", "LocalChannel"]),
         .testTarget(name: "NativePulseTests", dependencies: ["NativePulse", "LocalChannel"]),
         .executableTarget(name: "CheVPNLogin", dependencies: ["VPNCore", "LocalChannel", "NativePulse"]),
-        .testTarget(name: "LoginTests", dependencies: ["CheVPNLogin", "VPNCore", "NativePulse"]),
+        .testTarget(name: "LoginTests", dependencies: ["CheVPNLogin", "VPNCore", "NativePulse", "LocalChannel"]),
         .testTarget(name: "VPNCoreTests", dependencies: ["VPNCore"]),
         // Builds, checks and installs the layout, and makes the archive of a release. Not a part of what is installed.
         .target(name: "Packaging"),
