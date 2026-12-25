@@ -15,13 +15,35 @@ final class NetworkLease {
     private let backend: any LinkBackend
     private var installed = [String]()
     private var hasDNS = false
+    private var plan: TunnelPlan?
     init(_ backend: any LinkBackend) { self.backend = backend }
 
     func install(_ plan: TunnelPlan) throws {
-        guard installed.isEmpty, !hasDNS else { throw PulseError.configuration }
+        guard self.plan == nil else { throw PulseError.configuration }
         let prefixes = try plan.routePrefixes()
+        try backend.address(plan)
+        try apply(plan, prefixes)
+        self.plan = plan
+    }
+
+    /// Points the routes and the DNS away from the tunnel while there is none that works. The interface keeps its
+    /// address, so that `restore` brings the same network back.
+    func withdraw() {
+        if hasDNS {
+            backend.removeDNS()
+            hasDNS = false
+        }
+        for route in installed.reversed() { backend.remove(route) }
+        installed.removeAll()
+    }
+
+    func restore() throws {
+        guard let plan, installed.isEmpty, !hasDNS else { throw PulseError.configuration }
+        try apply(plan, plan.routePrefixes())
+    }
+
+    private func apply(_ plan: TunnelPlan, _ prefixes: [String]) throws {
         do {
-            try backend.address(plan)
             for prefix in prefixes {
                 try backend.add(prefix)
                 installed.append(prefix)
@@ -31,18 +53,14 @@ final class NetworkLease {
                 hasDNS = true
             }
         } catch {
-            clear()
+            withdraw()
             throw error
         }
     }
 
     func clear() {
-        if hasDNS {
-            backend.removeDNS()
-            hasDNS = false
-        }
-        for route in installed.reversed() { backend.remove(route) }
-        installed.removeAll()
+        withdraw()
+        plan = nil
     }
 
     deinit { clear() }
@@ -140,16 +158,59 @@ package enum NetworkControl {
             defer { lease.clear() }
             try lease.install(plan)
             guard cv_pass_interface(channel, link.fd) == 0 else { throw PulseError.configuration }
-            var item = pollfd(fd: channel, events: Int16(POLLIN), revents: 0)
-            while poll(&item, 1, -1) < 0 && errno == EINTR {}
-            lease.clear()
-            var done: UInt8 = 68
-            _ = send(channel, &done, 1, 0)
+            attend(channel, lease: lease)
             return 0
         } catch {
-            var failed: UInt8 = 78
-            _ = send(channel, &failed, 1, 0)
+            say(refused, channel)
             return 1
         }
+    }
+
+    // One byte each way. A request the privileged program carried out is answered with the same byte.
+    private static let withdrawal: UInt8 = 87
+    private static let restoration: UInt8 = 82
+    private static let refused: UInt8 = 78
+    private static let cleared: UInt8 = 68
+
+    /// Serves the sign-in program until it asks for the end, says anything else, or is gone.
+    static func attend(_ channel: Int32, lease: NetworkLease) {
+        while true {
+            var item = pollfd(fd: channel, events: Int16(POLLIN), revents: 0)
+            while poll(&item, 1, -1) < 0 && errno == EINTR {}
+            var request: UInt8 = 0
+            switch recv(channel, &request, 1, 0) == 1 ? request : 0 {
+            case withdrawal:
+                lease.withdraw()
+                say(withdrawal, channel)
+            case restoration:
+                do {
+                    try lease.restore()
+                    say(restoration, channel)
+                } catch { say(refused, channel) }
+            default:
+                lease.clear()
+                say(cleared, channel)
+                return
+            }
+        }
+    }
+
+    private static func say(_ byte: UInt8, _ channel: Int32) {
+        var byte = byte
+        _ = send(channel, &byte, 1, 0)
+    }
+
+    /// Asks the privileged program to point the routes and the DNS away from the tunnel. True once it has.
+    package static func withdraw(_ channel: Int32) -> Bool { ask(withdrawal, channel) }
+
+    /// Asks the privileged program for the routes and the DNS of the plan it was given. True once they are there.
+    package static func restore(_ channel: Int32) -> Bool { ask(restoration, channel) }
+
+    private static func ask(_ request: UInt8, _ channel: Int32) -> Bool {
+        var byte = request
+        guard send(channel, &byte, 1, 0) == 1 else { return false }
+        var item = pollfd(fd: channel, events: Int16(POLLIN), revents: 0)
+        var answer: UInt8 = 0
+        return poll(&item, 1, 30000) > 0 && recv(channel, &answer, 1, 0) == 1 && answer == request
     }
 }

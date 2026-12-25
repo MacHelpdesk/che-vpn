@@ -10,6 +10,16 @@ final class TLSChannel: PulseStream, @unchecked Sendable {
         let tls = NWProtocolTLS.Options()
         sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
         sec_protocol_options_add_tls_application_protocol(tls.securityProtocolOptions, "http/1.1")
+        let params = NWParameters(tls: tls, tcp: Self.tcpOptions())
+        guard let port = NWEndpoint.Port(rawValue: gateway.port) else { throw PulseError.invalidEndpoint }
+        connection = NWConnection(host: NWEndpoint.Host(gateway.host), port: port, using: params)
+        connection.start(queue: DispatchQueue(label: "org.psychquant.che-vpn.tls"))
+    }
+
+    /// A transport that stops without a word is given up after the drop time when something was sent, which is what a
+    /// person at the computer does, and by the keepalive when nothing was. Until then the routes and the DNS of the
+    /// tunnel lead nowhere.
+    static func tcpOptions() -> NWProtocolTCP.Options {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.enableKeepalive = true
@@ -17,10 +27,8 @@ final class TLSChannel: PulseStream, @unchecked Sendable {
         tcp.keepaliveInterval = 10
         tcp.keepaliveCount = 3
         tcp.connectionTimeout = 12
-        let params = NWParameters(tls: tls, tcp: tcp)
-        guard let port = NWEndpoint.Port(rawValue: gateway.port) else { throw PulseError.invalidEndpoint }
-        connection = NWConnection(host: NWEndpoint.Host(gateway.host), port: port, using: params)
-        connection.start(queue: DispatchQueue(label: "org.psychquant.che-vpn.tls"))
+        tcp.connectionDropTime = 15
+        return tcp
     }
 
     private func address(_ endpoint: NWEndpoint?) -> String? {

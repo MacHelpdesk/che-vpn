@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory() as build:
 
     tunnel = root / ".build/debug/che-vpn-tunnel"
     check = subprocess.run([tunnel, "--check"], capture_output=True, timeout=8)
-    assert check.returncode == 0 and check.stdout.strip() == b"che-vpn/3"
+    assert check.returncode == 0 and check.stdout.strip() == b"che-vpn/4"
     invalid = subprocess.run([tunnel, "0", "0", "/tmp/no"], capture_output=True, timeout=8)
     assert invalid.returncode != 0 and not invalid.stdout
     for data in [b"", b"https://example.org/\n", b"https://guest@example.org/\n/\n",
