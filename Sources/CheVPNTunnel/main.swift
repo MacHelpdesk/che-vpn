@@ -35,7 +35,7 @@ func prepare() async -> Int32 {
 
 switch Array(CommandLine.arguments.dropFirst()) {
 case ["--prepare-pulse"]: exit(await prepare())
-case ["--check"]: print("che-vpn/3")
+case ["--check"]: print("che-vpn/4")
 default:
     guard CommandLine.arguments.count == 4, getuid() == 0, geteuid() == 0,
         let uid = UInt32(CommandLine.arguments[1]), uid > 0,

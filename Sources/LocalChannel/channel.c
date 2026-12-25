@@ -12,11 +12,14 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <net/if_utun.h>
+#include <net/route.h>
+#include <netinet/in.h>
 #include <sys/kern_control.h>
 #include <sys/sys_domain.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -224,6 +227,59 @@ int cv_owns_ipv4(const char *name, uint32_t address) {
     }
     freeifaddrs(list);
     return found;
+}
+
+// The bytes of an IPv4 address in the table. A mask is cut short after its last byte that is not zero.
+static uint32_t table_address(const unsigned char *at) {
+    uint32_t value = 0;
+    for (int i = 0; i < 4; i++) value = value << 8 | (4 + i < at[0] ? at[4 + i] : 0);
+    return value;
+}
+
+static int find_route(const char *table, size_t size, uint32_t network, int prefix, unsigned index) {
+    const uint32_t wanted = prefix ? ~(uint32_t)0 << (32 - prefix) : 0;
+    for (size_t at = 0; at < size;) {
+        struct rt_msghdr head;
+        if (size - at < sizeof head) return -1;
+        memcpy(&head, table + at, sizeof head);
+        if (head.rtm_msglen < sizeof head || head.rtm_msglen > size - at) return -1;
+        const unsigned char *next = (const unsigned char *)table + at + sizeof head;
+        const unsigned char *end = (const unsigned char *)table + at + head.rtm_msglen;
+        at += head.rtm_msglen;
+        if (head.rtm_index != index || !(head.rtm_addrs & RTA_DST)) continue;
+        const unsigned char *parts[3] = {0};
+        for (int kind = 0; kind < 3; kind++) {
+            if (!(head.rtm_addrs & (1 << kind))) continue;
+            if (next >= end || *next > end - next) return -1;
+            parts[kind] = next;
+            next += *next ? (*next + 3) & ~3 : 4;
+        }
+        if (parts[0][0] < 2 || parts[0][1] != AF_INET || table_address(parts[0]) != network) continue;
+        uint32_t mask = head.rtm_flags & RTF_HOST ? ~(uint32_t)0 : parts[2] ? table_address(parts[2]) : 0;
+        if (mask == wanted) return 1;
+    }
+    return 0;
+}
+
+int cv_has_route(uint32_t network, int prefix, const char *name) {
+    unsigned index = name ? if_nametoindex(name) : 0;
+    if (!index || prefix < 0 || prefix > 32) return -1;
+    int query[] = {CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_DUMP, 0};
+    // The table can grow between the two calls.
+    for (int attempt = 0; attempt < 4; attempt++) {
+        size_t size = 0;
+        if (sysctl(query, 6, NULL, &size, NULL, 0)) return -1;
+        size += 16384;
+        char *table = malloc(size);
+        if (!table) return -1;
+        int failed = sysctl(query, 6, table, &size, NULL, 0);
+        int reason = errno;
+        int found = failed ? -1 : find_route(table, size, network, prefix, index);
+        free(table);
+        if (!failed) return found;
+        if (reason != ENOMEM) return -1;
+    }
+    return -1;
 }
 
 // Only a file descriptor passes from the network helper to the login process.

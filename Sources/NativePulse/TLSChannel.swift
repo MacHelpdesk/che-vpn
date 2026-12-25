@@ -4,12 +4,23 @@ import Security
 
 /// Network.framework handles certificate chains, host-name verification, SNI and TLS.
 final class TLSChannel: PulseStream, @unchecked Sendable {
-    private let connection: NWConnection
+    let connection: NWConnection
 
     init(_ gateway: Gateway) throws {
         let tls = NWProtocolTLS.Options()
         sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv12)
         sec_protocol_options_add_tls_application_protocol(tls.securityProtocolOptions, "http/1.1")
+        let params = NWParameters(tls: tls, tcp: Self.tcpOptions())
+        guard let port = NWEndpoint.Port(rawValue: gateway.port) else { throw PulseError.invalidEndpoint }
+        connection = NWConnection(host: NWEndpoint.Host(gateway.host), port: port, using: params)
+        connection.start(queue: DispatchQueue(label: "org.psychquant.che-vpn.tls"))
+    }
+
+    /// Until a transport that stopped without a word is given up, the routes and the DNS of the tunnel lead nowhere.
+    /// When something was sent, which is what a person at the computer does, the drop time gives it up. The system looks
+    /// at it only when it sends again, at growing intervals, so it can take about twice as long. When nothing was sent,
+    /// the keepalive does it.
+    static func tcpOptions() -> NWProtocolTCP.Options {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.enableKeepalive = true
@@ -17,10 +28,8 @@ final class TLSChannel: PulseStream, @unchecked Sendable {
         tcp.keepaliveInterval = 10
         tcp.keepaliveCount = 3
         tcp.connectionTimeout = 12
-        let params = NWParameters(tls: tls, tcp: tcp)
-        guard let port = NWEndpoint.Port(rawValue: gateway.port) else { throw PulseError.invalidEndpoint }
-        connection = NWConnection(host: NWEndpoint.Host(gateway.host), port: port, using: params)
-        connection.start(queue: DispatchQueue(label: "org.psychquant.che-vpn.tls"))
+        tcp.connectionDropTime = 15
+        return tcp
     }
 
     private func address(_ endpoint: NWEndpoint?) -> String? {
@@ -36,7 +45,7 @@ final class TLSChannel: PulseStream, @unchecked Sendable {
     func cancel() { connection.cancel() }
     deinit { connection.cancel() }
 
-    private static func classify(_ error: NWError) -> PulseError {
+    static func classify(_ error: NWError) -> PulseError {
         if case .tls = error { return .certificate }
         if case .posix(.ETIMEDOUT) = error { return .timeout }
         return .transport

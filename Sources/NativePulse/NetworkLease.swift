@@ -5,7 +5,8 @@ import SystemConfiguration
 
 protocol LinkBackend: AnyObject {
     func address(_ plan: TunnelPlan) throws
-    func add(_ prefix: String) throws
+    /// False when another interface holds this prefix. That route stays, and is never ours to remove.
+    func add(_ prefix: String) throws -> Bool
     func remove(_ prefix: String)
     func setDNS(_ plan: TunnelPlan) throws
     func removeDNS()
@@ -15,28 +16,20 @@ final class NetworkLease {
     private let backend: any LinkBackend
     private var installed = [String]()
     private var hasDNS = false
+    private var plan: TunnelPlan?
     init(_ backend: any LinkBackend) { self.backend = backend }
 
     func install(_ plan: TunnelPlan) throws {
-        guard installed.isEmpty, !hasDNS else { throw PulseError.configuration }
+        guard self.plan == nil else { throw PulseError.configuration }
         let prefixes = try plan.routePrefixes()
-        do {
-            try backend.address(plan)
-            for prefix in prefixes {
-                try backend.add(prefix)
-                installed.append(prefix)
-            }
-            if !plan.dns.isEmpty {
-                try backend.setDNS(plan)
-                hasDNS = true
-            }
-        } catch {
-            clear()
-            throw error
-        }
+        try backend.address(plan)
+        try apply(plan, prefixes)
+        self.plan = plan
     }
 
-    func clear() {
+    /// Points the routes and the DNS away from the tunnel while there is none that works. The interface keeps its
+    /// address, so that `restore` brings the same network back.
+    func withdraw() {
         if hasDNS {
             backend.removeDNS()
             hasDNS = false
@@ -45,7 +38,46 @@ final class NetworkLease {
         installed.removeAll()
     }
 
+    func restore() throws {
+        guard let plan, installed.isEmpty, !hasDNS else { throw PulseError.configuration }
+        try apply(plan, plan.routePrefixes())
+    }
+
+    private func apply(_ plan: TunnelPlan, _ prefixes: [String]) throws {
+        do {
+            for prefix in prefixes {
+                if try backend.add(prefix) { installed.append(prefix) }
+            }
+            if !plan.dns.isEmpty {
+                try backend.setDNS(plan)
+                hasDNS = true
+            }
+        } catch {
+            withdraw()
+            throw error
+        }
+    }
+
+    func clear() {
+        withdraw()
+        plan = nil
+    }
+
     deinit { clear() }
+}
+
+/// `route` ends with success also when the kernel refused, and the kernel deletes a route by its prefix, whatever
+/// interface was named. So the table is asked: a route that another program or the Wi-Fi holds is not taken for ours.
+enum RouteTable {
+    /// Nil when the table could not be read, or the interface is gone.
+    static func has(_ prefix: String, on interface: String) -> Bool? {
+        let parts = prefix.split(separator: "/")
+        var network = in_addr()
+        guard parts.count == 2, let length = Int32(parts[1]), inet_pton(AF_INET, String(parts[0]), &network) == 1
+        else { return nil }
+        let found = cv_has_route(UInt32(bigEndian: network.s_addr), length, interface)
+        return found < 0 ? nil : found == 1
+    }
 }
 
 /// The system creates the device name. No shell or remotely supplied executable is used.
@@ -89,11 +121,13 @@ private final class MacLink: LinkBackend {
         guard cv_owns_ipv4(name, plan.address) == 1 else { throw PulseError.configuration }
     }
 
-    func add(_ prefix: String) throws {
+    func add(_ prefix: String) throws -> Bool {
         try invoke("/sbin/route", ["-n", "add", "-net", prefix, "-interface", name])
+        return RouteTable.has(prefix, on: name) != false
     }
 
     func remove(_ prefix: String) {
+        guard RouteTable.has(prefix, on: name) != false else { return }
         try? invoke("/sbin/route", ["-n", "delete", "-net", prefix, "-interface", name])
     }
 
@@ -140,16 +174,81 @@ package enum NetworkControl {
             defer { lease.clear() }
             try lease.install(plan)
             guard cv_pass_interface(channel, link.fd) == 0 else { throw PulseError.configuration }
-            var item = pollfd(fd: channel, events: Int16(POLLIN), revents: 0)
-            while poll(&item, 1, -1) < 0 && errno == EINTR {}
-            lease.clear()
-            var done: UInt8 = 68
-            _ = send(channel, &done, 1, 0)
+            attend(channel, lease: lease)
             return 0
         } catch {
-            var failed: UInt8 = 78
-            _ = send(channel, &failed, 1, 0)
+            say(refused, channel)
             return 1
+        }
+    }
+
+    // One byte each way. A request the privileged program carried out is answered with the same byte.
+    private static let withdrawal: UInt8 = 87
+    private static let restoration: UInt8 = 82
+    private static let refused: UInt8 = 78
+    private static let cleared: UInt8 = 68
+
+    /// Serves the sign-in program until it asks for the end, says anything else, or is gone.
+    static func attend(_ channel: Int32, lease: NetworkLease) {
+        while true {
+            var item = pollfd(fd: channel, events: Int16(POLLIN), revents: 0)
+            while poll(&item, 1, -1) < 0 && errno == EINTR {}
+            var request: UInt8 = 0
+            switch recv(channel, &request, 1, 0) == 1 ? request : 0 {
+            case withdrawal:
+                lease.withdraw()
+                say(withdrawal, channel)
+            case restoration:
+                do {
+                    try lease.restore()
+                    say(restoration, channel)
+                } catch { say(refused, channel) }
+            default:
+                lease.clear()
+                say(cleared, channel)
+                return
+            }
+        }
+    }
+
+    private static func say(_ byte: UInt8, _ channel: Int32) {
+        var byte = byte
+        _ = send(channel, &byte, 1, 0)
+    }
+
+    /// Asks the privileged program to point the routes and the DNS away from the tunnel. True once it has.
+    package static func withdraw(_ channel: Int32) -> Bool { ask(withdrawal, channel) }
+
+    /// Asks the privileged program for the routes and the DNS of the plan it was given. True once they are there.
+    package static func restore(_ channel: Int32) -> Bool { ask(restoration, channel) }
+
+    private static func ask(_ request: UInt8, _ channel: Int32) -> Bool {
+        var byte = request
+        guard send(channel, &byte, 1, 0) == 1 else { return false }
+        return answer(channel) == request
+    }
+
+    /// Asks for the end. True once the routes and the DNS are gone.
+    package static func finish(_ channel: Int32) -> Bool {
+        var byte: UInt8 = 120
+        guard send(channel, &byte, 1, 0) == 1 else { return false }
+        // The answer to a request that took too long can still come first.
+        while let last = answer(channel) {
+            if last == cleared { return true }
+        }
+        return false
+    }
+
+    /// Nil when nothing came within the time, or the other side is gone.
+    private static func answer(_ channel: Int32, within limit: Duration = .seconds(30)) -> UInt8? {
+        let end = ContinuousClock.now + limit
+        while true {
+            let left = max(.zero, end - .now) / .milliseconds(1)
+            var item = pollfd(fd: channel, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&item, 1, Int32(left.rounded(.up)))
+            if ready < 0 && errno == EINTR { continue }
+            var byte: UInt8 = 0
+            return ready > 0 && recv(channel, &byte, 1, 0) == 1 ? byte : nil
         }
     }
 }

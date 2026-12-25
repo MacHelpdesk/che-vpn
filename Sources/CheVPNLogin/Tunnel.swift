@@ -198,7 +198,7 @@ enum Tunnel {
             guard process.terminationReason == .exit, process.terminationStatus == 0 else { return false }
             if checkVersion {
                 try output.fileHandleForWriting.close()
-                return try output.fileHandleForReading.read(upToCount: 64) == Data("che-vpn/3\n".utf8)
+                return try output.fileHandleForReading.read(upToCount: 64) == Data("che-vpn/4\n".utf8)
             }
             return true
         } catch { return false }
@@ -275,48 +275,72 @@ enum Tunnel {
 
     private static func shutdownLink(_ channel: Int32, device: Int32) -> Bool {
         close(device)
-        var stop: UInt8 = 120
-        guard send(channel, &stop, 1, 0) == 1 else { return false }
-        var item = pollfd(fd: channel, events: Int16(POLLIN), revents: 0)
-        var ack: UInt8 = 0
-        return poll(&item, 1, 30000) > 0 && recv(channel, &ack, 1, 0) == 1 && ack == 68
+        return NetworkControl.finish(channel)
     }
 
     private static func transfer(
         _ worker: Worker, initial: PulseSession, plan: TunnelPlan, device: Int32,
         channel: Int32
     ) async throws {
-        var active = initial
-        defer { active.close() }
-        var attempts = 0
-        while true {
-            guard try worker.change(.connected) else { throw CancellationError() }
-            let link = active
-            do {
+        try await keep(
+            initial, channel: channel,
+            change: { try worker.change($0) },
+            relay: { link in
                 try await whileActive(worker, seconds: 0) {
                     try await link.relay(device: device, channel: channel, plan: plan)
                 }
+            },
+            resume: { link, delay in
+                try await whileActive(worker, seconds: delay + 25) {
+                    try await Task.sleep(for: .seconds(delay))
+                    return try await link.resume(matching: plan)
+                }
+            })
+    }
+
+    /// Transfers until the session ends, and resumes it when only its transport was lost.
+    /// While there is no transport, the routes and the DNS of the tunnel lead nowhere: they are withdrawn before the
+    /// first attempt, so that the computer keeps its network, and the name of the gateway can be looked up. They come
+    /// back when the session is resumed.
+    /// Three attempts for each loss. A transport that is lost again within two minutes goes on counting, so that
+    /// one that keeps failing comes to an end: when nothing is sent, a loss is noticed only after about one minute.
+    static func keep<Link>(
+        _ initial: Link,
+        channel: Int32,
+        now: () -> ContinuousClock.Instant = { .now },
+        change: (VPNState) throws -> Bool,
+        relay: (Link) async throws -> Void,
+        resume: (Link, Int) async throws -> Link
+    ) async throws {
+        var active = initial
+        var attempts = 0
+        while true {
+            guard try change(.connected) else { throw CancellationError() }
+            let start = now()
+            do {
+                try await relay(active)
                 return
-            } catch let error as PulseError where error == .disconnected || error == .transport {
-                guard try worker.change(.reconnecting) else { throw CancellationError() }
+            } catch let error as PulseError where lostTransport(error) {
+                if start.duration(to: now()) >= .seconds(120) { attempts = 0 }
+                guard try change(.reconnecting) else { throw CancellationError() }
+                guard NetworkControl.withdraw(channel) else { throw Failure.configurationFailed }
                 while true {
                     guard attempts < 3 else { throw PulseError.transport }
                     let delay = [2, 5, 15][attempts]
                     attempts += 1
                     do {
-                        active = try await whileActive(worker, seconds: delay + 25) {
-                            try await Task.sleep(for: .seconds(delay))
-                            return try await link.resume(matching: plan)
-                        }
+                        active = try await resume(active, delay)
                         break
-                    } catch let failure as PulseError
-                        where failure == .transport || failure == .disconnected || failure == .timeout
-                    {
-                        continue
-                    }
+                    } catch let failure as PulseError where lostTransport(failure) { continue }
                 }
+                guard NetworkControl.restore(channel) else { throw Failure.configurationFailed }
             }
         }
+    }
+
+    /// `timeout` is what the system reports when the other side stopped answering.
+    private static func lostTransport(_ error: PulseError) -> Bool {
+        error == .transport || error == .disconnected || error == .timeout
     }
 
     static func runSession(_ worker: Worker, session: PulseSession, grant: Data) async -> TunnelEvent {

@@ -11,7 +11,10 @@ private final class LocalLink: LinkBackend {
         events.append(value)
     }
     func address(_ plan: TunnelPlan) throws { try action("address " + plan.address.ipv4) }
-    func add(_ prefix: String) throws { try action("add " + prefix) }
+    func add(_ prefix: String) throws -> Bool {
+        try action("add " + prefix)
+        return true
+    }
     func remove(_ prefix: String) { events.append("remove " + prefix) }
     func setDNS(_ plan: TunnelPlan) throws { try action("DNS") }
     func removeDNS() { events.append("clear DNS") }

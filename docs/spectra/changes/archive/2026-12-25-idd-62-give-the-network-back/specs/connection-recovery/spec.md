@@ -1,0 +1,85 @@
+## Purpose
+
+Connection recovery covers what Che VPN does with the routes and the DNS of the Mac while the transport of an established session is lost, so that a VPN that is gone does not take the network of the whole computer with it.
+
+## ADDED Requirements
+
+### Requirement: The network settings do not point to a tunnel that is gone
+
+When the transport of an established session is lost, Che VPN SHALL withdraw the routes and the DNS it added before it makes the first attempt to resume the session, and SHALL apply the same routes and DNS again only after the session was resumed. The tunnel interface SHALL keep its address meanwhile, and the person SHALL NOT be asked for the authorization again. A transport is lost when it reports a transport error, a disconnection or a time-out. The end of the session by the gateway is not a lost transport.
+
+#### Scenario: The tunnel is lost and comes back
+
+- **WHEN** the transport of an established session is lost and an attempt to resume the session succeeds
+- **THEN** the routes and the DNS are withdrawn before the first attempt, stay withdrawn during every attempt, and are applied again before data is transferred
+
+##### Example: what the privileged program does with the network settings
+
+| Request, in order | Done to the Mac | Answer |
+| ----------------- | --------------- | ------ |
+| the first set-up | address, routes, DNS | the interface |
+| withdraw | the DNS and the routes are removed | done |
+| withdraw again | nothing | done |
+| restore | routes and DNS, without the address | done |
+| end | the DNS and the routes are removed | cleared |
+
+##### Example: the order of a recovery
+
+| Step | State or action |
+| ---- | --------------- |
+| 1 | connected, data is transferred, the transport is lost |
+| 2 | reconnecting |
+| 3 | the network settings are withdrawn |
+| 4 | attempt after 2 seconds, fails with a time-out |
+| 5 | attempt after 5 seconds, succeeds |
+| 6 | the network settings are applied |
+| 7 | connected, data is transferred |
+
+#### Scenario: The tunnel does not come back
+
+- **WHEN** three attempts to resume the session fail
+- **THEN** the connection ends as failed and the network settings stay withdrawn
+
+#### Scenario: The network settings cannot be withdrawn
+
+- **WHEN** the privileged program does not confirm the withdrawal
+- **THEN** no attempt is made and the connection ends with the failure `configurationFailed`, or `networkCleanup` when the end is not confirmed either
+
+#### Scenario: The network settings cannot be applied again
+
+- **WHEN** the session was resumed and the routes or the DNS cannot be applied
+- **THEN** what was applied of them is removed and the connection ends with the failure `configurationFailed`
+
+### Requirement: Each loss of the transport gets three attempts
+
+Che VPN SHALL make at most three attempts to resume the session after a loss, waiting 2, 5 and 15 seconds before them. When data was transferred for less than 120 seconds since the last recovery, counted until the loss was noticed, the attempts SHALL go on counting from the loss before.
+
+#### Scenario: The transport is lost again
+
+- **WHEN** the transport is lost after a recovery
+- **THEN** the attempts start at the first one when the transfer lasted 120 seconds or more, and otherwise go on with the next one, until there is none left
+
+##### Example: which attempt follows a later loss
+
+| Each transfer lasts | Losses, all resumed at once | Waiting time of the attempts | Then |
+| ------------------- | --------------------------- | ---------------------------- | ---- |
+| 120 seconds | 4 | 2, 2, 2, 2 | connected |
+| 119 seconds | 4 | 2, 5, 15 | failed at the fourth loss |
+
+### Requirement: Only routes of this tunnel are counted as added
+
+After adding a route, the privileged program SHALL check in the routing table of the system that the route is there on its own interface. When it is not, another interface holds that prefix: the set-up or the restoration SHALL go on without that route, and the route SHALL NOT be removed later. Before removing a route it SHALL make the same check. When the table cannot be read, the result of the command counts.
+
+#### Scenario: The network of another interface has the same prefix
+
+- **WHEN** a route of the plan has the prefix of a route that another interface already has
+- **THEN** the other routes and the DNS are applied, and the route of the other interface stays, also when the connection ends
+
+### Requirement: A silent transport is given up within a bounded time
+
+The transport of a session SHALL have a drop time of 15 seconds for data that was sent and stays unanswered, and a keepalive that starts after 30 seconds and gives up after three unanswered probes 10 seconds apart when nothing was sent. The system checks the drop time only when it sends again. A transport that is given up in this way counts as lost.
+
+#### Scenario: The transport stops without a word
+
+- **WHEN** the gateway stops answering without closing the connection
+- **THEN** the transport is configured with a drop time of 15 seconds and a keepalive of 30 seconds, 10 seconds and three probes
