@@ -9,6 +9,8 @@ private final class RecordedLink: LinkBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var list = [String]()
     private var refused: String?
+    private let held: String?
+    init(held: String? = nil) { self.held = held }
     var events: [String] { lock.withLock { list } }
     func refuse(_ value: String?) { lock.withLock { refused = value } }
     private func action(_ value: String) throws {
@@ -18,7 +20,12 @@ private final class RecordedLink: LinkBackend, @unchecked Sendable {
         }
     }
     func address(_ plan: TunnelPlan) throws { try action("address") }
-    func add(_ prefix: String) throws { try action("add " + prefix) }
+    /// The prefix another interface holds.
+    func add(_ prefix: String) throws -> Bool {
+        if lock.withLock({ prefix == held }) { return false }
+        try action("add " + prefix)
+        return true
+    }
     func remove(_ prefix: String) { try? action("remove " + prefix) }
     func setDNS(_ plan: TunnelPlan) throws { try action("DNS") }
     func removeDNS() { try? action("clear DNS") }
@@ -141,6 +148,21 @@ private struct UncheckedBox<Value>: @unchecked Sendable {
     try #require(send(pair[1], &late, 1, 0) == 1)
     shutdown(pair[1], SHUT_WR)
     #expect(!NetworkControl.finish(pair[0]))
+}
+
+// spectra-scenario: connection-recovery / The network of another interface has the same prefix
+@Test func aPrefixOfAnotherInterfaceIsLeftAlone() throws {
+    var plan = try TunnelPlan.parse(configuration())
+    plan.include.append(AddressRange(start: 0xc000_0200, end: 0xc000_02ff))
+    let link = RecordedLink(held: "10.24.0.0/17")
+    let lease = NetworkLease(link)
+    let ours = ["add 192.0.2.0/24", "DNS", "clear DNS", "remove 192.0.2.0/24"]
+    try lease.install(plan)
+    lease.withdraw()
+    #expect(link.events == ["address"] + ours)
+    try lease.restore()
+    lease.clear()
+    #expect(link.events == ["address"] + ours + ours)
 }
 
 /// The table of this computer: the loopback network is always there, on lo0 only.

@@ -5,7 +5,8 @@ import SystemConfiguration
 
 protocol LinkBackend: AnyObject {
     func address(_ plan: TunnelPlan) throws
-    func add(_ prefix: String) throws
+    /// False when another interface holds this prefix. That route stays, and is never ours to remove.
+    func add(_ prefix: String) throws -> Bool
     func remove(_ prefix: String)
     func setDNS(_ plan: TunnelPlan) throws
     func removeDNS()
@@ -45,8 +46,7 @@ final class NetworkLease {
     private func apply(_ plan: TunnelPlan, _ prefixes: [String]) throws {
         do {
             for prefix in prefixes {
-                try backend.add(prefix)
-                installed.append(prefix)
+                if try backend.add(prefix) { installed.append(prefix) }
             }
             if !plan.dns.isEmpty {
                 try backend.setDNS(plan)
@@ -121,9 +121,9 @@ private final class MacLink: LinkBackend {
         guard cv_owns_ipv4(name, plan.address) == 1 else { throw PulseError.configuration }
     }
 
-    func add(_ prefix: String) throws {
+    func add(_ prefix: String) throws -> Bool {
         try invoke("/sbin/route", ["-n", "add", "-net", prefix, "-interface", name])
-        guard RouteTable.has(prefix, on: name) != false else { throw PulseError.configuration }
+        return RouteTable.has(prefix, on: name) != false
     }
 
     func remove(_ prefix: String) {

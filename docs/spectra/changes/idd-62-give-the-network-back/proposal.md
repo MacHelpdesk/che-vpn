@@ -6,8 +6,8 @@ While Che VPN tries to resume a session whose transport was lost, the routes and
 
 - The routes and the DNS are withdrawn before the first attempt and come back once the session is resumed. The tunnel interface and its address stay, and macOS does not ask for the authorization again.
 - A transport that stops without a word gets a drop time of 15 seconds, instead of when the system gives up by itself. The system looks at it only when it sends again, so it can take about twice as long.
-- Three attempts for each loss, not for the whole session: a drop time makes losses more frequent. A loss within a minute after a recovery goes on counting.
-- A route is only taken for ours when the table of the system has it on our interface. `route` reports success also when the kernel refused, and the kernel deletes by prefix, so a recovery on another network could delete the route of that network.
+- Three attempts for each loss, not for the whole session: a drop time makes losses more frequent. A loss within two minutes after a recovery goes on counting.
+- A route is only taken for ours when the table of the system has it on our interface. `route` reports success also when the kernel refused, and the kernel deletes by prefix, so a recovery on another network could delete the route of that network. A prefix that another interface holds is left out, as it was in effect before.
 - A transport that ended with a time-out is resumed like any other lost transport. It used to end the connection.
 - The sign-in program and the tunnel program speak a new version with each other (`che-vpn/4`). They are installed together.
 

@@ -267,8 +267,8 @@ enum Tunnel {
     /// While there is no transport, the routes and the DNS of the tunnel lead nowhere: they are withdrawn before the
     /// first attempt, so that the computer keeps its network, and the name of the gateway can be looked up. They come
     /// back when the session is resumed.
-    /// Three attempts for each loss. A transport that is lost again within a minute goes on counting, so that one that
-    /// keeps failing comes to an end.
+    /// Three attempts for each loss. A transport that is lost again within two minutes goes on counting, so that
+    /// one that keeps failing comes to an end: when nothing is sent, a loss is noticed only after about one minute.
     static func keep<Link>(
         _ initial: Link,
         channel: Int32,
@@ -286,7 +286,7 @@ enum Tunnel {
                 try await relay(active)
                 return
             } catch let error as PulseError where lostTransport(error) {
-                if start.duration(to: now()) >= .seconds(60) { attempts = 0 }
+                if start.duration(to: now()) >= .seconds(120) { attempts = 0 }
                 guard try change(.reconnecting) else { throw CancellationError() }
                 guard NetworkControl.withdraw(channel) else { throw Failure.configurationFailed }
                 while true {

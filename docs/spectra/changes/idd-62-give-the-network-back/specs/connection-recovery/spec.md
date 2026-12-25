@@ -52,28 +52,28 @@ When the transport of an established session is lost, Che VPN SHALL withdraw the
 
 ### Requirement: Each loss of the transport gets three attempts
 
-Che VPN SHALL make at most three attempts to resume the session after a loss, waiting 2, 5 and 15 seconds before them. When data was transferred for less than 60 seconds since the last recovery, the attempts SHALL go on counting from the loss before.
+Che VPN SHALL make at most three attempts to resume the session after a loss, waiting 2, 5 and 15 seconds before them. When data was transferred for less than 120 seconds since the last recovery, counted until the loss was noticed, the attempts SHALL go on counting from the loss before.
 
 #### Scenario: The transport is lost again
 
 - **WHEN** the transport is lost after a recovery
-- **THEN** the attempts start at the first one when the transfer lasted 60 seconds or more, and otherwise go on with the next one, until there is none left
+- **THEN** the attempts start at the first one when the transfer lasted 120 seconds or more, and otherwise go on with the next one, until there is none left
 
 ##### Example: which attempt follows a later loss
 
 | Each transfer lasts | Losses, all resumed at once | Waiting time of the attempts | Then |
 | ------------------- | --------------------------- | ---------------------------- | ---- |
-| 60 seconds | 4 | 2, 2, 2, 2 | connected |
-| 59 seconds | 4 | 2, 5, 15 | failed at the fourth loss |
+| 120 seconds | 4 | 2, 2, 2, 2 | connected |
+| 119 seconds | 4 | 2, 5, 15 | failed at the fourth loss |
 
 ### Requirement: Only routes of this tunnel are counted as added
 
-After adding a route, the privileged program SHALL check in the routing table of the system that the route is there on its own interface. When it is not, the set-up or the restoration SHALL fail and the route SHALL NOT be removed later. Before removing a route it SHALL make the same check. When the table cannot be read, the result of the command counts.
+After adding a route, the privileged program SHALL check in the routing table of the system that the route is there on its own interface. When it is not, another interface holds that prefix: the set-up or the restoration SHALL go on without that route, and the route SHALL NOT be removed later. Before removing a route it SHALL make the same check. When the table cannot be read, the result of the command counts.
 
 #### Scenario: The network of another interface has the same prefix
 
 - **WHEN** a route of the plan has the prefix of a route that another interface already has
-- **THEN** the set-up or the restoration fails with `configurationFailed` and the route of the other interface stays
+- **THEN** the other routes and the DNS are applied, and the route of the other interface stays, also when the connection ends
 
 ### Requirement: A silent transport is given up within a bounded time
 

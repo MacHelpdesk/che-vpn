@@ -130,15 +130,15 @@ private final class Script: @unchecked Sendable {
 // spectra-scenario: connection-recovery / The transport is lost again
 // spectra-scenario: connection-recovery / The transport is lost again / which attempt follows a later loss
 // spec-example: connection-recovery / which attempt follows a later loss
-@Test func attemptsCountAnewOnlyAfterAMinuteOfTransfer() async {
+@Test func attemptsCountAnewOnlyAfterTwoMinutes() async {
     let four = [PulseError?](repeating: .transport, count: 4)
     let steady = Script(relays: four + [nil], resumptions: [nil, nil, nil, nil])
-    steady.lasts = .seconds(60)
+    steady.lasts = .seconds(120)
     #expect(await steady.run() == nil)
     #expect(steady.steps.filter { $0.hasPrefix("resume") } == [String](repeating: "resume after 2", count: 4))
 
     let failing = Script(relays: four, resumptions: [nil, nil, nil])
-    failing.lasts = .seconds(59)
+    failing.lasts = .seconds(119)
     #expect(await failing.run() as? PulseError == .transport)
     #expect(
         failing.steps.filter { $0.hasPrefix("resume") } == ["resume after 2", "resume after 5", "resume after 15"])
