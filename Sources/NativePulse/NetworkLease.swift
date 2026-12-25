@@ -66,6 +66,20 @@ final class NetworkLease {
     deinit { clear() }
 }
 
+/// `route` ends with success also when the kernel refused, and the kernel deletes a route by its prefix, whatever
+/// interface was named. So the table is asked: a route that another program or the Wi-Fi holds is not taken for ours.
+enum RouteTable {
+    /// Nil when the table could not be read, or the interface is gone.
+    static func has(_ prefix: String, on interface: String) -> Bool? {
+        let parts = prefix.split(separator: "/")
+        var network = in_addr()
+        guard parts.count == 2, let length = Int32(parts[1]), inet_pton(AF_INET, String(parts[0]), &network) == 1
+        else { return nil }
+        let found = cv_has_route(UInt32(bigEndian: network.s_addr), length, interface)
+        return found < 0 ? nil : found == 1
+    }
+}
+
 /// The system creates the device name. No shell or remotely supplied executable is used.
 private final class MacLink: LinkBackend {
     let name: String
@@ -109,9 +123,11 @@ private final class MacLink: LinkBackend {
 
     func add(_ prefix: String) throws {
         try invoke("/sbin/route", ["-n", "add", "-net", prefix, "-interface", name])
+        guard RouteTable.has(prefix, on: name) != false else { throw PulseError.configuration }
     }
 
     func remove(_ prefix: String) {
+        guard RouteTable.has(prefix, on: name) != false else { return }
         try? invoke("/sbin/route", ["-n", "delete", "-net", prefix, "-interface", name])
     }
 
@@ -209,8 +225,30 @@ package enum NetworkControl {
     private static func ask(_ request: UInt8, _ channel: Int32) -> Bool {
         var byte = request
         guard send(channel, &byte, 1, 0) == 1 else { return false }
-        var item = pollfd(fd: channel, events: Int16(POLLIN), revents: 0)
-        var answer: UInt8 = 0
-        return poll(&item, 1, 30000) > 0 && recv(channel, &answer, 1, 0) == 1 && answer == request
+        return answer(channel) == request
+    }
+
+    /// Asks for the end. True once the routes and the DNS are gone.
+    package static func finish(_ channel: Int32) -> Bool {
+        var byte: UInt8 = 120
+        guard send(channel, &byte, 1, 0) == 1 else { return false }
+        // The answer to a request that took too long can still come first.
+        while let last = answer(channel) {
+            if last == cleared { return true }
+        }
+        return false
+    }
+
+    /// Nil when nothing came within the time, or the other side is gone.
+    private static func answer(_ channel: Int32, within limit: Duration = .seconds(30)) -> UInt8? {
+        let end = ContinuousClock.now + limit
+        while true {
+            let left = max(.zero, end - .now) / .milliseconds(1)
+            var item = pollfd(fd: channel, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&item, 1, Int32(left.rounded(.up)))
+            if ready < 0 && errno == EINTR { continue }
+            var byte: UInt8 = 0
+            return ready > 0 && recv(channel, &byte, 1, 0) == 1 ? byte : nil
+        }
     }
 }

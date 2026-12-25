@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import NativePulse
 import Testing
@@ -5,7 +6,8 @@ import Testing
 @testable import CheVPNLogin
 @testable import VPNCore
 
-/// The steps of a transfer, with what each relay and each attempt to resume does given in advance.
+/// The steps of a transfer, with what each relay and each attempt to resume does given in advance. The privileged
+/// program is a thread at the other end of the channel: what it is asked for is a step as well.
 private final class Script: @unchecked Sendable {
     private let lock = NSLock()
     private var log = [String]()
@@ -14,6 +16,9 @@ private final class Script: @unchecked Sendable {
     var withdraws = true
     var restores = true
     var stopsAt: VPNState?
+    /// How long each relay lasts, on a clock of its own.
+    var lasts: Duration = .zero
+    private var time = ContinuousClock.now
 
     init(relays: [PulseError?], resumptions: [PulseError?] = []) {
         self.relays = relays
@@ -23,30 +28,47 @@ private final class Script: @unchecked Sendable {
     var steps: [String] { lock.withLock { log } }
     private func note(_ step: String) { lock.withLock { log.append(step) } }
 
+    /// Answers with the byte of the request when it was carried out.
+    private func serve(_ far: Int32) {
+        while true {
+            var byte: UInt8 = 0
+            guard recv(far, &byte, 1, 0) == 1 else { return }
+            let withdrawal = byte == UInt8(ascii: "W")
+            note(withdrawal ? "withdraw" : byte == UInt8(ascii: "R") ? "restore" : "unknown \(byte)")
+            var answer = (withdrawal ? withdraws : restores) ? byte : 78
+            _ = send(far, &answer, 1, 0)
+        }
+    }
+
     func run() async -> Error? {
+        var pair: [Int32] = [-1, -1]
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { return POSIXError(.EIO) }
+        let (near, far) = (pair[0], pair[1])
+        Thread.detachNewThread {
+            self.serve(far)
+            close(far)
+        }
+        defer { close(near) }
         do {
             try await Tunnel.keep(
-                0,
+                0, channel: near,
+                now: { self.lock.withLock { self.time } },
                 change: { state in
                     self.note(state.rawValue)
                     return state != self.stopsAt
                 },
                 relay: { link in
                     self.note("relay \(link)")
-                    if let error = self.lock.withLock({ self.relays.removeFirst() }) { throw error }
+                    let error = self.lock.withLock {
+                        self.time += self.lasts
+                        return self.relays.removeFirst()
+                    }
+                    if let error { throw error }
                 },
                 resume: { link, delay in
                     self.note("resume after \(delay)")
                     if let error = self.lock.withLock({ self.resumptions.removeFirst() }) { throw error }
                     return link + 1
-                },
-                withdraw: {
-                    self.note("withdraw")
-                    return self.withdraws
-                },
-                restore: {
-                    self.note("restore")
-                    return self.restores
                 })
             return nil
         } catch { return error }
@@ -103,4 +125,22 @@ private final class Script: @unchecked Sendable {
     script.stopsAt = .reconnecting
     #expect(await script.run() is CancellationError)
     #expect(script.steps == ["connected", "relay 0", "reconnecting"])
+}
+
+// spectra-scenario: connection-recovery / The transport is lost again
+// spectra-scenario: connection-recovery / The transport is lost again / which attempt follows a later loss
+// spec-example: connection-recovery / which attempt follows a later loss
+@Test func attemptsCountAnewOnlyAfterAMinuteOfTransfer() async {
+    let four = [PulseError?](repeating: .transport, count: 4)
+    let steady = Script(relays: four + [nil], resumptions: [nil, nil, nil, nil])
+    steady.lasts = .seconds(60)
+    #expect(await steady.run() == nil)
+    #expect(steady.steps.filter { $0.hasPrefix("resume") } == [String](repeating: "resume after 2", count: 4))
+
+    let failing = Script(relays: four, resumptions: [nil, nil, nil])
+    failing.lasts = .seconds(59)
+    #expect(await failing.run() as? PulseError == .transport)
+    #expect(
+        failing.steps.filter { $0.hasPrefix("resume") } == ["resume after 2", "resume after 5", "resume after 15"])
+    #expect(failing.steps.last == "withdraw")
 }

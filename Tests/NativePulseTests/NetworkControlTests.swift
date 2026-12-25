@@ -114,9 +114,41 @@ private struct UncheckedBox<Value>: @unchecked Sendable {
 }
 
 // spectra-scenario: connection-recovery / The transport stops without a word
-@Test func aSilentTransportIsGivenUpWithinSeconds() {
-    let options = TLSChannel.tcpOptions()
+@Test func aSilentTransportIsGivenUpAndResumed() throws {
+    // Nothing listens there: only the options of the connection are looked at.
+    let channel = try TLSChannel(Gateway(origin: "https://gateway.localhost:9/", path: "/"))
+    defer { channel.cancel() }
+    let options = try #require(
+        channel.connection.parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)
     #expect(options.connectionDropTime == 15)
     #expect(options.enableKeepalive)
     #expect(options.keepaliveIdle + options.keepaliveInterval * options.keepaliveCount == 60)
+    // What the system reports then is a lost transport for the sign-in program, not the end of the session.
+    #expect(TLSChannel.classify(.posix(.ETIMEDOUT)) == .timeout)
+}
+
+/// The answer to a request that took longer than the sign-in program waited.
+@Test func aLateAnswerIsNotTakenForTheEnd() throws {
+    var pair: [Int32] = [-1, -1]
+    try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+    defer { for fd in pair { close(fd) } }
+    var late: [UInt8] = [87, 68]
+    try #require(send(pair[1], &late, 2, 0) == 2)
+    #expect(NetworkControl.finish(pair[0]))
+    var asked: UInt8 = 0
+    #expect(recv(pair[1], &asked, 1, 0) == 1 && asked == 120)
+    late = [87]
+    try #require(send(pair[1], &late, 1, 0) == 1)
+    shutdown(pair[1], SHUT_WR)
+    #expect(!NetworkControl.finish(pair[0]))
+}
+
+/// The table of this computer: the loopback network is always there, on lo0 only.
+@Test func aRouteOfAnotherInterfaceIsNotOurs() {
+    #expect(RouteTable.has("127.0.0.0/8", on: "lo0") == true)
+    #expect(RouteTable.has("127.0.0.0/9", on: "lo0") == false)
+    #expect(RouteTable.has("127.0.0.0/8", on: "gif0") == false)
+    #expect(RouteTable.has("203.0.113.0/24", on: "lo0") == false)
+    #expect(RouteTable.has("127.0.0.0/8", on: "none0") == nil)
+    #expect(RouteTable.has("127.0.0.0", on: "lo0") == nil)
 }

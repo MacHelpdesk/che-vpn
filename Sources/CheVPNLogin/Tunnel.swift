@@ -240,11 +240,7 @@ enum Tunnel {
 
     private static func shutdownLink(_ channel: Int32, device: Int32) -> Bool {
         close(device)
-        var stop: UInt8 = 120
-        guard send(channel, &stop, 1, 0) == 1 else { return false }
-        var item = pollfd(fd: channel, events: Int16(POLLIN), revents: 0)
-        var ack: UInt8 = 0
-        return poll(&item, 1, 30000) > 0 && recv(channel, &ack, 1, 0) == 1 && ack == 68
+        return NetworkControl.finish(channel)
     }
 
     private static func transfer(
@@ -252,7 +248,7 @@ enum Tunnel {
         channel: Int32
     ) async throws {
         try await keep(
-            initial,
+            initial, channel: channel,
             change: { try worker.change($0) },
             relay: { link in
                 try await whileActive(worker, seconds: 0) {
@@ -264,33 +260,35 @@ enum Tunnel {
                     try await Task.sleep(for: .seconds(delay))
                     return try await link.resume(matching: plan)
                 }
-            },
-            withdraw: { NetworkControl.withdraw(channel) },
-            restore: { NetworkControl.restore(channel) })
+            })
     }
 
     /// Transfers until the session ends, and resumes it when only its transport was lost.
     /// While there is no transport, the routes and the DNS of the tunnel lead nowhere: they are withdrawn before the
     /// first attempt, so that the computer keeps its network, and the name of the gateway can be looked up. They come
     /// back when the session is resumed.
+    /// Three attempts for each loss. A transport that is lost again within a minute goes on counting, so that one that
+    /// keeps failing comes to an end.
     static func keep<Link>(
         _ initial: Link,
+        channel: Int32,
+        now: () -> ContinuousClock.Instant = { .now },
         change: (VPNState) throws -> Bool,
         relay: (Link) async throws -> Void,
-        resume: (Link, Int) async throws -> Link,
-        withdraw: () -> Bool,
-        restore: () -> Bool
+        resume: (Link, Int) async throws -> Link
     ) async throws {
         var active = initial
         var attempts = 0
         while true {
             guard try change(.connected) else { throw CancellationError() }
+            let start = now()
             do {
                 try await relay(active)
                 return
             } catch let error as PulseError where lostTransport(error) {
+                if start.duration(to: now()) >= .seconds(60) { attempts = 0 }
                 guard try change(.reconnecting) else { throw CancellationError() }
-                guard withdraw() else { throw Failure.configurationFailed }
+                guard NetworkControl.withdraw(channel) else { throw Failure.configurationFailed }
                 while true {
                     guard attempts < 3 else { throw PulseError.transport }
                     let delay = [2, 5, 15][attempts]
@@ -300,7 +298,7 @@ enum Tunnel {
                         break
                     } catch let failure as PulseError where lostTransport(failure) { continue }
                 }
-                guard restore() else { throw Failure.configurationFailed }
+                guard NetworkControl.restore(channel) else { throw Failure.configurationFailed }
             }
         }
     }

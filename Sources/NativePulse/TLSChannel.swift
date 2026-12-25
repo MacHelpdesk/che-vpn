@@ -4,7 +4,7 @@ import Security
 
 /// Network.framework handles certificate chains, host-name verification, SNI and TLS.
 final class TLSChannel: PulseStream, @unchecked Sendable {
-    private let connection: NWConnection
+    let connection: NWConnection
 
     init(_ gateway: Gateway) throws {
         let tls = NWProtocolTLS.Options()
@@ -16,9 +16,10 @@ final class TLSChannel: PulseStream, @unchecked Sendable {
         connection.start(queue: DispatchQueue(label: "org.psychquant.che-vpn.tls"))
     }
 
-    /// A transport that stops without a word is given up after the drop time when something was sent, which is what a
-    /// person at the computer does, and by the keepalive when nothing was. Until then the routes and the DNS of the
-    /// tunnel lead nowhere.
+    /// Until a transport that stopped without a word is given up, the routes and the DNS of the tunnel lead nowhere.
+    /// When something was sent, which is what a person at the computer does, the drop time gives it up. The system looks
+    /// at it only when it sends again, at growing intervals, so it can take about twice as long. When nothing was sent,
+    /// the keepalive does it.
     static func tcpOptions() -> NWProtocolTCP.Options {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
@@ -44,7 +45,7 @@ final class TLSChannel: PulseStream, @unchecked Sendable {
     func cancel() { connection.cancel() }
     deinit { connection.cancel() }
 
-    private static func classify(_ error: NWError) -> PulseError {
+    static func classify(_ error: NWError) -> PulseError {
         if case .tls = error { return .certificate }
         if case .posix(.ETIMEDOUT) = error { return .timeout }
         return .transport
