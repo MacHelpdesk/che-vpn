@@ -1,9 +1,9 @@
-// swift-tools-version: 6.1
+// swift-tools-version: 6.0
 import PackageDescription
 
 let package = Package(
     name: "che-vpn",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v15)],
     products: [
         .executable(name: "che-vpn", targets: ["CheVPN"]),
         .executable(name: "che-vpn-login", targets: ["CheVPNLogin"]),
@@ -11,10 +11,10 @@ let package = Package(
         .executable(name: "che-vpn-package", targets: ["CheVPNPackage"])
     ],
     dependencies: [
-        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", exact: "0.12.1")
+        .package(url: "https://github.com/PsychQuant/che-mcp-kit-swift.git", .upToNextMinor(from: "0.3.0"))
     ],
     targets: [
-        .target(name: "VPNCore", dependencies: [.product(name: "MCP", package: "swift-sdk")]),
+        .target(name: "VPNCore", dependencies: [.product(name: "CheMCPKit", package: "che-mcp-kit-swift")]),
         .executableTarget(name: "CheVPN", dependencies: ["VPNCore"]),
         .target(name: "LocalChannel"),
         .target(name: "NativePulse", dependencies: ["LocalChannel"]),

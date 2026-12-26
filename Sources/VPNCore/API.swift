@@ -1,5 +1,5 @@
 import Foundation
-import MCP
+import CheMCPKit
 
 extension VPNError {
     var message: String {
@@ -140,9 +140,9 @@ struct Reply: Codable, Sendable {
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         guard let data = try? encoder.encode(self),
             let value = try? JSONDecoder().decode(Value.self, from: data)
-        else { return .init(content: [.text(text: "回覆編碼失敗。", annotations: nil, _meta: nil)], isError: true) }
+        else { return .init(content: [.text("回覆編碼失敗。")], isError: true) }
         return .init(
-            content: [.text(text: String(decoding: data, as: UTF8.self), annotations: nil, _meta: nil)],
+            content: [.text(String(decoding: data, as: UTF8.self))],
             structuredContent: Optional(value), isError: error)
     }
 }

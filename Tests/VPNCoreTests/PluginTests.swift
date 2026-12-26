@@ -481,7 +481,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
 
     // spec-example: claude-code-plugin / computers it does not run on
     @Test(arguments: [
-        ("system_version() { echo 13.7; }", "macOS 14"), ("user_id() { echo 0; }", "系統管理員"),
+        ("system_version() { echo 14.7; }", "macOS 15"), ("user_id() { echo 0; }", "系統管理員"),
         ("wanted_version() { echo '1; rm'; }", "讀不到 plugin 的版本"), ("", "沒有設定家目錄"),
     ])
     func theLauncherStopsBeforeDoingAnything(stub: String, message: String) throws {

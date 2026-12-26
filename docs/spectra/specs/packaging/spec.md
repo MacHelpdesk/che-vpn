@@ -127,6 +127,22 @@ How the programs of Che VPN are put together, checked and installed on this Mac,
 | `check . --products x` | the usage: `check` takes one directory |
 
 ---
+### Requirement: Only the login program reads the keychain
+
+Of the sources of Che VPN, only those of `che-vpn-login` SHALL use the keychain. The check of a layout SHALL refuse a `che-vpn-tunnel` that can read the keychain and a `che-vpn-login` that cannot. It SHALL NOT judge `che-vpn` by what is linked into it: since version 1.0 the MCP library holds code that stores OAuth tokens in the keychain, which `che-vpn` never calls.
+
+#### Scenario: The sources are searched for the keychain
+
+- **WHEN** the sources of every program and library here are searched for the names of the keychain interface and of the token storage of the MCP library
+- **THEN** only the sources of `che-vpn-login` have them
+
+##### Example: names that are searched for
+
+| Name | Where it may be |
+| ---- | --------------- |
+| `SecItem`, `SecKeychain`, `KeychainOAuthTokenStorage` | `Sources/CheVPNLogin` |
+| `_SecItemCopyMatching`, the word that the check of a layout looks for | also `Sources/Packaging/BundleCheck.swift` |
+
 ### Requirement: A release is an archive the launcher accepts
 
 `che-vpn-package release-sign` SHALL refuse programs that are not built for both arm64 and x86_64 before it signs anything, SHALL sign the three programs with the Developer ID of the publisher, each under the name the launcher asks for, with the hardened runtime and a time stamp, and SHALL send nothing away apart from the request for the time stamp. With the identity `-` it signs for this Mac only, so that the step can be tried without the certificate; the steps that follow SHALL refuse such a layout. `release-notarize` SHALL take a copy of the archive that no other step can reach, unpack it and check that the publisher signed each program in it, and only then send this same copy to the notary service; it SHALL stop unless the answer is that it was accepted. `release-finish` SHALL attach the ticket to the application, pack the layout again as `che-vpn-<version>-macos.zip` with `che-vpn` and `Che VPN.app` at its top, and SHALL check that archive as it will be downloaded: its names, that it holds only files and directories, its version, the requirement of the launcher for each program and the notarization of `che-vpn` and of the application, and only then the layout, for which the programs are run. Only an archive that passed SHALL come into `.build/dist`, together with a file `.sha256` that holds its SHA-256 and its name; when the check fails, or the archive cannot take its place there, that directory SHALL hold what it held before; when the sum cannot follow, the archive SHALL be taken away again, and the message SHALL say so when that is not possible either. Nothing that is there SHALL be exchanged: when something has the name of the archive or of its sum already, `release-finish` SHALL refuse before it does anything and name it. So at no moment does a sum lie beside an archive it does not belong to. `release-verify` SHALL do the same check on an archive and a version that it is given; it needs the network, but no certificate. Only one of the three commands SHALL work at a time in a project, because they share a directory; a second one SHALL refuse. The value of an option SHALL be taken as a value also when it looks like an option. The values the maintainer gives to make SHALL reach these commands as they are: neither make nor the shell SHALL read a quote, a `$` or a backquote in them.

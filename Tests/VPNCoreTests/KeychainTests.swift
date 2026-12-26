@@ -1,6 +1,6 @@
 import CryptoKit
 import Foundation
-import MCP
+import CheMCPKit
 import Testing
 
 @testable import VPNCore

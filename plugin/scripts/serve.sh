@@ -445,8 +445,8 @@ main() {
     [ "$PERSON" != / ] && [ -d "$PERSON" ] || fail "沒有設定家目錄。"
     person="$(user_id)" && [ -n "$person" ] || fail "無法確認使用者的帳號。"
     [ "$person" != 0 ] || fail "請不要以系統管理員身分執行。"
-    system="$(system_version 2>/dev/null)" && [[ "$system" =~ ^([0-9]+)(\.|$) ]] && ((BASH_REMATCH[1] >= 14)) ||
-        fail "需要 macOS 14 以上。"
+    system="$(system_version 2>/dev/null)" && [[ "$system" =~ ^([0-9]+)(\.|$) ]] && ((BASH_REMATCH[1] >= 15)) ||
+        fail "需要 macOS 15 以上。"
     wanted="$(wanted_version)" && [[ "$wanted" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "讀不到 plugin 的版本。"
     links_are_ours
     installation_is_private
