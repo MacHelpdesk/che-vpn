@@ -369,6 +369,25 @@ func onlyTheNamesTheLauncherAcceptsAreInARelease(names: [String], accepted: Bool
 }
 
 // spec-example: packaging / a layout that is not complete
+// spectra-scenario: packaging / The sources are searched for the keychain / names that are searched for
+@Test func onlyTheLoginProgramUsesTheKeychain() throws {
+    let sources = repository.appendingPathComponent("Sources")
+    let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: [.isRegularFileKey]))
+    var users = Set<String>(), searched = 0
+    for case let file as URL in files where try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true {
+        // A file that is not text, such as the icon, has no source in it.
+        guard let text = try? String(contentsOf: file, encoding: .utf8) else { continue }
+        searched += 1
+        let name = String(file.path.dropFirst(sources.path.count + 1))
+        let words = name == "Packaging/BundleCheck.swift" ? text.replacingOccurrences(of: "\"_SecItemCopyMatching\"", with: "") : text
+        if ["SecItem", "SecKeychain", "KeychainOAuthTokenStorage"].contains(where: words.contains) {
+            users.insert(String(name.prefix { $0 != "/" }))
+        }
+    }
+    #expect(searched > 20)
+    #expect(users == ["CheVPNLogin"])
+}
+
 @Test func aLayoutWithoutItsProgramsIsRefused() throws {
     let scratch = try Scratch()
     #expect(throws: Refusal("版面檢查沒有通過：缺少執行檔 che-vpn")) { try BundleCheck.run(scratch.url) }

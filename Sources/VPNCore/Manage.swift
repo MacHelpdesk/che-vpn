@@ -1,5 +1,5 @@
 import Foundation
-import MCP
+import CheMCPKit
 
 /// What the add mode of the login program reported, or what became of the program.
 enum AddOutcome: Equatable, Sendable {

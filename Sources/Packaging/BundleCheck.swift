@@ -51,8 +51,12 @@ package enum BundleCheck {
             if program != cli {
                 try need(linked.contains("network.framework") && linked.contains("security.framework"), "\(name) 的系統框架")
             }
-            let imports = try Tool.run("/usr/bin/nm", ["-u", program.path]).text
-            try need(imports.contains("_SecItemCopyMatching") == (program == login), "\(name) 讀取鑰匙圈的範圍")
+            // Not for che-vpn: the MCP library in it can store OAuth tokens in the keychain, although che-vpn never asks
+            // for that. A test checks instead that no source outside the login program uses the keychain.
+            if program != cli {
+                let imports = try Tool.run("/usr/bin/nm", ["-u", program.path]).text
+                try need(imports.contains("_SecItemCopyMatching") == (program == login), "\(name) 讀取鑰匙圈的範圍")
+            }
             if program == cli { try need(!linked.contains("webkit.framework"), "che-vpn 連結了 WebKit") }
             let mode = (try files.attributesOfItem(atPath: program.path)[.posixPermissions] as? NSNumber)?.intValue ?? 0o7777
             try need(mode & 0o6022 == 0, "\(name) 的權限")

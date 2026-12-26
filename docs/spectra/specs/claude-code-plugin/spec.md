@@ -58,7 +58,7 @@ The launcher SHALL read the version of the program at `~/.local/bin/che-vpn`. Wh
 
 | Situation | The message names |
 | --------- | ----------------- |
-| macOS 13.7 | macOS 14 |
+| macOS 14.7 | macOS 15 |
 | the administrator `root` | the administrator |
 | the version of the plugin is not three numbers | the version of the plugin |
 | no home directory is set | the home directory |

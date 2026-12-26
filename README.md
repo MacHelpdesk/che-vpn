@@ -6,7 +6,7 @@
 
 ## 安裝與第一次使用
 
-需要 macOS 14 以上、Swift 6.1 以上、macOS 27 SDK 與 Xcode 命令列工具。首次建置會下載 Swift MCP SDK 與相依套件。
+需要 macOS 15 以上、Swift 6.2.3 以上、macOS 27 SDK 與 Xcode 命令列工具。首次建置會下載 Swift MCP SDK 與相依套件。
 
 ```sh
 make install
