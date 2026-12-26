@@ -4,6 +4,7 @@ import Foundation
 struct AddressRange: Codable, Equatable, Sendable {
     let start: UInt32
     let end: UInt32
+    var span: Range<UInt64> { UInt64(start)..<UInt64(end) + 1 }
 }
 
 extension UInt32 {
@@ -133,28 +134,27 @@ package struct TunnelPlan: Codable, Equatable, Sendable {
         else { throw PulseError.configuration }
     }
 
-    /// Convert server-supplied inclusive ranges to a minimal set of disjoint IPv4 prefixes.
-    /// Ranges use 64-bit exclusive upper bounds so the last IPv4 address cannot wrap to zero.
-    package func routePrefixes() throws -> [String] {
-        try validate()
-        let all = AddressRange(start: 0, end: .max)
-        var ranges = [Range<UInt64>]()
-        let source = (include.isEmpty ? [all] : include).sorted { $0.start < $1.start }
-        for r in source {
-            let lower = UInt64(r.start)
-            let upper = UInt64(r.end) + 1
-            if let last = ranges.last, lower <= last.upperBound {
-                ranges[ranges.count - 1] = last.lowerBound..<max(upper, last.upperBound)
+    /// The same addresses in as few ranges as possible, in order.
+    private static func joined(_ ranges: [Range<UInt64>]) -> [Range<UInt64>] {
+        ranges.sorted { $0.lowerBound < $1.lowerBound }.reduce(into: []) { result, next in
+            if let last = result.last, next.lowerBound <= last.upperBound {
+                result[result.count - 1] = last.lowerBound..<max(next.upperBound, last.upperBound)
             } else {
-                ranges.append(lower..<upper)
+                result.append(next)
             }
         }
+    }
+
+    /// The disjoint ranges that go into the tunnel, in order.
+    /// Ranges use 64-bit exclusive upper bounds so the last IPv4 address cannot wrap to zero.
+    private func routed() -> [Range<UInt64>] {
+        var ranges = Self.joined((include.isEmpty ? [AddressRange(start: 0, end: .max)] : include).map(\.span))
         var skip = exclude
         if let peer { skip.append(AddressRange(start: peer, end: peer)) }
         skip.append(AddressRange(start: 0x7f00_0000, end: 0x7fff_ffff))
         skip.append(AddressRange(start: 0xe000_0000, end: UInt32.max))
         for omit in skip {
-            let hole = UInt64(omit.start)..<(UInt64(omit.end) + 1)
+            let hole = omit.span
             var next = [Range<UInt64>]()
             for r in ranges {
                 guard r.overlaps(hole) else {
@@ -166,8 +166,14 @@ package struct TunnelPlan: Codable, Equatable, Sendable {
             }
             ranges = next
         }
+        return ranges
+    }
+
+    /// Convert server-supplied inclusive ranges to a minimal set of disjoint IPv4 prefixes.
+    package func routePrefixes() throws -> [String] {
+        try validate()
         var result = [String]()
-        for range in ranges {
+        for range in routed() {
             var cursor = range.lowerBound
             while cursor < range.upperBound {
                 let power = min(
@@ -179,6 +185,41 @@ package struct TunnelPlan: Codable, Equatable, Sendable {
         }
         guard !result.isEmpty else { throw PulseError.configuration }
         return result
+    }
+}
+
+/// What is applied to this computer. Its own type, because resuming a session compares what the gateway gives with
+/// what it gave before: that is the `TunnelPlan`, never this one.
+package struct AppliedPlan: Encodable, Sendable {
+    let plan: TunnelPlan
+    package func encode(to encoder: any Encoder) throws { try plan.encode(to: encoder) }
+}
+
+extension TunnelPlan {
+    /// The part of these settings that is in the scope. Nil is the scope of a global connection.
+    package func applied(to scope: [ClosedRange<UInt32>]?) throws -> AppliedPlan {
+        try validate()
+        guard let scope else { return AppliedPlan(plan: self) }
+        // Entries that overlap must not count twice: the privileged program takes a limited number of ranges.
+        let wanted = Self.joined(scope.map { AddressRange(start: $0.lowerBound, end: $0.upperBound).span })
+        var narrow = self
+        // The exclusions of the gateway are taken out here already.
+        narrow.exclude = []
+        narrow.include = routed().flatMap { range in
+            wanted.compactMap { entry in
+                let part = range.clamped(to: entry)
+                return part.isEmpty
+                    ? nil : AddressRange(start: UInt32(part.lowerBound), end: UInt32(part.upperBound - 1))
+            }
+        }
+        // Without this, an empty list would be read as "no ranges given", and that means all traffic.
+        guard !narrow.include.isEmpty else { throw PulseError.outsideScope }
+        // Names are looked up as without the VPN. The servers of the gateway may not even be in the scope.
+        narrow.dns = []
+        narrow.domains = []
+        // The privileged program checks the same. Here it fails before the person is asked to allow it.
+        _ = try narrow.routePrefixes()
+        return AppliedPlan(plan: narrow)
     }
 }
 

@@ -9,6 +9,8 @@ package enum Failure: String, Error, Codable, Sendable {
     /// The gateway ended the session: while data was being transferred, while the session was being resumed,
     /// or during the first tunnel setup after a successful sign-in.
     case sessionTimedOut, sessionReplaced, sessionEnded
+    /// None of the addresses the person limited the connection to is given by the gateway, or the scope cannot be read.
+    case scopeUnavailable
     /// A code the state file holds that this version does not know: another version of Che VPN wrote it
     /// (a newer one while this process was still running, or the one installed before a downgrade).
     /// It is how such a code is reported, never what is stored: `Session.failureCode` keeps the text.
@@ -78,9 +80,11 @@ struct Status: Codable, Sendable {
     var borrows: Int? = nil
     /// Whether the return of the last borrow disconnects. Present together with `borrows`.
     var closesOnReturn: Bool? = nil
+    /// Whether only addresses the person chose go through the VPN. Absent for a global connection. Never which ones.
+    var scope: ScopeState? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id, slot, state, failure, phase, transport, name, borrows
+        case id, slot, state, failure, phase, transport, name, borrows, scope
         case closesOnReturn = "closes_on_return"
         case endedBy = "ended_by"
         case nextAction = "next_action"
@@ -242,7 +246,8 @@ extension Store {
                 gatewayErrorType: failed && (Self.endedSession(current?.failure) || endedBy != nil)
                     ? current?.gatewayErrorType : nil,
                 endedBy: endedBy, name: ProfileName.shown(entry.name),
-                borrows: loan?.ids.count, closesOnReturn: loan?.opened)
+                borrows: loan?.ids.count, closesOnReturn: loan?.opened,
+                scope: entry.scope?.state)
         }
     }
 

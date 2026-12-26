@@ -111,6 +111,7 @@ enum Tunnel {
         case .configuration: return .configurationFailed
         case .unsupported: return .unsupportedGateway
         case .loginRequired: return .loginExpired
+        case .outsideScope: return .scopeUnavailable
         case .cancelled: return .loginCancelled
         case .disconnected, .transport: return .transportError
         case .sessionEnded(let errorType):
@@ -146,6 +147,8 @@ enum Tunnel {
     }
 
     static func begin(_ worker: Worker) async throws -> PulseSession {
+        // Before anyone signs in: with a scope that cannot be read there is nothing to connect.
+        _ = try worker.entry.reach()
         guard try worker.change(.connecting, phase: .eapStart) else { throw CancellationError() }
         let gateway = try Gateway(
             origin: worker.entry.origin.absoluteString, path: worker.entry.url.path(percentEncoded: true))
@@ -258,7 +261,7 @@ enum Tunnel {
         }
     }
 
-    private static func configure(_ channel: Int32, plan: TunnelPlan) throws -> Int32 {
+    private static func configure(_ channel: Int32, plan: AppliedPlan) throws -> Int32 {
         var timeout = timeval(tv_sec: 60, tv_usec: 0)
         guard setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0
         else {
@@ -351,11 +354,13 @@ enum Tunnel {
             }
             guard try worker.change(.connecting, phase: .tunnelSetup) else { throw CancellationError() }
             let plan = try await whileActive(worker, seconds: 30) { try await session.receivePlan() }
+            // Before the authorization: nobody is asked to allow a tunnel that would carry nothing.
+            let applied = try plan.applied(to: worker.entry.reach())
             guard try worker.change(.connecting, phase: .systemApproval) else { throw CancellationError() }
             let channel = try connectHelper()
             defer { close(channel) }
             guard try worker.change(.connecting, phase: .tunnel) else { throw CancellationError() }
-            let device = try configure(channel, plan: plan)
+            let device = try configure(channel, plan: applied)
             var transferError: Error?
             do {
                 try await transfer(worker, initial: session, plan: plan, device: device, channel: channel)

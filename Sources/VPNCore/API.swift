@@ -12,6 +12,8 @@ extension VPNError {
         case .invalidArguments: "工具名稱或參數不符。請使用已設定的 profile_id，切勿傳送帳密。"
         case .unavailable: "目前無法執行操作，請檢查安裝與本機狀態。"
         case .invalidName: "這個名稱無法使用。" + ProfileName.rules
+        case .invalidScope: "這個範圍無法使用，設定沒有變動。" + Scope.rules
+        case .unreadableScope: "這組連線的範圍設定讀不出來，因此不會連線。請重新設定範圍，或設回 global。"
         case .borrowLimit: "這次連線已有 \(Loan.limit) 筆沒有歸還的借用，不再增加。沒有新增借用，連線不變。"
         }
     }
@@ -81,6 +83,7 @@ extension Failure {
         case .sessionTimedOut: "閘道結束了這次連線：工作階段已逾時。請重新連線並登入。"
         case .sessionReplaced: "閘道結束了這次連線：同一個帳號在別處建立了新的連線。重新連線可能中斷另一邊，請先確認。"
         case .sessionEnded: "閘道結束了這次連線。請重新連線並登入。"
+        case .scopeUnavailable: "這組連線只讓本人指定的位址走 VPN，但那些位址都不在閘道提供的範圍內，或範圍設定讀不出來。沒有建立通道。請本人在終端機用 che-vpn scope <識別碼> 查看或修改。"
         case .unrecognized: "這次失敗的原因是另一個版本的 Che VPN 記錄的，目前執行的版本認不得。如果剛升級，請重新啟動 AI 用戶端，讓它改用已安裝的版本；否則請重新連線。"
         }
     }

@@ -4,6 +4,7 @@ import os
 
 enum VPNError: String, Error, Sendable {
     case invalidURL, unsafeStorage, invalidStorage, notFound, busy, invalidArguments, unavailable, invalidName
+    case invalidScope, unreadableScope
     case borrowLimit = "borrow_limit"
 }
 
@@ -159,6 +160,8 @@ package struct Endpoint: Codable, Sendable {
     var selectedProtocol: VPNProtocol?
     /// The name the person gave. Absent for a connection without one.
     package var name: String?
+    /// Which addresses go through the VPN. Absent for a global connection.
+    package var scope: Scope?
     package var transport: VPNProtocol { selectedProtocol ?? .auto }
     package var rememberLogin: Bool { loginPreference == true }
     package var askOnFirstLogin: Bool { loginPreference == nil }
@@ -166,7 +169,7 @@ package struct Endpoint: Codable, Sendable {
     var id: String { Profile.id(for: key.uuidString) }
     package var origin: URL { URL(string: "https://" + url.host! + (url.port.map { ":\($0)" } ?? "") + "/")! }
 
-    private enum CodingKeys: String, CodingKey { case key, loginPreference, selectedProtocol, name, url }
+    private enum CodingKeys: String, CodingKey { case key, loginPreference, selectedProtocol, name, scope, url }
 
     /// Written out for the name: a `name` that is not a text is read as no name. The synthesized form would refuse
     /// the whole file for it, and with it every connection.
@@ -177,6 +180,8 @@ package struct Endpoint: Codable, Sendable {
         selectedProtocol = try values.decodeIfPresent(VPNProtocol.self, forKey: .selectedProtocol)
         url = try values.decode(URL.self, forKey: .url)
         name = (try? values.decodeIfPresent(String.self, forKey: .name)) ?? nil
+        // Any value counts, `null` as well: only a file without the key means global.
+        scope = values.contains(.scope) ? try Scope(from: values.superDecoder(forKey: .scope)) : nil
     }
 
     package init(_ text: String, key: UUID = UUID()) throws {
