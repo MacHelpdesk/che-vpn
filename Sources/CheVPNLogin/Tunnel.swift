@@ -160,11 +160,17 @@ enum Tunnel {
         }
     }
 
+    /// What keeps a connection from starting. Looked at before anything is asked or shown.
+    static func obstacle(_ entry: Endpoint, installed: () -> Bool = check) -> Failure? {
+        // A connection whose scope cannot be read has nothing to connect to, whatever else is wrong.
+        // Not `try?`: it would give the same nil for a global connection.
+        do { _ = try entry.reach() } catch { return .scopeUnavailable }
+        return installed() ? nil : .helperUnavailable
+    }
+
     static func begin(
         _ worker: Worker, open: @escaping @Sendable (Gateway) throws -> PulseSession = { try PulseSession(gateway: $0) }
     ) async throws -> PulseSession {
-        // Before anyone signs in: with a scope that cannot be read there is nothing to connect.
-        _ = try worker.entry.reach()
         guard try worker.change(.connecting, phase: .eapStart) else { throw CancellationError() }
         let gateway = try Gateway(
             origin: worker.entry.origin.absoluteString, path: worker.entry.url.path(percentEncoded: true))
@@ -217,7 +223,7 @@ enum Tunnel {
             guard process.terminationReason == .exit, process.terminationStatus == 0 else { return false }
             if checkVersion {
                 try output.fileHandleForWriting.close()
-                return try output.fileHandleForReading.read(upToCount: 64) == Data("che-vpn/4\n".utf8)
+                return try output.fileHandleForReading.read(upToCount: 64) == Data("che-vpn/5\n".utf8)
             }
             return true
         } catch { return false }

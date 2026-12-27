@@ -75,8 +75,8 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        guard Tunnel.check() else {
-            finish(.failed(.helperUnavailable, established: false))
+        if let obstacle = Tunnel.obstacle(worker.entry) {
+            finish(.failed(obstacle, established: false))
             return
         }
         guard (try? worker.shouldStop()) == false else {

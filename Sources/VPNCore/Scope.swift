@@ -75,6 +75,19 @@ package struct Scope: Codable, Sendable, Equatable {
     /// The addresses and prefixes as the person wrote them. Nil when they cannot be read.
     package var entries: [String]? { blocks?.map(\.text) }
     package var ranges: [ClosedRange<UInt32>]? { blocks?.map { $0.first...$0.last } }
+    /// The addresses, however they were written: in order, and what overlaps or adjoins as one range.
+    private var covered: [ClosedRange<UInt32>]? {
+        ranges?.sorted { $0.lowerBound < $1.lowerBound }.reduce(into: []) { result, next in
+            // The last address the rules accept is far below the largest number.
+            if let last = result.last, next.lowerBound <= last.upperBound + 1 {
+                result[result.count - 1] = last.lowerBound...max(last.upperBound, next.upperBound)
+            } else {
+                result.append(next)
+            }
+        }
+    }
+    /// Never true for a scope that cannot be read: what it covers is not known.
+    func covers(theSameAs other: Scope?) -> Bool { covered != nil && covered == other?.covered }
     var state: ScopeState { blocks == nil ? .unreadable : .limited }
 }
 
@@ -95,19 +108,17 @@ extension Store {
     /// command can change it a moment later.
     @discardableResult
     func setScope(_ id: String, to texts: [String]?) throws -> String {
-        try update { value in
+        try amend { value in
             guard let index = value.endpoints.firstIndex(where: { $0.id == id }) else { throw VPNError.notFound }
             let state = try snapshot(value)[index].state
             guard state == .disconnected || state == .failed else { throw VPNError.busy }
             let scope = try texts.map { try Scope($0) }
             let old = value.endpoints[index].scope
-            // The same addresses are the same scope, however they are written in the file.
-            if (old == nil) != (scope == nil) || old?.entries != scope?.entries {
-                // The last failure can be about the scope that is replaced.
-                if value.session?.id == id { value.session = nil }
-                value.endpoints[index].scope = scope
-            }
-            return try Self.text(of: scope)
+            if old == nil && scope == nil || old?.covers(theSameAs: scope) == true { return (try Self.text(of: old), false) }
+            // The last failure can be about the scope that is replaced.
+            if value.session?.id == id { value.session = nil }
+            value.endpoints[index].scope = scope
+            return (try Self.text(of: scope), true)
         }
     }
 

@@ -266,6 +266,9 @@ package struct Store: Sendable {
     let directory: URL
     /// The largest state file that is read.
     static let largest = 262_144
+    /// How large settings may make the file. The rest is for the state of a session, which has to be written always:
+    /// a connection is ended through it.
+    static let settings = 245_760
     package static var local: Store {
         Store(
             directory: URL.applicationSupportDirectory.appending(path: "che-vpn", directoryHint: .isDirectory))
@@ -307,10 +310,9 @@ package struct Store: Sendable {
         return value
     }
 
-    private func save(_ value: Registry) throws {
+    private func save(_ value: Registry, settingsGrew: Bool) throws {
         let data = try JSONEncoder().encode(value)
-        // What could not be read back must not take the place of what can.
-        guard data.count <= Self.largest else { throw VPNError.storageFull }
+        guard !settingsGrew || data.count <= Self.settings else { throw VPNError.storageFull }
         let tmp = directory.appendingPathComponent("state-\(UUID().uuidString).tmp")
         let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw VPNError.unsafeStorage }
@@ -331,12 +333,20 @@ package struct Store: Sendable {
     }
 
     func update<T>(_ operation: (inout Registry) throws -> T) throws -> T {
+        try amend { (try operation(&$0), true) }
+    }
+
+    /// `operation` also says whether it changed anything. When it did not, the file is not touched.
+    func amend<T>(_ operation: (inout Registry) throws -> (T, Bool)) throws -> T {
         try prepare()
         let lock = try Lease(directory.appendingPathComponent("control.lock"))
         return try withExtendedLifetime(lock) {
             var value = try load()
-            let result = try operation(&value)
-            try save(value)
+            let before = try JSONEncoder().encode(value.endpoints).count
+            let (result, changed) = try operation(&value)
+            if changed {
+                try save(value, settingsGrew: JSONEncoder().encode(value.endpoints).count > before)
+            }
             return result
         }
     }

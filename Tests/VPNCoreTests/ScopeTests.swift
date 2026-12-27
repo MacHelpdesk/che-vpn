@@ -13,8 +13,12 @@ private func scratch() -> (Store, URL) {
     return (Store(directory: folder), folder)
 }
 
-private func scopes(_ store: Store) throws -> [String]? {
-    try #require(store.read().endpoints.first).scope?.entries
+/// What the state file holds, as it is written there.
+private func scopes(_ store: Store, _ index: Int = 0) throws -> [String]? {
+    let file = try Data(contentsOf: store.directory.appendingPathComponent("state.json"))
+    let whole = try #require(JSONSerialization.jsonObject(with: file) as? [String: Any])
+    let entry = try #require((whole["endpoints"] as? [[String: Any]])?[index])
+    return try entry["scope"].map { try #require($0 as? [String]) }
 }
 
 // spectra-scenario: connection-scope / Texts are offered as a scope
@@ -238,20 +242,36 @@ private func scopes(_ store: Store) throws -> [String]? {
     #expect(unread.out.isEmpty && unread.status == 1 && unread.err.contains("讀不出來"))
 }
 
-@Test func theSameScopeChangesNothing() throws {
-    let (store, folder) = scratch()
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let id = try store.add("https://vpn.example.org/").id
-    // As another program could have written it: the same address in two forms.
-    let written = Scope(stored: .array([.string("192.0.2.10/32"), .string("192.0.2.10")]))
-    try store.update { value in
-        value.endpoints[0].scope = written
-        value.session = Session(id: id, run: UUID(), created: Date(), state: .failed, failure: .timeout)
+// spectra-scenario: connection-scope / The same addresses are set again
+// spectra-scenario: connection-scope / The same addresses are set again / scopes that cover the same addresses
+@Test func theSameAddressesAreTheSameScope() throws {
+    // What the file holds, what is set, and what is shown.
+    let rows: [([String], [String], String)] = [
+        (["192.0.2.10/32", "192.0.2.10"], ["192.0.2.10"], "192.0.2.10"),
+        (["192.0.2.10", "198.51.100.0/24"], ["198.51.100.0/24", "192.0.2.10"], "192.0.2.10\n198.51.100.0/24"),
+        (["198.51.100.0/24"], ["198.51.100.0/25", "198.51.100.128/25"], "198.51.100.0/24"),
+        (["198.51.100.0/24"], ["198.51.100.0/24", "198.51.100.7"], "198.51.100.0/24"),
+    ]
+    for (held, offered, shown) in rows {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let id = try store.add("https://vpn.example.org/").id
+        try store.update { value in
+            value.endpoints[0].scope = Scope(stored: .array(held.map { .string($0) }))
+            value.session = Session(id: id, run: UUID(), created: Date(), state: .failed, failure: .timeout)
+        }
+        // With a space at the end, a file that is written again is seen.
+        let file = folder.appendingPathComponent("state.json")
+        try Data((String(decoding: try Data(contentsOf: file), as: UTF8.self) + " ").utf8).write(to: file)
+        let before = try Data(contentsOf: file)
+        #expect(try store.setScope(id, to: offered) == shown)
+        #expect(try Data(contentsOf: file) == before, "\(offered)")
+        #expect(try store.status(id).failure == .timeout)
+        #expect(try store.scopeText(id) == shown)
+        // One address less is another scope.
+        try store.setScope(id, to: ["198.51.100.0/25"])
+        #expect(try store.status(id).state == .disconnected)
     }
-    #expect(try store.scopeText(id) == "192.0.2.10")
-    #expect(try store.setScope(id, to: ["192.0.2.10"]) == "192.0.2.10")
-    #expect(try store.status(id).failure == .timeout)
-    #expect(try store.read().endpoints[0].scope == written)
 }
 
 @Test func settingAScopeAnswersWithWhatWasSet() throws {
@@ -262,28 +282,62 @@ private func scopes(_ store: Store) throws -> [String]? {
     #expect(try store.setScope(id, to: nil) == "global")
 }
 
+/// Fills the state file with a scope that cannot be read, up to `room` bytes below `limit`.
+private func fill(_ store: Store, to limit: Int, room: Int = 0) throws {
+    let file = store.directory.appendingPathComponent("state.json")
+    func write(_ count: Int) throws {
+        let whole = try #require(
+            JSONSerialization.jsonObject(with: Data(contentsOf: file), options: [.mutableContainers]) as? NSMutableDictionary)
+        let entry = try #require((whole["endpoints"] as? [NSMutableDictionary])?.first)
+        entry["scope"] = String(repeating: "x", count: count)
+        try JSONSerialization.data(withJSONObject: whole).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+    try write(0)
+    try write(limit - room - (try Data(contentsOf: file)).count)
+    try #require(try Data(contentsOf: file).count == limit - room)
+}
+
 // spectra-scenario: connection-scope / A write would make the file too large
 // spectra-scenario: connection-scope / A write would make the file too large / size of the state file
-@Test func aWriteThatCouldNotBeReadBackIsRefused() throws {
+@Test func settingsThatGrowTooLargeAreRefused() throws {
     for (room, fits) in [(300, true), (0, false)] {
         let (store, folder) = scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
         let first = try store.add("https://vpn.example.org/").id
         let second = try store.add("https://other.example.org/").id
+        _ = try store.named(first, "Laboratory")
+        try fill(store, to: Store.settings, room: room)
         let file = folder.appendingPathComponent("state.json")
-        func size() throws -> Int { try Data(contentsOf: file).count }
-        try store.update { $0.endpoints[0].scope = Scope(stored: .string("")) }
-        let filler = Store.largest - (try size()) - room
-        try store.update { $0.endpoints[0].scope = Scope(stored: .string(String(repeating: "x", count: filler))) }
-        #expect(try size() == Store.largest - room)
         let before = try Data(contentsOf: file)
         if fits {
             try store.setScope(second, to: ["192.0.2.10"])
+            #expect(try scopes(store, 1) == ["192.0.2.10"])
         } else {
             #expect(throws: VPNError.storageFull) { try store.setScope(second, to: ["192.0.2.10"]) }
-            #expect(throws: VPNError.storageFull) { try store.named(first, "Lab") }
             #expect(try Data(contentsOf: file) == before)
+            // What makes the settings smaller is always done.
+            _ = try store.named(first, "Lab")
+            #expect(try store.status(first).name == "Lab")
         }
         #expect(try store.read().endpoints.count == 2)
     }
+}
+
+// spectra-scenario: connection-scope / A connection is ended while the file is full
+// spectra-scenario: connection-scope / A connection is ended while the file is full / a session in a full file
+@Test func aFullFileDoesNotKeepAConnectionUp() throws {
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    _ = try store.add("https://vpn.example.org/")
+    let id = try store.add("https://other.example.org/").id
+    try fill(store, to: Store.settings)
+    let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+    #expect(try worker.change(.connected))
+    #expect(try store.status(id).state == .connected)
+    #expect(try store.request(.disconnect, id: id).status.state == .disconnecting)
+    #expect(try worker.shouldStop())
+    #expect(try worker.change(.failed, failure: .networkCleanup, gatewayErrorType: 4_294_967_295, endedBy: .sessionReplaced))
+    #expect(try store.status(id).state == .failed)
+    #expect(try store.status(id).failure == .networkCleanup)
 }

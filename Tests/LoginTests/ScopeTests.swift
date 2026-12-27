@@ -3,18 +3,20 @@ import Darwin
 import Foundation
 import LocalChannel
 import Testing
-import os
 
 @testable import CheVPNLogin
 @testable import NativePulse
 @testable import VPNCore
 
-/// The tunnel program, as a thread at the other end of the channel. It takes the settings the way the real one does
-/// and applies them with the real lease; only the commands of the system are written down instead of run.
+/// The tunnel program, as a thread at the other end of the channel: the real receiver and the real lease. Only the
+/// commands of the system are written down instead of run.
 private final class Helper: @unchecked Sendable {
     private let lock = NSLock()
     private var log = [String]()
     private var asked = 0
+    /// Prefixes another interface has.
+    private let held: Set<String>
+    init(held: Set<String> = []) { self.held = held }
     var events: [String] { lock.withLock { log } }
     var authorizations: Int { lock.withLock { asked } }
     func note(_ event: String) { lock.withLock { log.append(event) } }
@@ -24,6 +26,7 @@ private final class Helper: @unchecked Sendable {
         init(_ helper: Helper) { self.helper = helper }
         func address(_ plan: TunnelPlan) throws {}
         func add(_ prefix: String) throws -> Bool {
+            if helper.held.contains(prefix) { return false }
             helper.note("add " + prefix)
             return true
         }
@@ -39,25 +42,11 @@ private final class Helper: @unchecked Sendable {
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw POSIXError(.EIO) }
         let far = pair[1]
         Thread.detachNewThread {
-            defer { close(far) }
-            var bytes = [CChar](repeating: 0, count: 32769)
-            let count = cv_receive_frame(far, &bytes, bytes.count)
-            let json = bytes.withUnsafeBytes { Data($0.prefix(max(0, Int(count)))) }
-            let lease = NetworkLease(Link(self))
             // What the sign-in program takes as an interface is a datagram socket, as the real one is.
             let device = socket(AF_UNIX, SOCK_DGRAM, 0)
-            defer { close(device) }
-            do {
-                let plan = try JSONDecoder().decode(TunnelPlan.self, from: json)
-                try plan.validate()
-                try lease.install(plan)
-                guard cv_pass_interface(far, device) == 0 else { return }
-                NetworkControl.attend(far, lease: lease)
-            } catch {
-                self.note("refused")
-                var answer = UInt8(ascii: "N")
-                _ = send(far, &answer, 1, 0)
-            }
+            if NetworkControl.serve(far, open: { (Link(self), device) }) != 0 { self.note("refused") }
+            close(device)
+            close(far)
         }
         return pair[0]
     }
@@ -110,11 +99,11 @@ private func scratch() -> (Store, URL) {
 }
 
 /// Runs a connection from the settings of the gateway to its end. Returns what the tunnel program did.
-private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0) async throws -> (Helper, Line, Result<TunnelEvent, any Error>) {
+private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0, held: Set<String> = []) async throws -> (Helper, Line, Result<TunnelEvent, any Error>) {
     let (store, folder) = scratch()
     defer { try? FileManager.default.removeItem(at: folder) }
     let worker = try attached(store, scope: scope)
-    let helper = Helper()
+    let helper = Helper(held: held)
     let line = Line(helper, losses: losses)
     do {
         let event = try await Tunnel.run(worker, session: line, plan: plan, authorize: helper.authorize)
@@ -192,19 +181,35 @@ private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0) asyn
     #expect(many.events.filter { $0.hasPrefix("add ") }.count > 256)
     #expect(!many.events.contains("add 10.0.0.1/32"))
 
-    // Every second prefix of 256 addresses loses its first and last address: 14 routes each.
-    let wide = (0..<100).map { index -> AddressRange in
-        let first = UInt32(0x0a00_0000) + UInt32(index) * 512
-        return AddressRange(start: first + 1, end: first + 254)
+    // Prefixes of 65536 addresses without the first and the last one take 30 routes each; the last range takes 4.
+    var wide = (0..<34).map { index -> AddressRange in
+        let first = UInt32(0x0a00_0000) + UInt32(index) << 17
+        return AddressRange(start: first + 1, end: first + 65534)
     }
+    wide.append(AddressRange(start: 0x0af0_0001, end: 0x0af0_000f))
+    let (full, _, applied) = try await connect(gateway(wide), scope: ["10.0.0.0/8"])
+    #expect(try applied.get() == .disconnected)
+    #expect(full.authorizations == 1 && full.events.filter { $0.hasPrefix("add ") }.count == 1024)
+
+    wide.append(AddressRange(start: 0x0af1_0001, end: 0x0af1_0001))
     let (none, _, refused) = try await connect(gateway(wide), scope: ["10.0.0.0/8"])
-    #expect(none.authorizations == 0)
+    #expect(none.authorizations == 0 && none.events.isEmpty)
     #expect(throws: PulseError.configuration) { try refused.get() }
+}
+
+/// The mark of a limited connection arrives at the tunnel program: without it, this would look connected.
+@Test func aLimitedConnectionWithoutARouteIsNotConnected() async throws {
+    let (helper, _, result) = try await connect(gateway(), scope: ["192.0.2.10"], held: ["192.0.2.10/32"])
+    #expect(throws: Failure.configurationFailed) { try result.get() }
+    #expect(helper.events == ["refused"])
+    let (_, _, global) = try await connect(
+        gateway([AddressRange(start: 0xc633_6400, end: 0xc633_64ff)]), scope: nil, held: ["198.51.100.0/24"])
+    #expect(try global.get() == .disconnected)
 }
 
 // spectra-scenario: connection-scope / The sign-in program starts
 // spectra-scenario: connection-scope / The sign-in program starts / start by scope
-@Test func onlyAConnectionWhoseScopeCanBeReadContactsTheGateway() async throws {
+@Test func onlyAConnectionWhoseScopeCanBeReadStarts() async throws {
     struct Reached: Error {}
     for (scope, goesOn) in [(nil, true), (try Scope(["192.0.2.10"]), true), (Scope(stored: .array([])), false)] as [(Scope?, Bool)] {
         let (store, folder) = scratch()
@@ -212,19 +217,11 @@ private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0) asyn
         let id = try store.add("https://vpn.example.org/").id
         try store.update { $0.endpoints[0].scope = scope }
         let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
-        let reached = OSAllocatedUnfairLock(initialState: 0)
-        func start() async throws {
-            _ = try await Tunnel.begin(worker) { _ in
-                reached.withLock { $0 += 1 }
-                throw Reached()
-            }
-        }
-        if goesOn {
-            await #expect(throws: Reached.self) { try await start() }
-            #expect(try store.status(id).phase == .eapStart)
-        } else {
-            await #expect(throws: Failure.scopeUnavailable) { try await start() }
-        }
-        #expect(reached.withLock { $0 } == (goesOn ? 1 : 0))
+        // The first thing the sign-in program does. A missing tunnel program does not hide the scope.
+        #expect(Tunnel.obstacle(worker.entry) { true } == (goesOn ? nil : .scopeUnavailable))
+        #expect(Tunnel.obstacle(worker.entry) { false } == (goesOn ? .helperUnavailable : .scopeUnavailable))
+        guard goesOn else { continue }
+        await #expect(throws: Reached.self) { _ = try await Tunnel.begin(worker) { _ in throw Reached() } }
+        #expect(try store.status(id).phase == .eapStart)
     }
 }

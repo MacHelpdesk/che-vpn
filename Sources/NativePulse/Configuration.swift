@@ -25,8 +25,8 @@ package struct TunnelPlan: Codable, Equatable, Sendable {
     var peer: UInt32?
     /// Set in what is applied for a connection the person limited. Absent in what a gateway gives.
     var limited: Bool?
-    /// More than a gateway can give (its format counts them in one byte) and a scope of 32 entries can make of that.
-    static let ranges = 512
+    /// A gateway counts its ranges in one byte. A scope of 32 entries can make a few more of them.
+    private var most: Int { limited == true ? 512 : 255 }
     /// Search suffixes do not make a default-route VPN split DNS.
     var dnsMatches: [String] {
         if include.isEmpty { return [""] }
@@ -124,7 +124,9 @@ package struct TunnelPlan: Codable, Equatable, Sendable {
     package func validate() throws {
         guard address.unicast, (576...9000).contains(mtu), mask.nonzeroBitCount == (~mask).leadingZeroBitCount,
             dns.count <= 8, domains.count <= 16, dns.allSatisfy(\.unicast),
-            include.count + exclude.count <= Self.ranges,
+            include.count + exclude.count <= most,
+            // No ranges would mean all traffic, and the DNS of the gateway is not for a limited connection.
+            limited != true || (!include.isEmpty && dns.isEmpty && domains.isEmpty),
             (include + exclude).allSatisfy({ $0.start <= $0.end }),
             domains.allSatisfy({ domain in
                 !domain.isEmpty && domain.utf8.count <= 253

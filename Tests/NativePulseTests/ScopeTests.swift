@@ -184,3 +184,18 @@ private final class Shared: LinkBackend {
         }
     }
 }
+
+/// Only narrowed settings may have more ranges than a gateway can send, and they always name some.
+@Test func theLimitsOfAGlobalConnectionStay() throws {
+    let single = (0..<256).map { range(0x0a00_0000 + $0 * 2, 0x0a00_0000 + $0 * 2) }
+    try gateway(Array(single.prefix(255))).validate()
+    #expect(throws: PulseError.configuration) { try gateway(single).validate() }
+    var narrowed = gateway(single)
+    narrowed.limited = true
+    #expect(throws: PulseError.configuration, "with DNS") { try narrowed.validate() }
+    narrowed.dns = []
+    narrowed.domains = []
+    try narrowed.validate()
+    narrowed.include = []
+    #expect(throws: PulseError.configuration, "all traffic") { try narrowed.validate() }
+}
