@@ -69,13 +69,28 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var loginStart = ContinuousClock.now
     private var reminder = LoginReminder()
 
-    init(_ worker: Worker) {
+    /// What a test replaces: the look at the tunnel program, a dialog, and the end of the program.
+    private let installed: () -> Bool
+    private let show: (NSAlert) -> NSApplication.ModalResponse
+    private let quit: () -> Void
+
+    init(
+        _ worker: Worker, installed: @escaping () -> Bool = { Tunnel.check() },
+        show: @escaping (NSAlert) -> NSApplication.ModalResponse = {
+            NSApp.activate()
+            return $0.runModal()
+        },
+        quit: @escaping () -> Void = { NSApp.terminate(nil) }
+    ) {
         self.worker = worker
+        self.installed = installed
+        self.show = show
+        self.quit = quit
         gate = LoginGate(endpoint: worker.entry)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if let obstacle = Tunnel.obstacle(worker.entry) {
+        if let obstacle = Tunnel.obstacle(worker.entry, installed: installed) {
             finish(.failed(obstacle, established: false))
             return
         }
@@ -100,8 +115,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             prompt.addButton(withTitle: "不要記住")
             prompt.addButton(withTitle: "記住登入")
             prompt.addButton(withTitle: "取消連線").keyEquivalent = "\u{1b}"
-            NSApp.activate()
-            let response = prompt.runModal()
+            let response = show(prompt)
             guard !ending, response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else {
                 finish(.disconnected)
                 return
@@ -369,12 +383,11 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             alert.messageText = report.title
             alert.informativeText = report.text + "\n\n診斷代碼  " + report.diagnostic
             alert.addButton(withTitle: "好")
-            NSApp.activate()
-            alert.runModal()
+            _ = show(alert)
         } else {
             _ = try? worker.change(.disconnected)
         }
-        NSApp.terminate(nil)
+        quit()
     }
 
     func webView(

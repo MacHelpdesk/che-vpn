@@ -62,6 +62,9 @@ package struct Scope: Codable, Sendable, Equatable {
 
     package func encode(to encoder: any Encoder) throws { try stored.encode(to: encoder) }
 
+    /// Without repeated entries. A value that cannot be read becomes `null`, which cannot be read either.
+    func legible() -> Scope { Scope(stored: blocks.map { .array($0.map { .string($0.text) }) } ?? .null) }
+
     /// Nil when the stored value is not one the rules accept.
     private var blocks: [Block]? {
         guard case .array(let items) = stored else { return nil }

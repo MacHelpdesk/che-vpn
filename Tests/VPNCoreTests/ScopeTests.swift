@@ -282,44 +282,53 @@ private func scopes(_ store: Store, _ index: Int = 0) throws -> [String]? {
     #expect(try store.setScope(id, to: nil) == "global")
 }
 
-/// Fills the state file with a scope that cannot be read, up to `room` bytes below `limit`.
-private func fill(_ store: Store, to limit: Int, room: Int = 0) throws {
-    let file = store.directory.appendingPathComponent("state.json")
-    func write(_ count: Int) throws {
-        let whole = try #require(
-            JSONSerialization.jsonObject(with: Data(contentsOf: file), options: [.mutableContainers]) as? NSMutableDictionary)
-        let entry = try #require((whole["endpoints"] as? [NSMutableDictionary])?.first)
-        entry["scope"] = String(repeating: "x", count: count)
-        try JSONSerialization.data(withJSONObject: whole).write(to: file)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+/// Writes a state file as another program could: `scope` is put in as it is, for the first connection.
+private func plant(_ store: Store, scope: String, name: String? = nil, failure: String? = nil) throws -> [String] {
+    let ids = try ["https://vpn.example.org/", "https://other.example.org/"].map { try store.add($0).id }
+    try store.update { value in
+        value.endpoints[0].scope = Scope(stored: .string("PLACE"))
+        value.endpoints[1].name = name
+        if let failure {
+            value.session = Session(id: ids[1], run: UUID(), created: Date(), state: .failed, failure: .timeout)
+            value.session?.failureCode = failure
+        }
     }
-    try write(0)
-    try write(limit - room - (try Data(contentsOf: file)).count)
-    try #require(try Data(contentsOf: file).count == limit - room)
+    let file = store.directory.appendingPathComponent("state.json")
+    let text = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+    try Data(text.replacingOccurrences(of: "\"PLACE\"", with: scope).utf8).write(to: file)
+    return ids
+}
+
+private func size(_ store: Store) throws -> Int {
+    try Data(contentsOf: store.directory.appendingPathComponent("state.json")).count
 }
 
 // spectra-scenario: connection-scope / A write would make the file too large
-// spectra-scenario: connection-scope / A write would make the file too large / size of the state file
-@Test func settingsThatGrowTooLargeAreRefused() throws {
-    for (room, fits) in [(300, true), (0, false)] {
+// spectra-scenario: connection-scope / A write would make the file too large / what a full file holds
+@Test func aWriteThatDoesNotFitLeavesOutWhatCannotBeRead() throws {
+    let slashes = "\"" + String(repeating: "/", count: 262_144 - 800) + "\""
+    let numbers = "[" + Array(repeating: "1e15", count: 50_000).joined(separator: ",") + "]"
+    let repeated = "[" + Array(repeating: "\"192.0.2.10\"", count: 20_000).joined(separator: ",") + "]"
+    // The stored scope, and the scope after a write that needs more room.
+    for (scope, state, shown) in [
+        (slashes, .unreadable, nil), (numbers, .unreadable, nil), (repeated, .limited, "192.0.2.10"),
+    ] as [(String, ScopeState, String?)] {
         let (store, folder) = scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let first = try store.add("https://vpn.example.org/").id
-        let second = try store.add("https://other.example.org/").id
-        _ = try store.named(first, "Laboratory")
-        try fill(store, to: Store.settings, room: room)
-        let file = folder.appendingPathComponent("state.json")
-        let before = try Data(contentsOf: file)
-        if fits {
-            try store.setScope(second, to: ["192.0.2.10"])
-            #expect(try scopes(store, 1) == ["192.0.2.10"])
+        let ids = try plant(store, scope: scope, name: " \u{1}Lab", failure: "codeFromANewerVersion")
+        #expect(try store.status(ids[0]).scope == state)
+        // More than what is left of the file, by what the rules accept.
+        let texts = (1...32).map { "192.0.2.\($0)" }
+        try store.setScope(ids[1], to: texts)
+        _ = try store.named(ids[1], String(repeating: "名", count: 40))
+        #expect(try size(store) <= Store.largest)
+        #expect(try store.status(ids[0]).scope == state)
+        if let shown {
+            #expect(try store.scopeText(ids[0]) == shown)
         } else {
-            #expect(throws: VPNError.storageFull) { try store.setScope(second, to: ["192.0.2.10"]) }
-            #expect(try Data(contentsOf: file) == before)
-            // What makes the settings smaller is always done.
-            _ = try store.named(first, "Lab")
-            #expect(try store.status(first).name == "Lab")
+            #expect(throws: VPNError.unreadableScope) { try store.scopeText(ids[0]) }
         }
+        #expect(try store.scopeText(ids[1]) == texts.joined(separator: "\n"))
         #expect(try store.read().endpoints.count == 2)
     }
 }
@@ -329,9 +338,15 @@ private func fill(_ store: Store, to limit: Int, room: Int = 0) throws {
 @Test func aFullFileDoesNotKeepAConnectionUp() throws {
     let (store, folder) = scratch()
     defer { try? FileManager.default.removeItem(at: folder) }
-    _ = try store.add("https://vpn.example.org/")
-    let id = try store.add("https://other.example.org/").id
-    try fill(store, to: Store.settings)
+    let id = try plant(store, scope: "\"" + String(repeating: "/", count: 200_000) + "\"")[1]
+    // Exactly as large as what is read.
+    let file = folder.appendingPathComponent("state.json")
+    try Data(
+        String(decoding: try Data(contentsOf: file), as: UTF8.self).replacingOccurrences(
+            of: "\"" + String(repeating: "/", count: 200_000) + "\"",
+            with: "\"" + String(repeating: "/", count: 200_000 + Store.largest - (try size(store))) + "\"").utf8
+    ).write(to: file)
+    #expect(try size(store) == Store.largest)
     let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
     #expect(try worker.change(.connected))
     #expect(try store.status(id).state == .connected)
@@ -340,4 +355,86 @@ private func fill(_ store: Store, to limit: Int, room: Int = 0) throws {
     #expect(try worker.change(.failed, failure: .networkCleanup, gatewayErrorType: 4_294_967_295, endedBy: .sessionReplaced))
     #expect(try store.status(id).state == .failed)
     #expect(try store.status(id).failure == .networkCleanup)
+    #expect(try store.status(id).endedBy == .sessionReplaced)
+}
+
+/// What the rules accept always fits: the largest of everything, for as many connections as there can be.
+@Test func theLargestSettingsFit() throws {
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    // 80 code points of four bytes each: letters outside the first plane with a mark outside it.
+    let name = String(repeating: "\u{20000}\u{1D165}", count: 40)
+    #expect(name.utf8.count == 320 && ProfileName.shown(name) != nil)
+    let scope = try Scope((0..<32).map { "223.255.\(200 + $0).128/25" })
+    let host = "https://vpn.example.org:65535/"
+    let path = String(repeating: "a/", count: (2048 - host.count - 4) / 2)
+    try store.update { value in
+        for index in 0..<64 {
+            var entry = try Endpoint(host + path + String(format: "%04d", index))
+            entry.name = name
+            entry.scope = scope
+            entry.loginPreference = false
+            entry.selectedProtocol = .pulse
+            value.endpoints.append(entry)
+        }
+    }
+    let id = try #require(try store.read().endpoints.last?.id)
+    let run = try #require(try store.request(.connect, id: id, borrowing: true).launch)
+    try store.update { $0.session?.loan = Loan(opened: true, ids: (0..<Loan.limit).map { _ in Loan.identifier() }) }
+    #expect(try store.completeCheck(run, failure: nil))
+    let worker = try store.attach(run)
+    #expect(try worker.change(.failed, failure: .networkCleanup, gatewayErrorType: .max, endedBy: .sessionReplaced))
+    #expect(try size(store) <= Store.largest)
+    let kept = try store.read()
+    #expect(kept.endpoints.count == 64 && kept.endpoints.allSatisfy { $0.scope == scope && $0.name == name })
+}
+
+private struct Seeded: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state &+= 0x9e37_79b9_7f4a_7c15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xbf58_476d_1ce4_e5b9
+        z = (z ^ (z >> 27)) &* 0x94d0_49bb_1331_11eb
+        return z ^ (z >> 31)
+    }
+}
+
+/// Whatever a readable file holds, every write leaves a readable one, and no unreadable scope becomes global.
+@Test func everyReadableFileStaysReadable() throws {
+    let pieces = ["/", "\\/", "\\u0001", "\\n", "é", "漢", "x", "\\\"", "\u{2028}", "\\ud83d\\ude00"]
+    let numbers = ["1e15", "1", "-0", "1.5", "1e300", "0.1", "null", "true", "[]", "{}", "\"/\""]
+    for seed in UInt64(1)...30 {
+        var random = Seeded(state: seed)
+        let room = Int.random(in: 1000...260_000, using: &random)
+        var scope = ""
+        if Bool.random(using: &random) {
+            let piece = [pieces.randomElement(using: &random)!, pieces.randomElement(using: &random)!].joined()
+            scope = "\"" + String(repeating: piece, count: room / piece.utf8.count) + "\""
+        } else {
+            let piece = numbers.randomElement(using: &random)! + "," + numbers.randomElement(using: &random)!
+            scope = "[" + Array(repeating: piece, count: room / (piece.utf8.count + 1)).joined(separator: ",") + "]"
+        }
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let failure = "code" + String(repeating: "/", count: Int.random(in: 0...500, using: &random))
+        let input: Comment = "seed \(seed), scope of \(scope.utf8.count) bytes that starts with \(scope.prefix(24))"
+        do {
+            let ids = try plant(store, scope: scope, failure: failure)
+            #expect(try size(store) <= Store.largest, input)
+            #expect(try store.status(ids[0]).scope == .unreadable, input)
+            for _ in 0..<2 {
+                switch Int.random(in: 0..<4, using: &random) {
+                case 0: 
+                    let index = Int.random(in: 0...1, using: &random)
+                    _ = try store.named(ids[index], "Lab \(index)")
+                case 1: try store.setScope(ids[1], to: ["192.0.2.10"])
+                case 2: try store.setProtocol(ids[1], to: .pulse)
+                default: try store.setScope(ids[1], to: nil)
+                }
+                #expect(try size(store) <= Store.largest, input)
+                #expect(try store.status(ids[0]).scope == .unreadable, input)
+            }
+        } catch { Issue.record(error, input) }
+    }
 }

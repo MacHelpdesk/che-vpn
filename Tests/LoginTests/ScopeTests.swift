@@ -1,3 +1,4 @@
+import AppKit
 import CheMCPKit
 import Darwin
 import Foundation
@@ -20,6 +21,9 @@ private final class Helper: @unchecked Sendable {
     var events: [String] { lock.withLock { log } }
     var authorizations: Int { lock.withLock { asked } }
     func note(_ event: String) { lock.withLock { log.append(event) } }
+    private let done = DispatchSemaphore(value: 0)
+    /// Waits for the thread: it writes its last lines after the other end was answered.
+    func ended() -> Bool { authorizations == 0 || done.wait(timeout: .now() + 10) == .success }
 
     private final class Link: LinkBackend {
         let helper: Helper
@@ -47,6 +51,7 @@ private final class Helper: @unchecked Sendable {
             if NetworkControl.serve(far, open: { (Link(self), device) }) != 0 { self.note("refused") }
             close(device)
             close(far)
+            self.done.signal()
         }
         return pair[0]
     }
@@ -99,16 +104,16 @@ private func scratch() -> (Store, URL) {
 }
 
 /// Runs a connection from the settings of the gateway to its end. Returns what the tunnel program did.
-private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0, held: Set<String> = []) async throws -> (Helper, Line, Result<TunnelEvent, any Error>) {
+private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0, held: Set<String> = []) async throws -> (Helper, Line, TunnelEvent) {
     let (store, folder) = scratch()
     defer { try? FileManager.default.removeItem(at: folder) }
     let worker = try attached(store, scope: scope)
     let helper = Helper(held: held)
     let line = Line(helper, losses: losses)
-    do {
-        let event = try await Tunnel.run(worker, session: line, plan: plan, authorize: helper.authorize)
-        return (helper, line, .success(event))
-    } catch { return (helper, line, .failure(error)) }
+    let event = await Tunnel.run(worker, session: line, plan: plan, authorize: helper.authorize)
+    let ended = await Task.detached { helper.ended() }.value
+    #expect(ended)
+    return (helper, line, event)
 }
 
 // spectra-scenario: connection-scope / The settings of the gateway are narrowed
@@ -136,11 +141,10 @@ private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0, held
         guard let routes else {
             // Nobody was asked to allow anything.
             #expect(helper.authorizations == 0 && helper.events.isEmpty, "\(scope)")
-            #expect(throws: PulseError.outsideScope, "\(scope)") { try result.get() }
-            #expect(Tunnel.failure(PulseError.outsideScope) == .scopeUnavailable)
+            #expect(result == .failed(.scopeUnavailable, established: false), "\(scope)")
             continue
         }
-        #expect(try result.get() == .disconnected)
+        #expect(result == .disconnected)
         #expect(
             helper.events == routes.map { "add " + $0 } + ["carry"] + routes.reversed().map { "remove " + $0 }, "\(scope)")
         #expect(helper.authorizations == 1)
@@ -149,7 +153,7 @@ private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0, held
 
 @Test func aGlobalConnectionIsAppliedWithItsDNS() async throws {
     let (helper, _, result) = try await connect(gateway([AddressRange(start: 0xc633_6400, end: 0xc633_64ff)]), scope: nil)
-    #expect(try result.get() == .disconnected)
+    #expect(result == .disconnected)
     #expect(helper.events == ["add 198.51.100.0/24", "DNS", "carry", "no DNS", "remove 198.51.100.0/24"])
 }
 
@@ -158,7 +162,7 @@ private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0, held
 @Test func aScopeIsTheSameAfterALoss() async throws {
     let plan = gateway()
     let (helper, line, result) = try await connect(plan, scope: ["192.0.2.10"], losses: 1)
-    #expect(try result.get() == .disconnected)
+    #expect(result == .disconnected)
     #expect(
         helper.events == [
             "add 192.0.2.10/32", "carry", "remove 192.0.2.10/32", "resume", "add 192.0.2.10/32", "carry",
@@ -177,7 +181,7 @@ private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0, held
         return AddressRange(start: address, end: address)
     }
     let (many, _, result) = try await connect(gateway([], holes), scope: ["10.0.0.0/8"])
-    #expect(try result.get() == .disconnected)
+    #expect(result == .disconnected)
     #expect(many.events.filter { $0.hasPrefix("add ") }.count > 256)
     #expect(!many.events.contains("add 10.0.0.1/32"))
 
@@ -188,40 +192,83 @@ private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0, held
     }
     wide.append(AddressRange(start: 0x0af0_0001, end: 0x0af0_000f))
     let (full, _, applied) = try await connect(gateway(wide), scope: ["10.0.0.0/8"])
-    #expect(try applied.get() == .disconnected)
+    #expect(applied == .disconnected)
     #expect(full.authorizations == 1 && full.events.filter { $0.hasPrefix("add ") }.count == 1024)
 
     wide.append(AddressRange(start: 0x0af1_0001, end: 0x0af1_0001))
     let (none, _, refused) = try await connect(gateway(wide), scope: ["10.0.0.0/8"])
     #expect(none.authorizations == 0 && none.events.isEmpty)
-    #expect(throws: PulseError.configuration) { try refused.get() }
+    #expect(refused == .failed(.configurationFailed, established: false))
 }
 
 /// The mark of a limited connection arrives at the tunnel program: without it, this would look connected.
 @Test func aLimitedConnectionWithoutARouteIsNotConnected() async throws {
     let (helper, _, result) = try await connect(gateway(), scope: ["192.0.2.10"], held: ["192.0.2.10/32"])
-    #expect(throws: Failure.configurationFailed) { try result.get() }
+    #expect(result == .failed(.configurationFailed, established: false))
     #expect(helper.events == ["refused"])
     let (_, _, global) = try await connect(
         gateway([AddressRange(start: 0xc633_6400, end: 0xc633_64ff)]), scope: nil, held: ["198.51.100.0/24"])
-    #expect(try global.get() == .disconnected)
+    #expect(global == .disconnected)
 }
 
 // spectra-scenario: connection-scope / The sign-in program starts
 // spectra-scenario: connection-scope / The sign-in program starts / start by scope
-@Test func onlyAConnectionWhoseScopeCanBeReadStarts() async throws {
-    struct Reached: Error {}
-    for (scope, goesOn) in [(nil, true), (try Scope(["192.0.2.10"]), true), (Scope(stored: .array([])), false)] as [(Scope?, Bool)] {
+@MainActor
+@Test func onlyAConnectionWhoseScopeCanBeReadStarts() throws {
+    let limited = try Scope(["192.0.2.10"])
+    let unreadable = Scope(stored: .array([]))
+    // The scope, whether the tunnel program is there, and the failure (nil: goes on).
+    let rows: [(Scope?, Bool, Failure?)] = [
+        (nil, true, nil), (limited, true, nil), (unreadable, true, .scopeUnavailable),
+        (nil, false, .helperUnavailable), (limited, false, .helperUnavailable), (unreadable, false, .scopeUnavailable),
+    ]
+    for (scope, there, failure) in rows {
         let (store, folder) = scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
         let id = try store.add("https://vpn.example.org/").id
         try store.update { $0.endpoints[0].scope = scope }
         let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
-        // The first thing the sign-in program does. A missing tunnel program does not hide the scope.
-        #expect(Tunnel.obstacle(worker.entry) { true } == (goesOn ? nil : .scopeUnavailable))
-        #expect(Tunnel.obstacle(worker.entry) { false } == (goesOn ? .helperUnavailable : .scopeUnavailable))
-        guard goesOn else { continue }
-        await #expect(throws: Reached.self) { _ = try await Tunnel.begin(worker) { _ in throw Reached() } }
-        #expect(try store.status(id).phase == .eapStart)
+        // The next thing after the checks is whether the person has cancelled. That ends the start here, before a
+        // window opens.
+        if failure == nil { _ = try store.request(.disconnect, id: id) }
+        var looked = 0
+        var alerts = [String]()
+        var ends = 0
+        let controller = LoginController(
+            worker,
+            installed: {
+                looked += 1
+                return there
+            },
+            show: {
+                alerts.append($0.messageText)
+                return .alertFirstButtonReturn
+            }, quit: { ends += 1 })
+        controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        let status = try store.status(id)
+        #expect(status.failure == failure && status.state == (failure == nil ? .disconnected : .failed))
+        #expect(looked == (failure == .scopeUnavailable ? 0 : 1))
+        // Only the report of the failure: the person was not asked about the sign-in.
+        #expect(alerts.count == (failure == nil ? 0 : 1) && !alerts.contains { $0.contains("記住") })
+        #expect(ends == 1)
+    }
+}
+
+// spectra-scenario: connection-scope / The sign-in program looks for the tunnel program
+// spectra-scenario: connection-scope / The sign-in program looks for the tunnel program / answers of a tunnel program
+@Test func onlyATunnelProgramThatTakesTheSameSettingsIsUsed() throws {
+    let products = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent(".build/debug")
+    #expect(Tunnel.check(products.appendingPathComponent("che-vpn-tunnel")))
+    let (_, folder) = scratch()
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let program = folder.appendingPathComponent("tunnel")
+    #expect(!Tunnel.check(program))
+    for (answer, used) in [("che-vpn/5", true), ("che-vpn/4", false), ("", false)] {
+        try Data("#!/bin/sh\necho '\(answer)'\n".utf8).write(to: program)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: program.path)
+        #expect(Tunnel.check(program) == used, "\(answer)")
     }
 }

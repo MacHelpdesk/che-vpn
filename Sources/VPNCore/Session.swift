@@ -259,6 +259,18 @@ extension Store {
         return registry.endpoints.first { $0.id == active.id && active.transport == $0.transport }
     }
 
+    /// Ends a start whose scope cannot be read. Nothing is asked of the gateway or of the person for it.
+    func refuseUnreadable(_ run: UUID) throws {
+        try amend { value in
+            guard let current = value.session, current.run == run, !current.attached, current.state == .connecting,
+                let entry = value.endpoints.first(where: { $0.id == current.id }), entry.scope?.state == .unreadable
+            else { return ((), false) }
+            value.session?.state = .failed
+            value.session?.failure = .scopeUnavailable
+            return ((), true)
+        }
+    }
+
     /// Only the owner of an outstanding Pulse request may enable the login window.
     func completeCheck(_ run: UUID, failure: Failure?, now: Date = Date()) throws -> Bool {
         try update { value in

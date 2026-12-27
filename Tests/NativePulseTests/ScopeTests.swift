@@ -183,6 +183,15 @@ private final class Shared: LinkBackend {
             #expect(later.added.isEmpty)
         }
     }
+    // The person chose both: a prefix that is free when the network comes back is applied then.
+    let link = Shared(held: [two])
+    let lease = NetworkLease(link)
+    try lease.install(limited)
+    #expect(link.added == [one])
+    lease.withdraw()
+    link.held = []
+    try lease.restore()
+    #expect(link.added == [one, two])
 }
 
 /// Only narrowed settings may have more ranges than a gateway can send, and they always name some.

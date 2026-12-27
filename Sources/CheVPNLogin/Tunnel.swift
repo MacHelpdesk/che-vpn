@@ -161,7 +161,7 @@ enum Tunnel {
     }
 
     /// What keeps a connection from starting. Looked at before anything is asked or shown.
-    static func obstacle(_ entry: Endpoint, installed: () -> Bool = check) -> Failure? {
+    static func obstacle(_ entry: Endpoint, installed: () -> Bool) -> Failure? {
         // A connection whose scope cannot be read has nothing to connect to, whatever else is wrong.
         // Not `try?`: it would give the same nil for a global connection.
         do { _ = try entry.reach() } catch { return .scopeUnavailable }
@@ -229,9 +229,10 @@ enum Tunnel {
         } catch { return false }
     }
 
-    static func check() -> Bool {
-        guard let helper else { return false }
-        return run(helper, ["--check"], checkVersion: true)
+    /// Whether the tunnel program is there and takes the settings this program gives.
+    static func check(_ program: URL? = helper) -> Bool {
+        guard let program else { return false }
+        return run(program, ["--check"], checkVersion: true)
     }
 
     private static func connectHelper() throws -> Int32 {
@@ -369,22 +370,24 @@ enum Tunnel {
     }
 
     /// From the settings the gateway gave to the end of the session. `authorize` asks the person to allow the tunnel
-    /// program and gives the channel to it. Throws when a step before the transfer fails.
+    /// program and gives the channel to it.
     static func run(
         _ worker: Worker, session: some Carrier, plan: TunnelPlan, authorize: () throws -> Int32
-    ) async throws -> TunnelEvent {
-        // Before the authorization: nobody is asked to allow a tunnel that would carry nothing.
-        let applied = try plan.applied(to: worker.entry.reach())
-        guard try worker.change(.connecting, phase: .systemApproval) else { throw CancellationError() }
-        let channel = try authorize()
-        defer { close(channel) }
-        guard try worker.change(.connecting, phase: .tunnel) else { throw CancellationError() }
-        let device = try configure(channel, plan: applied)
-        var transferError: Error?
+    ) async -> TunnelEvent {
         do {
-            try await transfer(worker, initial: session, plan: plan, device: device, channel: channel)
-        } catch { transferError = error }
-        return conclude(transferError: transferError, restored: shutdownLink(channel, device: device))
+            // Before the authorization: nobody is asked to allow a tunnel that would carry nothing.
+            let applied = try plan.applied(to: worker.entry.reach())
+            guard try worker.change(.connecting, phase: .systemApproval) else { throw CancellationError() }
+            let channel = try authorize()
+            defer { close(channel) }
+            guard try worker.change(.connecting, phase: .tunnel) else { throw CancellationError() }
+            let device = try configure(channel, plan: applied)
+            var transferError: Error?
+            do {
+                try await transfer(worker, initial: session, plan: plan, device: device, channel: channel)
+            } catch { transferError = error }
+            return conclude(transferError: transferError, restored: shutdownLink(channel, device: device))
+        } catch { return abandon(setupError: error) }
     }
 
     static func runSession(_ worker: Worker, session: PulseSession, grant: Data) async -> TunnelEvent {
@@ -395,7 +398,7 @@ enum Tunnel {
             }
             guard try worker.change(.connecting, phase: .tunnelSetup) else { throw CancellationError() }
             let plan = try await whileActive(worker, seconds: 30) { try await session.receivePlan() }
-            return try await run(worker, session: session, plan: plan, authorize: connectHelper)
+            return await run(worker, session: session, plan: plan, authorize: connectHelper)
         } catch { return abandon(setupError: error) }
     }
 }

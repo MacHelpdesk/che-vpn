@@ -4,7 +4,7 @@ import os
 
 enum VPNError: String, Error, Sendable {
     case invalidURL, unsafeStorage, invalidStorage, notFound, busy, invalidArguments, unavailable, invalidName
-    case invalidScope, unreadableScope, storageFull
+    case invalidScope, unreadableScope
     case borrowLimit = "borrow_limit"
 }
 
@@ -219,6 +219,19 @@ package struct Endpoint: Codable, Sendable {
 struct Registry: Codable, Sendable {
     var endpoints: [Endpoint] = []
     var session: Session?
+
+    /// Only what this version reads. Each such value has a largest length, and 64 connections of the largest fit in the
+    /// state file. What another program wrote has none, and is kept only while there is room for it.
+    func legible() -> Registry {
+        var value = self
+        for index in value.endpoints.indices {
+            value.endpoints[index].name = ProfileName.shown(value.endpoints[index].name)
+            value.endpoints[index].scope = value.endpoints[index].scope?.legible()
+        }
+        value.session?.failure = session?.failure
+        value.session?.endedCode = session?.endedBy?.rawValue
+        return value
+    }
 }
 
 /// Advisory locks are per-open-file. A crashed worker automatically loses its lease.
@@ -266,9 +279,6 @@ package struct Store: Sendable {
     let directory: URL
     /// The largest state file that is read.
     static let largest = 262_144
-    /// How large settings may make the file. The rest is for the state of a session, which has to be written always:
-    /// a connection is ended through it.
-    static let settings = 245_760
     package static var local: Store {
         Store(
             directory: URL.applicationSupportDirectory.appending(path: "che-vpn", directoryHint: .isDirectory))
@@ -310,9 +320,18 @@ package struct Store: Sendable {
         return value
     }
 
-    private func save(_ value: Registry, settingsGrew: Bool) throws {
-        let data = try JSONEncoder().encode(value)
-        guard !settingsGrew || data.count <= Self.settings else { throw VPNError.storageFull }
+    /// The bytes of the state file, never more than are read. No write is refused for its size, because a connection is
+    /// ended through a write as well.
+    private static func encoded(_ value: Registry) throws -> Data {
+        let encoder = JSONEncoder()
+        // As short as what was read: an address is mostly slashes at worst.
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let data = try encoder.encode(value)
+        return data.count <= largest ? data : try encoder.encode(value.legible())
+    }
+
+    private func save(_ value: Registry) throws {
+        let data = try Self.encoded(value)
         let tmp = directory.appendingPathComponent("state-\(UUID().uuidString).tmp")
         let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw VPNError.unsafeStorage }
@@ -342,11 +361,8 @@ package struct Store: Sendable {
         let lock = try Lease(directory.appendingPathComponent("control.lock"))
         return try withExtendedLifetime(lock) {
             var value = try load()
-            let before = try JSONEncoder().encode(value.endpoints).count
             let (result, changed) = try operation(&value)
-            if changed {
-                try save(value, settingsGrew: JSONEncoder().encode(value.endpoints).count > before)
-            }
+            if changed { try save(value) }
             return result
         }
     }
