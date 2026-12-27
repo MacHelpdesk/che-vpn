@@ -43,7 +43,7 @@ A stored connection SHALL have a scope. A connection without a stored scope SHAL
 ---
 ### Requirement: A stored scope that cannot be read is never taken for global
 
-The scope SHALL be stored under the key `scope` of its connection as a list of texts, and the key SHALL be absent for a global connection. A state file without the key SHALL be read as before. A stored value under that key that is not a list the rules accept SHALL be reported as `unreadable`, SHALL leave the file and every connection readable, and SHALL be kept as it is when the file is written for another reason. Setting a scope or `global` SHALL replace it.
+The scope SHALL be stored under the key `scope` of its connection as a list of texts, and the key SHALL be absent for a global connection. A state file without the key SHALL be read as before. A stored value under that key that is not a list the rules accept SHALL be reported as `unreadable`, SHALL leave the file and every connection readable, and SHALL be kept as it is when the file is written for another reason. Setting a scope or `global` SHALL replace it. An entry that a stored list holds more than once SHALL be shown once.
 
 #### Scenario: The state file is read
 
@@ -66,7 +66,7 @@ The scope SHALL be stored under the key `scope` of its connection as a list of t
 ---
 ### Requirement: The scope is changed only while the connection is not in use
 
-Setting a scope or `global` SHALL be refused as busy unless the connection is disconnected or failed. A change SHALL clear the last failure of that connection; setting the same scope again SHALL change nothing. The scope SHALL survive every other write of the state file.
+Setting a scope or `global` SHALL be refused as busy unless the connection is disconnected or failed, also when the offered text would be refused by the rules. A change SHALL clear the last failure of that connection; setting the same scope again SHALL change nothing, also when the file holds the same addresses written differently. The scope SHALL survive every other write of the state file.
 
 #### Scenario: A scope is set in each state
 
@@ -88,9 +88,13 @@ Setting a scope or `global` SHALL be refused as busy unless the connection is di
 ---
 ### Requirement: A scope only narrows what the gateway gives
 
-With a limited scope the program SHALL apply only addresses that are in the scope and in the ranges the gateway gives, and that the gateway does not exclude. It SHALL NOT apply the DNS servers or the search domains of the gateway. The address and the MTU of the tunnel SHALL stay those of the gateway. For a global connection the settings of the gateway SHALL be applied unchanged.
+With a limited scope the program SHALL apply only addresses that are in the scope and in the ranges the gateway gives, and that the gateway does not exclude. It SHALL NOT apply the DNS servers or the search domains of the gateway, and SHALL leave the DNS settings of the computer as they are. Queries to a DNS server of the computer that is itself in the scope go through the VPN like all traffic to that address; the documents SHALL say so. The address and the MTU of the tunnel SHALL stay those of the gateway. For a global connection the settings of the gateway SHALL be applied unchanged.
 
-When no address is left, the connection SHALL fail with `scopeUnavailable` before the person is asked to authorize the network change. An empty result SHALL NOT be applied as "no ranges", which means all traffic.
+When no address is left, the connection SHALL fail with `scopeUnavailable` before the person is asked to authorize the network change. A result that needs more than 1024 routes SHALL fail with `configurationFailed`, also before that authorization. Every other result SHALL be applied, however many ranges it has.
+
+A prefix that another interface already holds is left to it, as for a global connection. When that is so for every prefix of a limited connection, the set-up or the restoration SHALL fail with `configurationFailed`: a limited connection without a route is not connected.
+
+An empty result SHALL NOT be applied as "no ranges", which means all traffic.
 
 #### Scenario: The settings of the gateway are narrowed
 
@@ -123,6 +127,31 @@ When no address is left, the connection SHALL fail with `scopeUnavailable` befor
 | connected | `192.0.2.10/32` | not applied |
 | the transport is lost | none | not applied |
 | resumed | `192.0.2.10/32` | not applied |
+
+#### Scenario: The result is larger than what can be applied
+
+- **WHEN** the narrowed settings have the size of the Example
+- **THEN** they are applied, or the connection fails as the Example says and the person is not asked to authorize anything
+
+##### Example: size of a narrowed result
+
+| Narrowed result | Result |
+| --------------- | ------ |
+| 256 ranges, from a gateway that excludes 255 single addresses of `10.0.0.0/8` | applied |
+| more than 1024 routes, from 100 ranges of 254 addresses | `configurationFailed` |
+
+#### Scenario: Other interfaces hold the prefixes of the scope
+
+- **WHEN** a limited connection is set up, or its network is restored, and other interfaces hold the prefixes of the Example
+- **THEN** the result is the one of the Example
+
+##### Example: prefixes held by other interfaces
+
+| Connection | Held by other interfaces | Result |
+| ---------- | ------------------------ | ------ |
+| limited, two prefixes | one of them | the other one is applied |
+| limited, two prefixes | both | `configurationFailed` |
+| global, one prefix | that one | set up, as before |
 
 ---
 ### Requirement: A connection whose scope cannot be used does not start
@@ -162,7 +191,7 @@ The status of a connection SHALL have the field `scope` with the value `limited`
 ---
 ### Requirement: The terminal command scope shows and changes the scope
 
-`che-vpn scope ID` SHALL print `global`, or the entries of the scope one per line. `che-vpn scope ID global` SHALL make the connection global, and `che-vpn scope ID ADDRESS...` SHALL set the entries. After a change the command SHALL print the new scope in the same form. A refused text SHALL be answered on standard error with the rules, without repeating the text.
+`che-vpn scope ID` SHALL print `global`, or the entries of the scope one per line. `che-vpn scope ID global` SHALL make the connection global, and `che-vpn scope ID ADDRESS...` SHALL set the entries. After a change the command SHALL print the scope it has set in the same form, also when another command changes it a moment later. A refused text SHALL be answered on standard error with the rules, without repeating the text.
 
 #### Scenario: The command is run on a temporary profile
 
@@ -182,3 +211,20 @@ The status of a connection SHALL have the field `scope` with the value `limited`
 | `scope ID` | `global` | 0 |
 | `scope` | nothing | 1 |
 | `scope` with an identifier that is not configured | nothing | 1 |
+
+---
+### Requirement: The state file is never written larger than it is read
+
+A state file of more than 262144 bytes is not read. A write that would make the file larger SHALL be refused, and the file SHALL stay as it was.
+
+#### Scenario: A write would make the file too large
+
+- **WHEN** a scope is set in a state file of the size of the Example
+- **THEN** the write is done or refused as the Example says, and every connection stays readable
+
+##### Example: size of the state file
+
+| Size before | Setting `192.0.2.10` | File after |
+| ----------- | -------------------- | ---------- |
+| 300 bytes below the limit | done | holds the scope |
+| at the limit | refused | unchanged |
