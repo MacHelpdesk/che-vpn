@@ -85,7 +85,7 @@ Codex 的註冊不受影響，兩邊可以同時使用同一份安裝。停用�
 | `che-vpn protocol ID auto` | 直接在登入程序中啟動原生 Pulse 交握，略去額外的預先檢查 |
 | `che-vpn remove ID` | 移除本機設定和相對應的網站資料。已儲存的鑰匙圈項目保留 |
 | `che-vpn rename ID 名稱` | 替這組連線取一個名稱，`list` 與 `status` 會顯示它。名稱含空白時請加引號；名稱給 `""` 時清除，不給名稱時不做任何事並回報錯誤 |
-| `che-vpn scope ID` | 查看哪些位址走 VPN。沒有縮小時顯示 `global` |
+| `che-vpn scope ID` | 查看存下的範圍。沒有縮小時顯示 `global` |
 | `che-vpn scope ID 位址…` | 只讓指定的位址走 VPN，見〈連線範圍〉 |
 | `che-vpn scope ID global` | 改回照閘道的設定，不縮小 |
 
