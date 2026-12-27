@@ -43,7 +43,7 @@ A stored connection SHALL have a scope. A connection without a stored scope SHAL
 ---
 ### Requirement: A stored scope that cannot be read is never taken for global
 
-The scope SHALL be stored under the key `scope` of its connection as a list of texts, and the key SHALL be absent for a global connection. A state file without the key SHALL be read as before. A stored value under that key that is not a list the rules accept SHALL be reported as `unreadable`, SHALL leave the file and every connection readable, and SHALL be kept as it is when the file is written for another reason, unless the file would then be larger than what is read. Setting a scope or `global` SHALL replace it. An entry that a stored list holds more than once SHALL be shown once.
+The scope SHALL be stored under the key `scope` of its connection as a list of texts, and the key SHALL be absent for a global connection. A state file without the key SHALL be read as before. A stored value under that key that is not a list the rules accept SHALL be reported as `unreadable`, SHALL leave the file and every connection readable as long as the file is JSON that the JSON reader of the system accepts (it refuses a file whose values are nested hundreds of levels deep, under any key), and SHALL be kept as it is when the file is written for another reason, unless the file would then be larger than what is read. Setting a scope or `global` SHALL replace it. An entry that a stored list holds more than once SHALL be shown once.
 
 #### Scenario: The state file is read
 
@@ -254,7 +254,7 @@ The status of a connection SHALL have the field `scope` with the value `limited`
 ---
 ### Requirement: The terminal command scope shows and changes the scope
 
-`che-vpn scope ID` SHALL print `global`, or the entries of the scope one per line. `che-vpn scope ID global` SHALL make the connection global, and `che-vpn scope ID ADDRESS...` SHALL set the entries. After a change the command SHALL print the scope it has set in the same form, also when another command changes it a moment later. A refused text SHALL be answered on standard error with the rules, without repeating the text.
+`che-vpn scope ID` SHALL print `global`, or the stored entries of the scope one per line, whether the gateway gives them or not. For a scope that cannot be read it SHALL print nothing on standard output, say on standard error how to set the scope again, and end with the exit status 1. `che-vpn scope ID global` SHALL make the connection global, and `che-vpn scope ID ADDRESS...` SHALL set the entries. After a change the command SHALL print the scope it has set in the same form, also when another command changes it a moment later. A refused text SHALL be answered on standard error with the rules, without repeating the text.
 
 #### Scenario: The command is run on a temporary profile
 
@@ -278,7 +278,7 @@ The status of a connection SHALL have the field `scope` with the value `limited`
 ---
 ### Requirement: The state file is never written larger than it is read
 
-A state file of more than 262144 bytes is not read. No write SHALL be refused for the size of the file, because a connection is ended through a write as well. A write whose file would be larger than what is read SHALL leave out what this version cannot read, and nothing else: a scope that cannot be read becomes `null`, which is still `unreadable` and never global; the repeated entries of a scope, and a name that is not shown, are left out; a failure code this version does not know becomes `unrecognized`; a stored reason for the end of a session that is not one of those shown is left out. Everything else has a largest length, and 64 connections of the largest settings SHALL fit.
+A state file of more than 262144 bytes is not read. No write SHALL be refused for the size of the file, because a connection is ended through a write as well. A write whose file would be larger than what is read SHALL leave out what this version cannot read, and nothing else: a scope that cannot be read becomes `null`, which is still `unreadable` and never global; the repeated entries of a scope, and a name that is not shown, are left out, and the entries that stay are not rewritten; a failure code this version does not know becomes `unrecognized`; a stored reason for the end of a session that is not one of those shown is left out. Everything else has a largest length, and 64 connections of the largest settings SHALL fit.
 
 #### Scenario: A write would make the file too large
 
@@ -291,11 +291,11 @@ A state file of more than 262144 bytes is not read. No write SHALL be refused fo
 | ------------ | --------------- |
 | a text of slashes | `unreadable` |
 | a list of numbers `1e15` | `unreadable` |
-| a list that repeats `192.0.2.10` | `192.0.2.10`, once in the file |
+| a list that repeats `192.0.2.10/32` and ends with `192.0.2.10` | `192.0.2.10/32`, once in the file |
 
 #### Scenario: A connection is ended while the file is full
 
-- **WHEN** the state file has 262144 bytes before a session starts, and the steps of the Example follow
+- **WHEN** the state file has 262144 bytes before a session starts and again before its end is requested, and the steps of the Example follow
 - **THEN** each step is written
 
 ##### Example: a session in a full file
@@ -309,7 +309,7 @@ A state file of more than 262144 bytes is not read. No write SHALL be refused fo
 ---
 ### Requirement: The sign-in program uses only a tunnel program that takes its settings
 
-The tunnel program SHALL answer `--check` with `che-vpn/` and the number of the form of the settings it takes, which is 5 since the settings say whether a connection is limited. Before the person signs in, the sign-in program SHALL ask for that answer, and with any other one, or none within 10 seconds, the connection SHALL fail with `helperUnavailable`.
+The tunnel program SHALL answer `--check` with `che-vpn/` and the number of the form of the settings it takes, which is 5 since the settings say whether a connection is limited. Before the person signs in, the sign-in program SHALL ask for that answer, and with any other one, or none within 10 seconds, or a program that has not ended by then, the connection SHALL fail with `helperUnavailable`.
 
 The tunnel program can be replaced after that. Therefore the settings SHALL carry the number, in a form in which a program that knows only an earlier form finds no settings. The tunnel program SHALL refuse settings without its number, before it changes anything; the connection then fails with `configurationFailed`.
 
