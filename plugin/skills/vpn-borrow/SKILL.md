@@ -12,7 +12,7 @@ description: 某個步驟需要機構的 VPN 時，用 che-vpn 借用那條連�
 只問「有沒有連、連的是哪個」時，用 `vpn_list` 與 `vpn_others` 回答就結束，不要借用。有步驟需要機構網路時才往下做。
 
 1. `vpn_list` 找出那個機構的連線。連線有名稱時看名稱；沒有名稱、或看不出是哪個機構時問本人。清單是空的就告訴本人，不要自己新增。
-2. 看狀態。已連上（`connected`）就直接借；已中斷（`disconnected`）時照下面的「先問」。狀態的 `scope` 是 `limited` 時，只有本人指定的位址走 VPN：抓全文這類依機構 IP 判斷的步驟多半沒有用，先告訴本人，由本人決定；`unreadable` 時這組連線不會連上，也告訴本人。範圍只有本人能在終端機改。
+2. 看狀態。已連上（`connected`）就直接借；已中斷（`disconnected`）時照下面的「先問」。狀態的 `scope` 是 `limited` 時照常借用，但只有本人指定的位址走 VPN；抓全文這類依機構 IP 判斷的步驟沒有成功時，把這件事告訴本人。`unreadable` 時這組連線不會連上。範圍只有本人能在終端機改。
 3. `vpn_borrow`，記下回覆的 `borrow_id`。
    - `borrowed`：已經可以用。
    - `borrow_pending`：用 `vpn_wait` 帶 `borrow_id` 等 `connected`；狀態的 `next_action` 是 `finish_login`、`choose_preference` 或 `approve_network` 時，請本人在視窗完成。一次最多等 45 秒，可以再等，不要重複借。回 `borrow_gone` 表示那一次連線已經不在，這時的連線不是借到的，要用就重新借。
