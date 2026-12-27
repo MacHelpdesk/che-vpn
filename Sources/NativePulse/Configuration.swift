@@ -198,7 +198,27 @@ package struct TunnelPlan: Codable, Equatable, Sendable {
 /// what it gave before: that is the `TunnelPlan`, never this one.
 package struct AppliedPlan: Encodable, Sendable {
     let plan: TunnelPlan
-    package func encode(to encoder: any Encoder) throws { try plan.encode(to: encoder) }
+    package func encode(to encoder: any Encoder) throws {
+        try TunnelSettings(form: TunnelSettings.form, plan: plan).encode(to: encoder)
+    }
+}
+
+/// What the tunnel program is given. The number is in it because the program can be replaced between the look at its
+/// version and its start: a program that knows another form finds no settings here that it could apply.
+package struct TunnelSettings: Codable, Sendable {
+    /// Another number whenever a program that knows only the form before would apply the settings wrongly.
+    package static let form = 5
+    /// What the tunnel program answers when it is asked for its version.
+    package static let answer = "che-vpn/\(form)"
+    let form: Int
+    let plan: TunnelPlan
+
+    static func read(_ data: Data) throws -> TunnelPlan {
+        let settings = try JSONDecoder().decode(Self.self, from: data)
+        guard settings.form == form else { throw PulseError.configuration }
+        try settings.plan.validate()
+        return settings.plan
+    }
 }
 
 extension TunnelPlan {

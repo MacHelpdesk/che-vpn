@@ -43,13 +43,13 @@ private func gateway(_ include: [AddressRange], _ exclude: [AddressRange] = []) 
             #expect(throws: PulseError.outsideScope, "\(scope)") { try given.applied(to: scope) }
             continue
         }
-        let applied = try given.applied(to: scope).plan
+        let settings = try given.applied(to: scope)
+        let applied = settings.plan
         #expect(try applied.routePrefixes() == routes, "\(scope)")
         #expect(applied.dns.isEmpty && applied.domains.isEmpty)
         #expect(applied.address == given.address && applied.mtu == given.mtu && applied.peer == given.peer)
         // The privileged program gets it as text and checks it again.
-        let received = try JSONDecoder().decode(TunnelPlan.self, from: JSONEncoder().encode(applied))
-        try received.validate()
+        let received = try TunnelSettings.read(JSONEncoder().encode(settings))
         #expect(received == applied)
     }
 }
@@ -149,8 +149,7 @@ private final class Shared: LinkBackend {
     func removeDNS() {}
 }
 
-// spectra-scenario: connection-scope / Other interfaces hold the prefixes of the scope
-// spectra-scenario: connection-scope / Other interfaces hold the prefixes of the scope / prefixes held by other interfaces
+/// The same rows as the lease sees them, with a global connection next to the limited one.
 @Test func aLimitedConnectionNeedsARouteOfItsOwn() throws {
     let one = "192.0.2.10/32"
     let two = "198.51.100.0/24"
@@ -207,4 +206,18 @@ private final class Shared: LinkBackend {
     try narrowed.validate()
     narrowed.include = []
     #expect(throws: PulseError.configuration, "all traffic") { try narrowed.validate() }
+}
+
+// spectra-scenario: connection-scope / The tunnel program is given settings
+// spectra-scenario: connection-scope / The tunnel program is given settings / forms of the settings
+@Test func onlySettingsOfTheSameFormAreApplied() throws {
+    let limited = try gateway([]).applied(to: [host])
+    let given = try JSONEncoder().encode(limited)
+    #expect(try TunnelSettings.read(given) == limited.plan)
+    let plan = String(decoding: try JSONEncoder().encode(limited.plan), as: UTF8.self)
+    for (settings, why) in [("{\"form\":4,\"plan\":\(plan)}", "another number"), (plan, "the form before")] {
+        #expect(throws: (any Error).self, "\(why)") { try TunnelSettings.read(Data(settings.utf8)) }
+    }
+    // A program that knows the form before does not find settings in what is given now.
+    #expect(throws: DecodingError.self) { try JSONDecoder().decode(TunnelPlan.self, from: given) }
 }

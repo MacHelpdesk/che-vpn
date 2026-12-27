@@ -209,30 +209,34 @@ enum Tunnel {
             .deletingLastPathComponent().appendingPathComponent("che-vpn-tunnel")
     }
 
-    private static func run(_ url: URL, _ arguments: [String], checkVersion: Bool = false) -> Bool {
+    /// Whether the tunnel program is there and takes the settings this program gives. `patience` is in seconds.
+    static func check(_ program: URL? = helper, patience: Double = 10) -> Bool {
+        guard let program else { return false }
         let process = Process()
-        process.executableURL = url
-        process.arguments = arguments
+        process.executableURL = program
+        process.arguments = ["--check"]
         process.standardInput = FileHandle.nullDevice
         let output = Pipe()
-        process.standardOutput = checkVersion ? output.fileHandleForWriting : FileHandle.nullDevice
+        process.standardOutput = output.fileHandleForWriting
         process.standardError = FileHandle.nullDevice
         do {
             try process.run()
-            process.waitUntilExit()
-            guard process.terminationReason == .exit, process.terminationStatus == 0 else { return false }
-            if checkVersion {
-                try output.fileHandleForWriting.close()
-                return try output.fileHandleForReading.read(upToCount: 64) == Data("che-vpn/5\n".utf8)
+            let late = DispatchWorkItem { process.terminate() }
+            DispatchQueue.global().asyncAfter(deadline: .now() + patience, execute: late)
+            defer { late.cancel() }
+            try output.fileHandleForWriting.close()
+            // Read before the end is waited for: a program that writes more than this would wait for a reader.
+            var answer = Data()
+            while answer.count < 64, let more = try output.fileHandleForReading.read(upToCount: 64 - answer.count),
+                !more.isEmpty
+            {
+                answer.append(more)
             }
-            return true
+            try output.fileHandleForReading.close()
+            process.waitUntilExit()
+            return process.terminationReason == .exit && process.terminationStatus == 0
+                && answer == Data((TunnelSettings.answer + "\n").utf8)
         } catch { return false }
-    }
-
-    /// Whether the tunnel program is there and takes the settings this program gives.
-    static func check(_ program: URL? = helper) -> Bool {
-        guard let program else { return false }
-        return run(program, ["--check"], checkVersion: true)
     }
 
     private static func connectHelper() throws -> Int32 {

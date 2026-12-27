@@ -178,8 +178,7 @@ package enum NetworkControl {
         guard n > 0 else { return 1 }
         let json = bytes.withUnsafeBytes { Data($0.prefix(Int(n))) }
         do {
-            let plan = try JSONDecoder().decode(TunnelPlan.self, from: json)
-            try plan.validate()
+            let plan = try TunnelSettings.read(json)
             let (link, device) = try open()
             let lease = NetworkLease(link)
             defer { lease.clear() }

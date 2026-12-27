@@ -303,49 +303,90 @@ private func size(_ store: Store) throws -> Int {
     try Data(contentsOf: store.directory.appendingPathComponent("state.json")).count
 }
 
+/// A state file with less than 100 bytes left, filled up with `unit` in the scope of the first connection.
+private func full(_ store: Store, _ open: String, _ unit: String, _ close: String, failure: String? = nil) throws -> [String] {
+    let ids = try plant(store, scope: open + unit + close, name: " \u{1}Lab", failure: failure)
+    let file = store.directory.appendingPathComponent("state.json")
+    let text = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+    let more = (Store.largest - text.utf8.count) / unit.utf8.count
+    try Data(
+        text.replacingOccurrences(of: open + unit + close, with: open + String(repeating: unit, count: more + 1) + close).utf8
+    ).write(to: file)
+    try #require((Store.largest - 100...Store.largest).contains(try size(store)))
+    return ids
+}
+
 // spectra-scenario: connection-scope / A write would make the file too large
 // spectra-scenario: connection-scope / A write would make the file too large / what a full file holds
 @Test func aWriteThatDoesNotFitLeavesOutWhatCannotBeRead() throws {
-    let slashes = "\"" + String(repeating: "/", count: 262_144 - 800) + "\""
-    let numbers = "[" + Array(repeating: "1e15", count: 50_000).joined(separator: ",") + "]"
-    let repeated = "[" + Array(repeating: "\"192.0.2.10\"", count: 20_000).joined(separator: ",") + "]"
-    // The stored scope, and the scope after a write that needs more room.
-    for (scope, state, shown) in [
-        (slashes, .unreadable, nil), (numbers, .unreadable, nil), (repeated, .limited, "192.0.2.10"),
-    ] as [(String, ScopeState, String?)] {
+    // How the file is filled, and the scope after a write that needs more room.
+    for (open, unit, close, kept) in [
+        ("\"", "/", "\"", nil), ("[", "1e15,", "1]", nil), ("[", "\"192.0.2.10\",", "\"192.0.2.10\"]", ["192.0.2.10"]),
+    ] as [(String, String, String, [String]?)] {
         let (store, folder) = scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let ids = try plant(store, scope: scope, name: " \u{1}Lab", failure: "codeFromANewerVersion")
+        let ids = try full(store, open, unit, close, failure: "codeFromANewerVersion")
+        let state = kept == nil ? ScopeState.unreadable : .limited
         #expect(try store.status(ids[0]).scope == state)
-        // More than what is left of the file, by what the rules accept.
+        #expect(try store.status(ids[1]).failure == .unrecognized)
+        // More than what is left of the file, by what the rules accept. A name leaves the session as it is.
+        let name = String(repeating: "名", count: 40)
+        _ = try store.named(ids[1], name)
+        #expect(try store.status(ids[1]).failure == .unrecognized)
         let texts = (1...32).map { "192.0.2.\($0)" }
         try store.setScope(ids[1], to: texts)
-        _ = try store.named(ids[1], String(repeating: "名", count: 40))
-        #expect(try size(store) <= Store.largest)
+        // From the file, not from what this process knows.
+        #expect(try size(store) < 5000)
+        #expect(try store.read().endpoints.map(\.name) == [nil, name])
+        #expect(try scopes(store, 1) == texts)
         #expect(try store.status(ids[0]).scope == state)
-        if let shown {
-            #expect(try store.scopeText(ids[0]) == shown)
-        } else {
-            #expect(throws: VPNError.unreadableScope) { try store.scopeText(ids[0]) }
-        }
-        #expect(try store.scopeText(ids[1]) == texts.joined(separator: "\n"))
-        #expect(try store.read().endpoints.count == 2)
+        if let kept { #expect(try scopes(store) == kept) }
     }
 }
 
-// spectra-scenario: connection-scope / A connection is ended while the file is full
-// spectra-scenario: connection-scope / A connection is ended while the file is full / a session in a full file
+/// Of the reasons a clean-up failed after the end of a session, only those that are shown are kept without room.
+@Test func anEndedCodeThatIsNotShownIsKeptWhileThereIsRoom() throws {
+    for (code, room, after) in [
+        ("codeFromANewerVersion", true, "codeFromANewerVersion"), ("codeFromANewerVersion", false, nil),
+        ("sessionReplaced", false, "sessionReplaced"),
+    ] as [(String, Bool, String?)] {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let ids = try plant(store, scope: "[]", failure: "networkCleanup")
+        try store.update { value in
+            value.session?.endedCode = code
+            value.endpoints[0].scope = Scope(stored: .string(String(repeating: "x", count: room ? 10 : Store.largest)))
+        }
+        _ = try store.named(ids[1], "Lab")
+        #expect(try store.read().session?.endedCode == after)
+        #expect(try store.status(ids[1]).failure == .networkCleanup)
+    }
+}
+
+/// The reply about a refused start is about that start, whatever happens to the connection right after it.
+@Test func aRefusedStartIsReportedAsItWasWritten() throws {
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let id = try plant(store, scope: "[]")[0]
+    let run = try #require(try store.request(.connect, id: id).launch)
+    let refused = try #require(try store.refuseUnreadable(run))
+    try store.setScope(id, to: nil)
+    #expect(refused.id == id && refused.state == .failed && refused.failure == .scopeUnavailable)
+    #expect(refused.scope == .unreadable)
+
+    // A start that was cancelled, and whose connection is gone, was not refused: the caller says it was cancelled.
+    let next = try #require(try store.request(.connect, id: id).launch)
+    #expect(try store.refuseUnreadable(next) == nil)
+    #expect(try store.cancelPending(next))
+    try store.remove(id)
+    #expect(try store.refuseUnreadable(next) == nil)
+}
+
+/// Every state of a session is written with a full file, the longest one as well.
 @Test func aFullFileDoesNotKeepAConnectionUp() throws {
     let (store, folder) = scratch()
     defer { try? FileManager.default.removeItem(at: folder) }
-    let id = try plant(store, scope: "\"" + String(repeating: "/", count: 200_000) + "\"")[1]
-    // Exactly as large as what is read.
-    let file = folder.appendingPathComponent("state.json")
-    try Data(
-        String(decoding: try Data(contentsOf: file), as: UTF8.self).replacingOccurrences(
-            of: "\"" + String(repeating: "/", count: 200_000) + "\"",
-            with: "\"" + String(repeating: "/", count: 200_000 + Store.largest - (try size(store))) + "\"").utf8
-    ).write(to: file)
+    let id = try full(store, "\"", "/", "\"")[1]
     #expect(try size(store) == Store.largest)
     let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
     #expect(try worker.change(.connected))

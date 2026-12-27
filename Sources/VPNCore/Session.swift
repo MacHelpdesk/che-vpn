@@ -259,15 +259,18 @@ extension Store {
         return registry.endpoints.first { $0.id == active.id && active.transport == $0.transport }
     }
 
-    /// Ends a start whose scope cannot be read. Nothing is asked of the gateway or of the person for it.
-    func refuseUnreadable(_ run: UUID) throws {
+    /// Ends a start whose scope cannot be read. Nothing is asked of the gateway or of the person for it. Returns the
+    /// status as this write left it: read later, it could be about another start, or the connection could be gone.
+    /// Nil when this start was not ended here.
+    func refuseUnreadable(_ run: UUID) throws -> Status? {
         try amend { value in
             guard let current = value.session, current.run == run, !current.attached, current.state == .connecting,
-                let entry = value.endpoints.first(where: { $0.id == current.id }), entry.scope?.state == .unreadable
-            else { return ((), false) }
+                let index = value.endpoints.firstIndex(where: { $0.id == current.id }),
+                value.endpoints[index].scope?.state == .unreadable
+            else { return (nil, false) }
             value.session?.state = .failed
             value.session?.failure = .scopeUnavailable
-            return ((), true)
+            return (try snapshot(value)[index], true)
         }
     }
 
