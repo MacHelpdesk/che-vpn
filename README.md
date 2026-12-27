@@ -2,7 +2,7 @@
 
 在 macOS 用自然語言管理 Pulse VPN。Che VPN 自行處理 TLS、IF-T 訊息、EAP 驗證和 IPv4 通道。執行時無須安裝 Ivanti、OpenConnect 或 Homebrew。網站登入與兩步驟驗證留在 Mac 上。
 
-目前的版本是 **0.6.0**，[發布檔](https://github.com/MacHelpdesk/che-vpn/releases/tag/v0.6.0)經過 Developer ID 簽章與 Apple 公證。0.3 系列已在一組獲授權的入口完成原生交握、網站登入、EAP 和雙向傳輸。伺服器的驗證方式可能不同，請先看 [支援範圍與實測結果](docs/compatibility.md)。
+目前的版本是 **0.7.0**，[發布檔](https://github.com/MacHelpdesk/che-vpn/releases/tag/v0.7.0)經過 Developer ID 簽章與 Apple 公證。0.3 系列已在一組獲授權的入口完成原生交握、網站登入、EAP 和雙向傳輸。伺服器的驗證方式可能不同，請先看 [支援範圍與實測結果](docs/compatibility.md)。
 
 ## 安裝與第一次使用
 
