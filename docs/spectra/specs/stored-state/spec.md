@@ -201,8 +201,6 @@ A program of a version before this change ignores the key when it reads the file
 
 The login program of an older version that is still connected writes the state file when its connection ends, and drops the names as well; README.md SHALL therefore also say that connections are ended before an update.
 
-No executable check: that a program of an older version drops the key when it writes. A check is possible: build the tag of that version with its dependencies in a job of its own and run it on a state file with names. It is not part of the tests of this repository, because those build one version and do not use the network, and the cost of such a job was judged higher than its use for one statement about a version that is no longer released. The behaviour follows from that version having no such key and is stated here as a limitation, not promised.
-
 #### Scenario: A state file without names is read
 
 - **WHEN** the state file has connections and no `name` key
