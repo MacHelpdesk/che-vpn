@@ -48,6 +48,9 @@ final class NetworkLease {
             for prefix in prefixes {
                 if try backend.add(prefix) { installed.append(prefix) }
             }
+            // Other interfaces hold every address the person asked for: nothing would go through the tunnel, and the
+            // connection would still look like one.
+            if plan.limited == true, installed.isEmpty { throw PulseError.configuration }
             if !plan.dns.isEmpty {
                 try backend.setDNS(plan)
                 hasDNS = true
@@ -159,6 +162,14 @@ package enum NetworkControl {
     /// Closing the control socket revokes this lease even if the UI exits unexpectedly.
     package static func serve(_ channel: Int32) -> Int32 {
         guard getuid() == 0, geteuid() == 0 else { return 64 }
+        return serve(channel) {
+            let link = try MacLink()
+            return (link, link.fd)
+        }
+    }
+
+    /// `open` makes the interface and gives what stands for it.
+    static func serve(_ channel: Int32, open: () throws -> (any LinkBackend, Int32)) -> Int32 {
         var timeout = timeval(tv_sec: 15, tv_usec: 0)
         guard setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0
         else { return 1 }
@@ -167,13 +178,12 @@ package enum NetworkControl {
         guard n > 0 else { return 1 }
         let json = bytes.withUnsafeBytes { Data($0.prefix(Int(n))) }
         do {
-            let plan = try JSONDecoder().decode(TunnelPlan.self, from: json)
-            try plan.validate()
-            let link = try MacLink()
+            let plan = try TunnelSettings.read(json)
+            let (link, device) = try open()
             let lease = NetworkLease(link)
             defer { lease.clear() }
             try lease.install(plan)
-            guard cv_pass_interface(channel, link.fd) == 0 else { throw PulseError.configuration }
+            guard cv_pass_interface(channel, device) == 0 else { throw PulseError.configuration }
             attend(channel, lease: lease)
             return 0
         } catch {

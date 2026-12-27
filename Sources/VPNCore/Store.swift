@@ -4,6 +4,7 @@ import os
 
 enum VPNError: String, Error, Sendable {
     case invalidURL, unsafeStorage, invalidStorage, notFound, busy, invalidArguments, unavailable, invalidName
+    case invalidScope, unreadableScope
     case borrowLimit = "borrow_limit"
 }
 
@@ -159,6 +160,8 @@ package struct Endpoint: Codable, Sendable {
     var selectedProtocol: VPNProtocol?
     /// The name the person gave. Absent for a connection without one.
     package var name: String?
+    /// Which addresses go through the VPN. Absent for a global connection.
+    package var scope: Scope?
     package var transport: VPNProtocol { selectedProtocol ?? .auto }
     package var rememberLogin: Bool { loginPreference == true }
     package var askOnFirstLogin: Bool { loginPreference == nil }
@@ -166,7 +169,7 @@ package struct Endpoint: Codable, Sendable {
     var id: String { Profile.id(for: key.uuidString) }
     package var origin: URL { URL(string: "https://" + url.host! + (url.port.map { ":\($0)" } ?? "") + "/")! }
 
-    private enum CodingKeys: String, CodingKey { case key, loginPreference, selectedProtocol, name, url }
+    private enum CodingKeys: String, CodingKey { case key, loginPreference, selectedProtocol, name, scope, url }
 
     /// Written out for the name: a `name` that is not a text is read as no name. The synthesized form would refuse
     /// the whole file for it, and with it every connection.
@@ -177,6 +180,8 @@ package struct Endpoint: Codable, Sendable {
         selectedProtocol = try values.decodeIfPresent(VPNProtocol.self, forKey: .selectedProtocol)
         url = try values.decode(URL.self, forKey: .url)
         name = (try? values.decodeIfPresent(String.self, forKey: .name)) ?? nil
+        // Any value counts, `null` as well: only a file without the key means global.
+        scope = values.contains(.scope) ? try Scope(from: values.superDecoder(forKey: .scope)) : nil
     }
 
     package init(_ text: String, key: UUID = UUID()) throws {
@@ -214,6 +219,19 @@ package struct Endpoint: Codable, Sendable {
 struct Registry: Codable, Sendable {
     var endpoints: [Endpoint] = []
     var session: Session?
+
+    /// Only what this version reads. Each such value has a largest length, and 64 connections of the largest fit in the
+    /// state file. What another program wrote has none, and is kept only while there is room for it.
+    func legible() -> Registry {
+        var value = self
+        for index in value.endpoints.indices {
+            value.endpoints[index].name = ProfileName.shown(value.endpoints[index].name)
+            value.endpoints[index].scope = value.endpoints[index].scope?.legible()
+        }
+        value.session?.failure = session?.failure
+        value.session?.endedCode = session?.endedBy?.rawValue
+        return value
+    }
 }
 
 /// Advisory locks are per-open-file. A crashed worker automatically loses its lease.
@@ -259,6 +277,8 @@ package final class Lease: Sendable {
 
 package struct Store: Sendable {
     let directory: URL
+    /// The largest state file that is read.
+    static let largest = 262_144
     package static var local: Store {
         Store(
             directory: URL.applicationSupportDirectory.appending(path: "che-vpn", directoryHint: .isDirectory))
@@ -285,8 +305,8 @@ package struct Store: Sendable {
         defer { close(fd) }
         var info = stat()
         guard fstat(fd, &info) == 0, Self.isPrivateFile(info) else { throw VPNError.unsafeStorage }
-        guard (1...262144).contains(info.st_size),
-            let data = try? FileHandle(fileDescriptor: fd, closeOnDealloc: false).read(upToCount: 262145),
+        guard (1...off_t(Self.largest)).contains(info.st_size),
+            let data = try? FileHandle(fileDescriptor: fd, closeOnDealloc: false).read(upToCount: Self.largest + 1),
             data.count == info.st_size,
             let value = try? JSONDecoder().decode(Registry.self, from: data),
             value.endpoints.count <= 64, Set(value.endpoints.map(\.id)).count == value.endpoints.count,
@@ -300,7 +320,20 @@ package struct Store: Sendable {
         return value
     }
 
+    /// The bytes of the state file, never more than are read. No write is refused for its size, because a connection is
+    /// ended through a write as well.
+    private static func encoded(_ value: Registry) throws -> Data {
+        let encoder = JSONEncoder()
+        let data = try encoder.encode(value)
+        if data.count <= largest { return data }
+        // As short as another program can write it: an address is mostly slashes at worst.
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let short = try encoder.encode(value)
+        return short.count <= largest ? short : try encoder.encode(value.legible())
+    }
+
     private func save(_ value: Registry) throws {
+        let data = try Self.encoded(value)
         let tmp = directory.appendingPathComponent("state-\(UUID().uuidString).tmp")
         let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw VPNError.unsafeStorage }
@@ -308,7 +341,6 @@ package struct Store: Sendable {
             close(fd)
             unlink(tmp.path)
         }
-        let data = try JSONEncoder().encode(value)
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
         try handle.write(contentsOf: data)
         try handle.synchronize()
@@ -322,12 +354,17 @@ package struct Store: Sendable {
     }
 
     func update<T>(_ operation: (inout Registry) throws -> T) throws -> T {
+        try amend { (try operation(&$0), true) }
+    }
+
+    /// `operation` also says whether it changed anything. When it did not, the file is not touched.
+    func amend<T>(_ operation: (inout Registry) throws -> (T, Bool)) throws -> T {
         try prepare()
         let lock = try Lease(directory.appendingPathComponent("control.lock"))
         return try withExtendedLifetime(lock) {
             var value = try load()
-            let result = try operation(&value)
-            try save(value)
+            let (result, changed) = try operation(&value)
+            if changed { try save(value) }
             return result
         }
     }

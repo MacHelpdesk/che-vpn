@@ -9,6 +9,8 @@ package enum Failure: String, Error, Codable, Sendable {
     /// The gateway ended the session: while data was being transferred, while the session was being resumed,
     /// or during the first tunnel setup after a successful sign-in.
     case sessionTimedOut, sessionReplaced, sessionEnded
+    /// None of the addresses the person limited the connection to is given by the gateway, or the scope cannot be read.
+    case scopeUnavailable
     /// A code the state file holds that this version does not know: another version of Che VPN wrote it
     /// (a newer one while this process was still running, or the one installed before a downgrade).
     /// It is how such a code is reported, never what is stored: `Session.failureCode` keeps the text.
@@ -78,9 +80,11 @@ struct Status: Codable, Sendable {
     var borrows: Int? = nil
     /// Whether the return of the last borrow disconnects. Present together with `borrows`.
     var closesOnReturn: Bool? = nil
+    /// Whether only addresses the person chose go through the VPN. Absent for a global connection. Never which ones.
+    var scope: ScopeState? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case id, slot, state, failure, phase, transport, name, borrows
+        case id, slot, state, failure, phase, transport, name, borrows, scope
         case closesOnReturn = "closes_on_return"
         case endedBy = "ended_by"
         case nextAction = "next_action"
@@ -242,7 +246,8 @@ extension Store {
                 gatewayErrorType: failed && (Self.endedSession(current?.failure) || endedBy != nil)
                     ? current?.gatewayErrorType : nil,
                 endedBy: endedBy, name: ProfileName.shown(entry.name),
-                borrows: loan?.ids.count, closesOnReturn: loan?.opened)
+                borrows: loan?.ids.count, closesOnReturn: loan?.opened,
+                scope: entry.scope?.state)
         }
     }
 
@@ -254,13 +259,30 @@ extension Store {
         return registry.endpoints.first { $0.id == active.id && active.transport == $0.transport }
     }
 
-    /// Only the owner of an outstanding Pulse request may enable the login window.
-    func completeCheck(_ run: UUID, failure: Failure?, now: Date = Date()) throws -> Bool {
+    /// Ends a start whose scope cannot be read. Nothing is asked of the gateway or of the person for it. Returns the
+    /// status as this write left it: read later, it could be about another start, or the connection could be gone.
+    /// Nil when this start was not ended here.
+    func refuseUnreadable(_ run: UUID) throws -> Status? {
+        try amend { value in
+            guard let current = value.session, current.run == run, !current.attached, current.state == .connecting,
+                let index = value.endpoints.firstIndex(where: { $0.id == current.id }),
+                value.endpoints[index].scope?.state == .unreadable
+            else { return (nil, false) }
+            value.session?.state = .failed
+            value.session?.failure = .scopeUnavailable
+            return (try snapshot(value)[index], true)
+        }
+    }
+
+    /// Only the owner of an outstanding Pulse request may enable the login window. Returns the status as this write left
+    /// it, for the same reason as `refuseUnreadable`. Nil when there was no such request any more.
+    @discardableResult
+    func completeCheck(_ run: UUID, failure: Failure?, now: Date = Date()) throws -> Status? {
         try update { value in
             guard let current = value.session, current.run == run, !current.attached,
                 current.state == .connecting, current.phase == .checkingPulse,
                 current.transport == .pulse
-            else { return false }
+            else { return nil }
             let expired = !(0..<30).contains(now.timeIntervalSince(current.created))
             if let failure = expired ? Failure.timeout : failure {
                 value.session?.state = .failed
@@ -268,7 +290,7 @@ extension Store {
             } else {
                 value.session?.phase = .openingLogin
             }
-            return true
+            return try snapshot(value, now: now).first { $0.id == current.id }
         }
     }
 

@@ -8,7 +8,7 @@ Connection recovery covers what Che VPN does with the routes and the DNS of the 
 
 ### Requirement: The network settings do not point to a tunnel that is gone
 
-When the transport of an established session is lost, Che VPN SHALL withdraw the routes and the DNS it added before it makes the first attempt to resume the session, and SHALL apply the same routes and DNS again only after the session was resumed. The tunnel interface SHALL keep its address meanwhile, and the person SHALL NOT be asked for the authorization again. A transport is lost when it reports a transport error, a disconnection or a time-out. The end of the session by the gateway is not a lost transport.
+When the transport of an established session is lost, Che VPN SHALL withdraw the routes and the DNS it added before it makes the first attempt to resume the session, and SHALL apply the routes and the DNS of the same settings again only after the session was resumed. Every prefix of those settings SHALL be tried then: one that another interface held at the set-up and holds no longer is applied, and one that another interface took meanwhile is left to it. The tunnel interface SHALL keep its address meanwhile, and the person SHALL NOT be asked for the authorization again. A transport is lost when it reports a transport error, a disconnection or a time-out. The end of the session by the gateway is not a lost transport.
 
 #### Scenario: The tunnel is lost and comes back
 

@@ -125,3 +125,19 @@ private func endedChunks(_ payload: String) -> [Data] {
         try await fresh.finishAuthentication(browserGrant: loginFixture)
     }
 }
+
+/// The gateway gives its own settings again, not the narrowed ones.
+@Test func resumptionComparesWhatTheGatewayGaveAlsoWithAScope() async throws {
+    let scope: [ClosedRange<UInt32>] = [0x0a18_0005...0x0a18_0005]
+    func again() -> FixtureStream {
+        FixtureStream([upgradeReply, versionReply, authIntro, initialInfo] + configChunks())
+    }
+    let (first, given) = try await onlineSession()
+    let narrowed = try given.applied(to: scope).plan
+    #expect(narrowed != given)
+    try await first.resume(matching: given, transport: again()).close()
+    let (second, _) = try await onlineSession()
+    await #expect(throws: PulseError.configuration) {
+        try await second.resume(matching: narrowed, transport: again())
+    }
+}

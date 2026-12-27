@@ -1,6 +1,7 @@
 import Foundation
 import CheMCPKit
 import Testing
+import os
 
 @testable import VPNCore
 
@@ -19,7 +20,7 @@ private func setup() throws -> (Store, Endpoint) {
     let run = try #require(request.launch)
     #expect(request.status.phase == .checkingPulse)
     #expect(throws: VPNError.busy) { try store.attach(run) }
-    #expect(try store.completeCheck(run, failure: nil))
+    #expect(try store.completeCheck(run, failure: nil) != nil)
     #expect(try store.status(entry.id).phase == .openingLogin)
     let worker = try store.attach(run)
     #expect(try store.status(entry.id).phase == .consent)
@@ -142,7 +143,7 @@ private func setup() throws -> (Store, Endpoint) {
         _ = try store.completeCheck(run, failure: nil, now: start.addingTimeInterval(35))
         #expect(try store.status(id).failure == .timeout)
         #expect(throws: VPNError.busy) { try store.attach(run) }
-        #expect(try !store.completeCheck(run, failure: nil))
+        #expect(try store.completeCheck(run, failure: nil) == nil)
     }
 }
 
@@ -178,4 +179,33 @@ private func setup() throws -> (Store, Endpoint) {
     #expect(try store.status(entry.id).state == .disconnected)
     #expect(try store.status(entry.id).phase == .idle)
     #expect(try store.request(.connect, id: entry.id).launch != nil)
+}
+
+// spectra-scenario: connection-scope / A connection of each protocol is asked for
+// spectra-scenario: connection-scope / A connection of each protocol is asked for / an unreadable scope by protocol
+@Test func aScopeThatCannotBeReadIsReportedBeforeTheGatewayIsAsked() async throws {
+    for (mode, scope, asked, code) in [
+        (.pulse, Scope(stored: .array([])), 0, "scopeUnavailable"),
+        (.pulse, try Scope(["192.0.2.10"]), 1, "pulseNegotiation"),
+        (.pulse, nil, 1, "pulseNegotiation"),
+        (.auto, Scope(stored: .array([])), 0, "scopeUnavailable"),
+    ] as [(VPNProtocol, Scope?, Int, String)] {
+        let (store, entry) = try setup()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
+        try store.setProtocol(entry.id, to: mode)
+        try store.update { $0.endpoints[0].scope = scope }
+        let checks = OSAllocatedUnfairLock(initialState: 0)
+        let api = API(
+            store: store, launch: { _ in Issue.record("不應開啟登入視窗") },
+            preflight: { _, _ in
+                checks.withLock { $0 += 1 }
+                throw Failure.pulseNegotiation
+            })
+        let reply = await api.call("vpn_connect", ["profile_id": .string(entry.id)])
+        let status = reply.structuredContent?.objectValue?["profiles"]?.arrayValue?.first?.objectValue
+        #expect(reply.isError == true && status?["failure"] == .string(code))
+        #expect(checks.withLock { $0 } == asked)
+        // The next request is not kept waiting by the one that failed.
+        #expect(try store.status(entry.id).state == .failed)
+    }
 }
