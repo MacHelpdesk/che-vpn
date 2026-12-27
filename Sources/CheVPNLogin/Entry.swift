@@ -69,13 +69,15 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var loginStart = ContinuousClock.now
     private var reminder = LoginReminder()
 
-    /// What a test replaces: the look at the tunnel program, a dialog, and the end of the program.
+    /// What a test replaces: the look at the tunnel program, the way to the gateway, a dialog, and the end of the program.
     private let installed: () -> Bool
+    private let open: @Sendable (Gateway) throws -> PulseSession
     private let show: (NSAlert) -> NSApplication.ModalResponse
     private let quit: () -> Void
 
     init(
         _ worker: Worker, installed: @escaping () -> Bool = { Tunnel.check() },
+        open: @escaping @Sendable (Gateway) throws -> PulseSession = { try PulseSession(gateway: $0) },
         show: @escaping (NSAlert) -> NSApplication.ModalResponse = {
             NSApp.activate()
             return $0.runModal()
@@ -84,6 +86,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     ) {
         self.worker = worker
         self.installed = installed
+        self.open = open
         self.show = show
         self.quit = quit
         gate = LoginGate(endpoint: worker.entry)
@@ -135,7 +138,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         setup = Task { [weak self] in
             guard let self else { return }
             do {
-                let fresh = try await Tunnel.begin(worker)
+                let fresh = try await Tunnel.begin(worker, open: open)
                 guard !ending, try worker.change(.authenticationRequired) else {
                     fresh.close()
                     finish(.disconnected)

@@ -11,7 +11,7 @@ public enum Command {
           che-vpn remember <id>                允許這組連線的網站保留登入狀態
           che-vpn forget <id>                  清除該組網站資料並停用記住登入
           che-vpn protocol <id> [auto|pulse]   查看或選擇通道協定
-          che-vpn scope <id>                   查看哪些位址走 VPN，沒有縮小時是 global
+          che-vpn scope <id>                   查看存下的範圍，沒有縮小時是 global
           che-vpn scope <id> <位址>…           只讓這些 IPv4 位址或網段走 VPN
           che-vpn scope <id> global            改回照閘道的設定，不縮小
           che-vpn keychain <id> status         確認本機帳密是否已儲存

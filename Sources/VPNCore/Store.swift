@@ -324,10 +324,12 @@ package struct Store: Sendable {
     /// ended through a write as well.
     private static func encoded(_ value: Registry) throws -> Data {
         let encoder = JSONEncoder()
-        // As short as what was read: an address is mostly slashes at worst.
-        encoder.outputFormatting = .withoutEscapingSlashes
         let data = try encoder.encode(value)
-        return data.count <= largest ? data : try encoder.encode(value.legible())
+        if data.count <= largest { return data }
+        // As short as another program can write it: an address is mostly slashes at worst.
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let short = try encoder.encode(value)
+        return short.count <= largest ? short : try encoder.encode(value.legible())
     }
 
     private func save(_ value: Registry) throws {

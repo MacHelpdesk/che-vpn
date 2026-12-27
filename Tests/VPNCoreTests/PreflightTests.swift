@@ -20,7 +20,7 @@ private func setup() throws -> (Store, Endpoint) {
     let run = try #require(request.launch)
     #expect(request.status.phase == .checkingPulse)
     #expect(throws: VPNError.busy) { try store.attach(run) }
-    #expect(try store.completeCheck(run, failure: nil))
+    #expect(try store.completeCheck(run, failure: nil) != nil)
     #expect(try store.status(entry.id).phase == .openingLogin)
     let worker = try store.attach(run)
     #expect(try store.status(entry.id).phase == .consent)
@@ -143,7 +143,7 @@ private func setup() throws -> (Store, Endpoint) {
         _ = try store.completeCheck(run, failure: nil, now: start.addingTimeInterval(35))
         #expect(try store.status(id).failure == .timeout)
         #expect(throws: VPNError.busy) { try store.attach(run) }
-        #expect(try !store.completeCheck(run, failure: nil))
+        #expect(try store.completeCheck(run, failure: nil) == nil)
     }
 }
 

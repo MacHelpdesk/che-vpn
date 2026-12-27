@@ -321,7 +321,7 @@ private func full(_ store: Store, _ open: String, _ unit: String, _ close: Strin
 @Test func aWriteThatDoesNotFitLeavesOutWhatCannotBeRead() throws {
     // How the file is filled, and the scope after a write that needs more room.
     for (open, unit, close, kept) in [
-        ("\"", "/", "\"", nil), ("[", "1e15,", "1]", nil), ("[", "\"192.0.2.10\",", "\"192.0.2.10\"]", ["192.0.2.10"]),
+        ("\"", "/", "\"", nil), ("[", "1e15,", "1]", nil), ("[", "\"192.0.2.10/32\",", "\"192.0.2.10\"]", ["192.0.2.10/32"]),
     ] as [(String, String, String, [String]?)] {
         let (store, folder) = scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -342,6 +342,16 @@ private func full(_ store: Store, _ open: String, _ unit: String, _ close: Strin
         #expect(try store.status(ids[0]).scope == state)
         if let kept { #expect(try scopes(store) == kept) }
     }
+}
+
+/// A write that fits changes nothing about how the file is written.
+@Test func aWriteThatFitsKeepsTheFormOfTheFile() throws {
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let id = try store.add("https://vpn.example.org/").id
+    _ = try store.named(id, "Lab")
+    let text = String(decoding: try Data(contentsOf: folder.appendingPathComponent("state.json")), as: UTF8.self)
+    #expect(text.contains("https:\\/\\/vpn.example.org\\/"))
 }
 
 /// Of the reasons a clean-up failed after the end of a session, only those that are shown are kept without room.
@@ -373,6 +383,14 @@ private func full(_ store: Store, _ open: String, _ unit: String, _ close: Strin
     try store.setScope(id, to: nil)
     #expect(refused.id == id && refused.state == .failed && refused.failure == .scopeUnavailable)
     #expect(refused.scope == .unreadable)
+
+    // The same for a gateway that refused the negotiation.
+    try store.setProtocol(id, to: .pulse)
+    let other = try #require(try store.request(.connect, id: id).launch)
+    let failed = try #require(try store.completeCheck(other, failure: .pulseNegotiation))
+    try store.setScope(id, to: ["192.0.2.10"])
+    #expect(failed.state == .failed && failed.failure == .pulseNegotiation)
+    #expect(try store.status(id).failure == nil)
 
     // A start that was cancelled, and whose connection is gone, was not refused: the caller says it was cancelled.
     let next = try #require(try store.request(.connect, id: id).launch)
@@ -422,7 +440,7 @@ private func full(_ store: Store, _ open: String, _ unit: String, _ close: Strin
     let id = try #require(try store.read().endpoints.last?.id)
     let run = try #require(try store.request(.connect, id: id, borrowing: true).launch)
     try store.update { $0.session?.loan = Loan(opened: true, ids: (0..<Loan.limit).map { _ in Loan.identifier() }) }
-    #expect(try store.completeCheck(run, failure: nil))
+    #expect(try store.completeCheck(run, failure: nil) != nil)
     let worker = try store.attach(run)
     #expect(try worker.change(.failed, failure: .networkCleanup, gatewayErrorType: .max, endedBy: .sessionReplaced))
     #expect(try size(store) <= Store.largest)

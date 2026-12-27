@@ -208,16 +208,8 @@ private final class Shared: LinkBackend {
     #expect(throws: PulseError.configuration, "all traffic") { try narrowed.validate() }
 }
 
-// spectra-scenario: connection-scope / The tunnel program is given settings
-// spectra-scenario: connection-scope / The tunnel program is given settings / forms of the settings
-@Test func onlySettingsOfTheSameFormAreApplied() throws {
-    let limited = try gateway([]).applied(to: [host])
-    let given = try JSONEncoder().encode(limited)
-    #expect(try TunnelSettings.read(given) == limited.plan)
-    let plan = String(decoding: try JSONEncoder().encode(limited.plan), as: UTF8.self)
-    for (settings, why) in [("{\"form\":4,\"plan\":\(plan)}", "another number"), (plan, "the form before")] {
-        #expect(throws: (any Error).self, "\(why)") { try TunnelSettings.read(Data(settings.utf8)) }
-    }
-    // A program that knows the form before does not find settings in what is given now.
+/// The other direction: a program that knows the form before does not find settings in what is given now.
+@Test func aProgramOfTheFormBeforeFindsNoSettings() throws {
+    let given = try JSONEncoder().encode(gateway([]).applied(to: [host]))
     #expect(throws: DecodingError.self) { try JSONDecoder().decode(TunnelPlan.self, from: given) }
 }

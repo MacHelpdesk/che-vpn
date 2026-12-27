@@ -169,7 +169,7 @@ enum Tunnel {
     }
 
     static func begin(
-        _ worker: Worker, open: @escaping @Sendable (Gateway) throws -> PulseSession = { try PulseSession(gateway: $0) }
+        _ worker: Worker, open: @escaping @Sendable (Gateway) throws -> PulseSession
     ) async throws -> PulseSession {
         guard try worker.change(.connecting, phase: .eapStart) else { throw CancellationError() }
         let gateway = try Gateway(
@@ -221,22 +221,32 @@ enum Tunnel {
         process.standardError = FileHandle.nullDevice
         do {
             try process.run()
-            let late = DispatchWorkItem { process.terminate() }
-            DispatchQueue.global().asyncAfter(deadline: .now() + patience, execute: late)
-            defer { late.cancel() }
             try output.fileHandleForWriting.close()
-            // Read before the end is waited for: a program that writes more than this would wait for a reader.
-            var answer = Data()
-            while answer.count < 64, let more = try output.fileHandleForReading.read(upToCount: 64 - answer.count),
-                !more.isEmpty
-            {
-                answer.append(more)
-            }
-            try output.fileHandleForReading.close()
-            process.waitUntilExit()
-            return process.terminationReason == .exit && process.terminationStatus == 0
-                && answer == Data((TunnelSettings.answer + "\n").utf8)
         } catch { return false }
+        // One end for both the answer and the end of the program, whatever the program does.
+        let end = ContinuousClock.now.advanced(by: .seconds(patience))
+        defer { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+        let source = output.fileHandleForReading.fileDescriptor
+        var answer = Data()
+        while answer.count < 64 {
+            let left = max(.zero, end - .now) / .milliseconds(1)
+            var item = pollfd(fd: source, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&item, 1, Int32(left.rounded(.up)))
+            if ready < 0 && errno == EINTR { continue }
+            guard ready > 0 else { return false }
+            var bytes = [UInt8](repeating: 0, count: 64)
+            let count = read(source, &bytes, bytes.count)
+            guard count >= 0 else { return false }
+            if count == 0 { break }
+            answer.append(contentsOf: bytes.prefix(count))
+        }
+        guard answer == Data((TunnelSettings.answer + "\n").utf8) else { return false }
+        // Not `waitUntilExit`: see `PulseCheck.ended`.
+        while process.isRunning {
+            guard ContinuousClock.now < end else { return false }
+            usleep(5000)
+        }
+        return exitStatus(process) == 0
     }
 
     private static func connectHelper() throws -> Int32 {

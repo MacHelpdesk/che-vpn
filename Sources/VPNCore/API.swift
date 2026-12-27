@@ -502,10 +502,9 @@ struct API: Sendable {
                 try store.cancelPending(run)
                 return Reply("cancelled", "已取消交握檢查，未啟動登入。")
             } catch let error as Failure { failure = error } catch { failure = .helperUnavailable }
-            guard try store.completeCheck(run, failure: failure) else {
+            guard let checked = try store.completeCheck(run, failure: failure) else {
                 return Reply("cancelled", "已取消這次連線，未啟動登入。")
             }
-            let checked = try store.status(id)
             if checked.state == .failed { return report(checked, asError: true) }
         }
         if Task.isCancelled { try store.cancelPending(run) }

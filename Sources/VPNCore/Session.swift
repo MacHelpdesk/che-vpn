@@ -274,13 +274,15 @@ extension Store {
         }
     }
 
-    /// Only the owner of an outstanding Pulse request may enable the login window.
-    func completeCheck(_ run: UUID, failure: Failure?, now: Date = Date()) throws -> Bool {
+    /// Only the owner of an outstanding Pulse request may enable the login window. Returns the status as this write left
+    /// it, for the same reason as `refuseUnreadable`. Nil when there was no such request any more.
+    @discardableResult
+    func completeCheck(_ run: UUID, failure: Failure?, now: Date = Date()) throws -> Status? {
         try update { value in
             guard let current = value.session, current.run == run, !current.attached,
                 current.state == .connecting, current.phase == .checkingPulse,
                 current.transport == .pulse
-            else { return false }
+            else { return nil }
             let expired = !(0..<30).contains(now.timeIntervalSince(current.created))
             if let failure = expired ? Failure.timeout : failure {
                 value.session?.state = .failed
@@ -288,7 +290,7 @@ extension Store {
             } else {
                 value.session?.phase = .openingLogin
             }
-            return true
+            return try snapshot(value, now: now).first { $0.id == current.id }
         }
     }
 

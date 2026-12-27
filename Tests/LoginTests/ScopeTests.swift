@@ -4,6 +4,7 @@ import Darwin
 import Foundation
 import LocalChannel
 import Testing
+import os
 
 @testable import CheVPNLogin
 @testable import NativePulse
@@ -15,6 +16,9 @@ private final class Helper: @unchecked Sendable {
     private let lock = NSLock()
     private var log = [String]()
     private var asked = 0
+    private var made = 0
+    /// How often an interface was made.
+    var opened: Int { lock.withLock { made } }
     /// Prefixes another interface has.
     private var taken: Set<String>
     var held: Set<String> {
@@ -52,7 +56,11 @@ private final class Helper: @unchecked Sendable {
         Thread.detachNewThread {
             // What the sign-in program takes as an interface is a datagram socket, as the real one is.
             let device = socket(AF_UNIX, SOCK_DGRAM, 0)
-            if NetworkControl.serve(far, open: { (Link(self), device) }) != 0 { self.note("refused") }
+            let code = NetworkControl.serve(far) {
+                self.lock.withLock { self.made += 1 }
+                return (Link(self), device)
+            }
+            if code != 0 { self.note("refused") }
             close(device)
             close(far)
             self.done.signal()
@@ -227,26 +235,66 @@ private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0, held
 
 // spectra-scenario: connection-scope / Other interfaces hold the prefixes of the scope
 // spectra-scenario: connection-scope / Other interfaces hold the prefixes of the scope / prefixes held by other interfaces
-@Test func aLimitedConnectionWithoutARouteAfterALossFails() async throws {
+@Test func prefixesOfOtherInterfacesAreLeftToThem() async throws {
     let one = "192.0.2.10/32"
     let two = "198.51.100.0/24"
-    // What others hold at the set-up and when the network comes back, the routes then, and how it ends.
-    let rows: [(Set<String>, Set<String>, [String], TunnelEvent)] = [
-        ([], [one], [two], .disconnected), ([], [one, two], [], .failed(.configurationFailed, established: true)),
-        ([two], [], [one, two], .disconnected),
+    let scope = ["192.0.2.10", "198.51.100.0/24"]
+    let whole = gateway([AddressRange(start: 0xc633_6400, end: 0xc633_64ff)])
+    // The scope, what others hold at the set-up, the routes then, what they hold after a loss (nil: no loss), the
+    // routes then, and how it ends.
+    let rows: [([String]?, Set<String>, [String], Set<String>?, [String], TunnelEvent)] = [
+        (scope, [one], [two], nil, [], .disconnected),
+        (scope, [one, two], [], nil, [], .failed(.configurationFailed, established: false)),
+        (nil, [two], [], nil, [], .disconnected),
+        (scope, [two], [one], [], [one, two], .disconnected),
+        (scope, [], [one, two], [one], [two], .disconnected),
+        (scope, [], [one, two], [one, two], [], .failed(.configurationFailed, established: true)),
     ]
-    for (first, later, routes, end) in rows {
+    for (scope, first, before, later, after, end) in rows {
         let (store, folder) = scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let worker = try attached(store, scope: ["192.0.2.10", "198.51.100.0/24"])
+        let worker = try attached(store, scope: scope)
         let helper = Helper(held: first)
-        let line = Line(helper, losses: 1, resuming: { helper.held = later })
-        let event = await Tunnel.run(worker, session: line, plan: gateway(), authorize: helper.authorize)
+        let line = Line(helper, losses: later == nil ? 0 : 1, resuming: { helper.held = later ?? [] })
+        let event = await Tunnel.run(
+            worker, session: line, plan: scope == nil ? whole : gateway(), authorize: helper.authorize)
         let ended = await Task.detached { helper.ended() }.value
         #expect(ended && event == end)
-        let after = helper.events.drop { $0 != "resume" }
-        #expect(after.filter { $0.hasPrefix("add ") } == routes.map { "add " + $0 })
-        #expect(after.filter { $0.hasPrefix("remove ") }.count == routes.count)
+        let halves = helper.events.split(separator: "resume", omittingEmptySubsequences: false)
+        #expect(halves.count == (later == nil ? 1 : 2))
+        #expect(halves[0].filter { $0.hasPrefix("add ") } == before.map { "add " + $0 })
+        if halves.count == 2 { #expect(halves[1].filter { $0.hasPrefix("add ") } == after.map { "add " + $0 }) }
+        // Only what was added is removed.
+        #expect(helper.events.filter { $0.hasPrefix("remove ") }.count == before.count + after.count)
+    }
+}
+
+// spectra-scenario: connection-scope / The tunnel program is given settings
+// spectra-scenario: connection-scope / The tunnel program is given settings / forms of the settings
+@Test func onlySettingsOfTheSameFormAreApplied() async throws {
+    let applied = try gateway().applied(to: [0xc000_020a...0xc000_020a])
+    let given = String(decoding: try JSONEncoder().encode(applied), as: UTF8.self)
+    #expect(given.contains("\"form\":5"))
+    let whole = try #require(JSONSerialization.jsonObject(with: Data(given.utf8)) as? [String: Any])
+    let plan = String(decoding: try JSONSerialization.data(withJSONObject: try #require(whole["plan"])), as: UTF8.self)
+    for (settings, taken) in [
+        (given, true), (given.replacingOccurrences(of: "\"form\":5", with: "\"form\":4"), false), (plan, false),
+    ] {
+        let helper = Helper()
+        let channel = try helper.authorize()
+        let sent = Data(settings.utf8).withUnsafeBytes { cv_send_frame(channel, $0.baseAddress, $0.count) }
+        #expect(sent == 0)
+        let device = cv_take_interface(channel)
+        #expect((device >= 0) == taken)
+        if device >= 0 {
+            close(device)
+            #expect(NetworkControl.finish(channel))
+        }
+        let ended = await Task.detached { helper.ended() }.value
+        close(channel)
+        // Refused before an interface is made.
+        #expect(ended && helper.opened == (taken ? 1 : 0))
+        #expect(helper.events == (taken ? ["add 192.0.2.10/32", "remove 192.0.2.10/32"] : ["refused"]))
     }
 }
 
@@ -255,22 +303,26 @@ private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0, held
 @Test func aConnectionIsEndedWithAFullFile() async throws {
     let (store, folder) = scratch()
     defer { try? FileManager.default.removeItem(at: folder) }
-    // The scope of another connection fills the file to the last byte.
     _ = try store.add("https://other.example.org/")
-    try store.update { $0.endpoints[0].scope = Scope(stored: .string("PLACE")) }
     let id = try store.add("https://vpn.example.org/").id
     let file = folder.appendingPathComponent("state.json")
-    let text = String(decoding: try Data(contentsOf: file), as: UTF8.self)
-    let filling = String(repeating: "/", count: Store.largest - text.utf8.count + "PLACE".count)
-    try Data(text.replacingOccurrences(of: "PLACE", with: filling).utf8).write(to: file)
-    #expect(try Data(contentsOf: file).count == Store.largest)
-
+    // The scope of another connection fills the file to the last byte.
+    let fill: @Sendable () throws -> Void = {
+        try store.update { $0.endpoints[0].scope = Scope(stored: .string("PLACE")) }
+        let text = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+        let filling = String(repeating: "/", count: Store.largest - text.utf8.count + "PLACE".count)
+        try Data(text.replacingOccurrences(of: "PLACE", with: filling).utf8).write(to: file)
+        #expect(try Data(contentsOf: file).count == Store.largest)
+    }
+    try fill()
     let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
     let helper = Helper()
     let line = Line(
         helper,
         carried: {
             #expect(try store.status(id).state == .connected)
+            // The writes until here have made room. The request for the end finds the file full again.
+            try fill()
             #expect(try store.request(.disconnect, id: id).status.state == .disconnecting)
             // Ended by the request, not by this.
             try await Task.sleep(for: .seconds(30))
@@ -285,27 +337,34 @@ private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0, held
     #expect(try store.status(id).state == .disconnected)
 }
 
-/// Starts the sign-in program of a connection, up to the first question to the person, and answers it with "cancel".
-/// Returns the titles of what was shown, and the status afterwards.
+/// Starts the sign-in program of a connection, and lets the person choose not to be remembered. The gateway refuses.
+/// Returns the titles of what was shown, how often the gateway was asked, and the status afterwards.
 @MainActor
-private func startSignIn(scope: Scope?, installed: @escaping () -> Bool) throws -> ([String], Status) {
+private func startSignIn(scope: Scope?, installed: @escaping () -> Bool) async throws -> ([String], Int, Status) {
     _ = NSApplication.shared
     let (store, folder) = scratch()
     defer { try? FileManager.default.removeItem(at: folder) }
     let id = try store.add("https://vpn.example.org/").id
     try store.update { $0.endpoints[0].scope = scope }
     let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+    let asked = OSAllocatedUnfairLock(initialState: 0)
     var shown = [String]()
     var ends = 0
     let controller = LoginController(
         worker, installed: installed,
+        open: { _ in
+            asked.withLock { $0 += 1 }
+            throw PulseError.denied
+        },
         show: {
             shown.append($0.messageText)
-            return .alertThirdButtonReturn
+            return .alertFirstButtonReturn
         }, quit: { ends += 1 })
     controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    let end = ContinuousClock.now.advanced(by: .seconds(10))
+    while ends == 0, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
     #expect(ends == 1)
-    return (shown, try store.status(id))
+    return (shown, asked.withLock { $0 }, try store.status(id))
 }
 
 private let question = "要在這台 Mac 記住這組 VPN 的登入狀態嗎？"
@@ -313,31 +372,33 @@ private let question = "要在這台 Mac 記住這組 VPN 的登入狀態嗎？"
 // spectra-scenario: connection-scope / The sign-in program starts
 // spectra-scenario: connection-scope / The sign-in program starts / start by scope
 @MainActor
-@Test func onlyAConnectionWhoseScopeCanBeReadStarts() throws {
+@Test func onlyAConnectionWhoseScopeCanBeReadStarts() async throws {
     let limited = try Scope(["192.0.2.10"])
     let unreadable = Scope(stored: .array([]))
-    // The scope, whether the tunnel program is there, and the failure (nil: goes on, and the person is asked).
+    // The scope, whether the tunnel program is there, and the failure (nil: goes on, and signs in at the gateway).
     let rows: [(Scope?, Bool, Failure?)] = [
         (nil, true, nil), (limited, true, nil), (unreadable, true, .scopeUnavailable),
         (nil, false, .helperUnavailable), (limited, false, .helperUnavailable), (unreadable, false, .scopeUnavailable),
     ]
     for (scope, there, failure) in rows {
         var looked = 0
-        let (shown, status) = try startSignIn(scope: scope) {
+        let (shown, asked, status) = try await startSignIn(scope: scope) {
             looked += 1
             return there
         }
-        #expect(status.failure == failure && status.state == (failure == nil ? .disconnected : .failed))
+        // The answer of the gateway shows that the sign-in went on.
+        #expect(status.failure == failure ?? .gatewayDenied)
+        #expect(asked == (failure == nil ? 1 : 0))
         // The scope comes before the look at the tunnel program, and both before the question.
         #expect(looked == (failure == .scopeUnavailable ? 0 : 1))
-        #expect(shown.count == 1 && (shown.first == question) == (failure == nil))
+        #expect((shown.first == question) == (failure == nil))
     }
 }
 
 // spectra-scenario: connection-scope / The sign-in program looks for the tunnel program
 // spectra-scenario: connection-scope / The sign-in program looks for the tunnel program / answers of a tunnel program
 @MainActor
-@Test func onlyATunnelProgramThatTakesTheSameSettingsIsUsed() throws {
+@Test func onlyATunnelProgramThatTakesTheSameSettingsIsUsed() async throws {
     let products = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent(".build/debug")
@@ -347,16 +408,20 @@ private let question = "要在這台 Mac 記住這組 VPN 的登入狀態嗎？"
     defer { try? FileManager.default.removeItem(at: folder) }
     let program = folder.appendingPathComponent("tunnel")
     #expect(!Tunnel.check(program))
-    // The last two are not in the Example: more than a pipe holds, and a program that does not end.
+    // The last four are not in the Example: more than a pipe holds, and programs that do not end, with an answer and
+    // without, also when they are asked to.
     for (script, used) in [
         ("echo che-vpn/5", true), ("echo che-vpn/4", false), ("echo", false), ("yes che-vpn/5", false),
-        ("exec sleep 60", false),
+        ("exec sleep 60", false), ("trap '' TERM; while :; do :; done", false),
+        ("trap '' TERM; echo che-vpn/5; exec >&-; while :; do :; done", false),
     ] {
         try Data("#!/bin/sh\n\(script)\n".utf8).write(to: program)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: program.path)
-        let patience = script.contains("sleep") ? 0.5 : 10
-        let (shown, status) = try startSignIn(scope: nil) { Tunnel.check(program, patience: patience) }
-        #expect(status.failure == (used ? nil : .helperUnavailable), "\(script)")
-        #expect((shown == [question]) == used, "\(script)")
+        let stays = script.contains("sleep") || script.contains("while")
+        let start = ContinuousClock.now
+        let (_, asked, status) = try await startSignIn(scope: nil) { Tunnel.check(program, patience: stays ? 0.5 : 10) }
+        #expect(status.failure == (used ? .gatewayDenied : .helperUnavailable), "\(script)")
+        #expect((asked == 1) == used, "\(script)")
+        #expect(start.duration(to: .now) < .seconds(8), "\(script)")
     }
 }
