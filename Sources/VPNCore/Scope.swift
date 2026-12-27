@@ -11,7 +11,7 @@ package struct Scope: Codable, Sendable, Equatable {
         "範圍可以是 global（不縮小），或 1 到 \(limit) 個 IPv4 位址或網段，用空白分開，例如 192.0.2.10 198.51.100.0/24。網段的長度要在 /\(lengths.lowerBound) 到 /\(lengths.upperBound) 之間，而且要寫網段的第一個位址（例如 198.51.100.0/24，不是 198.51.100.7/24）。數字前面不能補 0。不能用本機、群播或保留的位址，也不能用主機名稱或 IPv6。"
 
     /// One address, or a prefix.
-    private struct Block {
+    private struct Block: Equatable {
         let first: UInt32
         let length: Int
         var last: UInt32 { first | (length == 32 ? 0 : UInt32.max >> length) }
@@ -43,14 +43,18 @@ package struct Scope: Codable, Sendable, Equatable {
     init(stored: Value) { self.stored = stored }
 
     init(_ texts: [String]) throws {
-        let blocks = texts.map { Block($0) }
-        var names = [String]()
-        for block in blocks {
-            guard let name = block?.text else { throw VPNError.invalidScope }
-            if !names.contains(name) { names.append(name) }
+        guard let blocks = Self.blocks(texts) else { throw VPNError.invalidScope }
+        stored = .array(blocks.map { .string($0.text) })
+    }
+
+    /// The entries without the repeated ones. Nil when the rules refuse one of them, or their number.
+    private static func blocks(_ texts: [String]) -> [Block]? {
+        var blocks = [Block]()
+        for text in texts {
+            guard let block = Block(text) else { return nil }
+            if !blocks.contains(block) { blocks.append(block) }
         }
-        guard (1...Self.limit).contains(names.count) else { throw VPNError.invalidScope }
-        stored = .array(names.map(Value.string))
+        return (1...limit).contains(blocks.count) ? blocks : nil
     }
 
     /// Never throws: a scope that cannot be read must not make every connection unreadable.
@@ -60,13 +64,12 @@ package struct Scope: Codable, Sendable, Equatable {
 
     /// Nil when the stored value is not one the rules accept.
     private var blocks: [Block]? {
-        guard case .array(let items) = stored, (1...Self.limit).contains(items.count) else { return nil }
-        var blocks = [Block]()
-        for item in items {
-            guard case .string(let text) = item, let block = Block(text) else { return nil }
-            blocks.append(block)
+        guard case .array(let items) = stored else { return nil }
+        let texts = items.compactMap { item -> String? in
+            if case .string(let text) = item { return text }
+            return nil
         }
-        return blocks
+        return texts.count == items.count ? Self.blocks(texts) : nil
     }
 
     /// The addresses and prefixes as the person wrote them. Nil when they cannot be read.
@@ -88,23 +91,34 @@ extension Endpoint {
 }
 
 extension Store {
-    /// Nil makes the connection global.
-    func setScope(_ id: String, to texts: [String]?) throws {
-        let scope = try texts.map { try Scope($0) }
+    /// Nil makes the connection global. Returns the scope as the terminal shows it, from the write itself: another
+    /// command can change it a moment later.
+    @discardableResult
+    func setScope(_ id: String, to texts: [String]?) throws -> String {
         try update { value in
             guard let index = value.endpoints.firstIndex(where: { $0.id == id }) else { throw VPNError.notFound }
             let state = try snapshot(value)[index].state
             guard state == .disconnected || state == .failed else { throw VPNError.busy }
-            // The last failure can be about the scope that is replaced.
-            if value.endpoints[index].scope != scope, value.session?.id == id { value.session = nil }
-            value.endpoints[index].scope = scope
+            let scope = try texts.map { try Scope($0) }
+            let old = value.endpoints[index].scope
+            // The same addresses are the same scope, however they are written in the file.
+            if (old == nil) != (scope == nil) || old?.entries != scope?.entries {
+                // The last failure can be about the scope that is replaced.
+                if value.session?.id == id { value.session = nil }
+                value.endpoints[index].scope = scope
+            }
+            return try Self.text(of: scope)
         }
     }
 
     /// The scope as the terminal shows it.
     func scopeText(_ id: String) throws -> String {
         guard let entry = try read().endpoints.first(where: { $0.id == id }) else { throw VPNError.notFound }
-        guard let scope = entry.scope else { return "global" }
+        return try Self.text(of: entry.scope)
+    }
+
+    private static func text(of scope: Scope?) throws -> String {
+        guard let scope else { return "global" }
         guard let entries = scope.entries else { throw VPNError.unreadableScope }
         return entries.joined(separator: "\n")
     }

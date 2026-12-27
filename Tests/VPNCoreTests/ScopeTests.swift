@@ -126,6 +126,8 @@ private func scopes(_ store: Store) throws -> [String]? {
         try enter(state)
         #expect(throws: VPNError.busy, "\(state)") { try store.setScope(id, to: ["192.0.2.10"]) }
         #expect(throws: VPNError.busy, "\(state)") { try store.setScope(id, to: nil) }
+        // Also for a text that would be refused: what the person has to do first is to disconnect.
+        #expect(throws: VPNError.busy, "\(state)") { try store.setScope(id, to: ["host.example.org"]) }
         #expect(try scopes(store) == nil)
     }
 }
@@ -158,7 +160,10 @@ private func scopes(_ store: Store) throws -> [String]? {
             Issue.record("no text")
             continue
         }
-        #expect(!text.contains("192.0.2.10"))
+        #expect(text.contains(limited))
+        // The whole reply: every content item and the structured content.
+        let whole = "\(reply)" + String(decoding: try JSONEncoder().encode(reply.structuredContent), as: UTF8.self)
+        #expect(whole.contains(limited) && !whole.contains("192.0.2"))
         guard case .array(let items)? = reply.structuredContent?.objectValue?["profiles"] else {
             Issue.record("no profiles")
             continue
@@ -190,19 +195,20 @@ private func scopes(_ store: Store) throws -> [String]? {
     let id = try store.add("https://vpn.example.org/").id
     func run(_ arguments: [String]) throws -> (out: String, err: String, status: Int32) {
         let process = Process()
-        let out = Pipe()
-        let err = Pipe()
+        // Files and not pipes: a program that hangs is met by the time limit, not by a read that never ends.
+        let files = ["out", "err"].map { home.appendingPathComponent($0) }
+        for file in files { try Data().write(to: file) }
+        let handles = try files.map { try FileHandle(forWritingTo: $0) }
         process.executableURL = products.appendingPathComponent("che-vpn")
         process.arguments = arguments
         process.environment = ["HOME": home.path, "CFFIXED_USER_HOME": home.path, "PATH": "/usr/bin:/bin"]
-        process.standardOutput = out
-        process.standardError = err
+        process.standardOutput = handles[0]
+        process.standardError = handles[1]
         process.standardInput = FileHandle.nullDevice
         try process.run()
-        let printed = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        let said = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         process.waitForEnd()
-        return (printed, said, process.terminationStatus)
+        let said = try files.map { String(decoding: try Data(contentsOf: $0), as: UTF8.self) }
+        return (said[0], said[1], process.terminationStatus)
     }
     // The program must have found the connection of the temporary home before anything is changed.
     try #require(try run(["list"]).out.contains(id))
@@ -230,4 +236,54 @@ private func scopes(_ store: Store) throws -> [String]? {
     try store.update { $0.endpoints[0].scope = Scope(stored: .array([])) }
     let unread = try run(["scope", id])
     #expect(unread.out.isEmpty && unread.status == 1 && unread.err.contains("讀不出來"))
+}
+
+@Test func theSameScopeChangesNothing() throws {
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let id = try store.add("https://vpn.example.org/").id
+    // As another program could have written it: the same address in two forms.
+    let written = Scope(stored: .array([.string("192.0.2.10/32"), .string("192.0.2.10")]))
+    try store.update { value in
+        value.endpoints[0].scope = written
+        value.session = Session(id: id, run: UUID(), created: Date(), state: .failed, failure: .timeout)
+    }
+    #expect(try store.scopeText(id) == "192.0.2.10")
+    #expect(try store.setScope(id, to: ["192.0.2.10"]) == "192.0.2.10")
+    #expect(try store.status(id).failure == .timeout)
+    #expect(try store.read().endpoints[0].scope == written)
+}
+
+@Test func settingAScopeAnswersWithWhatWasSet() throws {
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let id = try store.add("https://vpn.example.org/").id
+    #expect(try store.setScope(id, to: ["198.51.100.0/24", "192.0.2.10/32"]) == "198.51.100.0/24\n192.0.2.10")
+    #expect(try store.setScope(id, to: nil) == "global")
+}
+
+// spectra-scenario: connection-scope / A write would make the file too large
+// spectra-scenario: connection-scope / A write would make the file too large / size of the state file
+@Test func aWriteThatCouldNotBeReadBackIsRefused() throws {
+    for (room, fits) in [(300, true), (0, false)] {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = try store.add("https://vpn.example.org/").id
+        let second = try store.add("https://other.example.org/").id
+        let file = folder.appendingPathComponent("state.json")
+        func size() throws -> Int { try Data(contentsOf: file).count }
+        try store.update { $0.endpoints[0].scope = Scope(stored: .string("")) }
+        let filler = Store.largest - (try size()) - room
+        try store.update { $0.endpoints[0].scope = Scope(stored: .string(String(repeating: "x", count: filler))) }
+        #expect(try size() == Store.largest - room)
+        let before = try Data(contentsOf: file)
+        if fits {
+            try store.setScope(second, to: ["192.0.2.10"])
+        } else {
+            #expect(throws: VPNError.storageFull) { try store.setScope(second, to: ["192.0.2.10"]) }
+            #expect(throws: VPNError.storageFull) { try store.named(first, "Lab") }
+            #expect(try Data(contentsOf: file) == before)
+        }
+        #expect(try store.read().endpoints.count == 2)
+    }
 }

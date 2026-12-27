@@ -23,6 +23,10 @@ package struct TunnelPlan: Codable, Equatable, Sendable {
     var include: [AddressRange] = []
     var exclude: [AddressRange] = []
     var peer: UInt32?
+    /// Set in what is applied for a connection the person limited. Absent in what a gateway gives.
+    var limited: Bool?
+    /// More than a gateway can give (its format counts them in one byte) and a scope of 32 entries can make of that.
+    static let ranges = 512
     /// Search suffixes do not make a default-route VPN split DNS.
     var dnsMatches: [String] {
         if include.isEmpty { return [""] }
@@ -120,7 +124,7 @@ package struct TunnelPlan: Codable, Equatable, Sendable {
     package func validate() throws {
         guard address.unicast, (576...9000).contains(mtu), mask.nonzeroBitCount == (~mask).leadingZeroBitCount,
             dns.count <= 8, domains.count <= 16, dns.allSatisfy(\.unicast),
-            include.count + exclude.count <= 255,
+            include.count + exclude.count <= Self.ranges,
             (include + exclude).allSatisfy({ $0.start <= $0.end }),
             domains.allSatisfy({ domain in
                 !domain.isEmpty && domain.utf8.count <= 253
@@ -200,7 +204,7 @@ extension TunnelPlan {
     package func applied(to scope: [ClosedRange<UInt32>]?) throws -> AppliedPlan {
         try validate()
         guard let scope else { return AppliedPlan(plan: self) }
-        // Entries that overlap must not count twice: the privileged program takes a limited number of ranges.
+        // Entries that overlap must not count twice: the number of ranges is limited.
         let wanted = Self.joined(scope.map { AddressRange(start: $0.lowerBound, end: $0.upperBound).span })
         var narrow = self
         // The exclusions of the gateway are taken out here already.
@@ -217,6 +221,7 @@ extension TunnelPlan {
         // Names are looked up as without the VPN. The servers of the gateway may not even be in the scope.
         narrow.dns = []
         narrow.domains = []
+        narrow.limited = true
         // The privileged program checks the same. Here it fails before the person is asked to allow it.
         _ = try narrow.routePrefixes()
         return AppliedPlan(plan: narrow)

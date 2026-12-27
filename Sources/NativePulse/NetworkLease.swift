@@ -48,6 +48,9 @@ final class NetworkLease {
             for prefix in prefixes {
                 if try backend.add(prefix) { installed.append(prefix) }
             }
+            // Other interfaces hold every address the person asked for: nothing would go through the tunnel, and the
+            // connection would still look like one.
+            if plan.limited == true, installed.isEmpty { throw PulseError.configuration }
             if !plan.dns.isEmpty {
                 try backend.setDNS(plan)
                 hasDNS = true

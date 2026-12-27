@@ -17,8 +17,6 @@ private func gateway(_ include: [AddressRange], _ exclude: [AddressRange] = []) 
     return plan
 }
 
-// spectra-scenario: connection-scope / The settings of the gateway are narrowed
-// spectra-scenario: connection-scope / The settings of the gateway are narrowed / routes of a limited scope
 @Test func aScopeOnlyNarrowsWhatTheGatewayGives() throws {
     let lower = range(0xc633_6400, 0xc633_647f)
     let upper = range(0xc633_6480, 0xc633_64ff)
@@ -113,8 +111,6 @@ private final class ScopedLink: LinkBackend {
     func removeDNS() {}
 }
 
-// spectra-scenario: connection-scope / A lost transport comes back
-// spectra-scenario: connection-scope / A lost transport comes back / a scope through a loss
 @Test func aScopeIsTheSameAfterALoss() throws {
     let link = ScopedLink()
     let lease = NetworkLease(link)
@@ -135,4 +131,56 @@ private final class ScopedLink: LinkBackend {
     }
     let applied = try gateway(many).applied(to: [0x0a00_0000...0x0aff_ffff, 0x0a00_0000...0x0a7f_ffff]).plan
     #expect(applied.include == many)
+}
+
+/// Other interfaces hold some prefixes: `route` ends with success, and the route is not on this interface.
+private final class Shared: LinkBackend {
+    var held: Set<String>
+    var added = [String]()
+    init(held: Set<String>) { self.held = held }
+    func address(_ plan: TunnelPlan) throws {}
+    func add(_ prefix: String) throws -> Bool {
+        if held.contains(prefix) { return false }
+        added.append(prefix)
+        return true
+    }
+    func remove(_ prefix: String) { added.removeAll { $0 == prefix } }
+    func setDNS(_ plan: TunnelPlan) throws {}
+    func removeDNS() {}
+}
+
+// spectra-scenario: connection-scope / Other interfaces hold the prefixes of the scope
+// spectra-scenario: connection-scope / Other interfaces hold the prefixes of the scope / prefixes held by other interfaces
+@Test func aLimitedConnectionNeedsARouteOfItsOwn() throws {
+    let one = "192.0.2.10/32"
+    let two = "198.51.100.0/24"
+    let limited = try gateway([]).applied(to: [host, block]).plan
+    let whole = try gateway([range(0xc633_6400, 0xc633_64ff)]).applied(to: nil).plan
+    // The settings, what is held, and the routes of the tunnel (nil: refused).
+    let rows: [(TunnelPlan, Set<String>, [String]?)] = [
+        (limited, [two], [one]), (limited, [one, two], nil), (whole, [two], []),
+    ]
+    for (plan, held, routes) in rows {
+        let link = Shared(held: held)
+        let lease = NetworkLease(link)
+        if let routes {
+            try lease.install(plan)
+            #expect(link.added == routes)
+        } else {
+            #expect(throws: PulseError.configuration) { try lease.install(plan) }
+        }
+        // The same when the network comes back and others have taken the prefixes meanwhile.
+        let later = Shared(held: [])
+        let kept = NetworkLease(later)
+        try kept.install(plan)
+        kept.withdraw()
+        later.held = held
+        if let routes {
+            try kept.restore()
+            #expect(later.added == routes)
+        } else {
+            #expect(throws: PulseError.configuration) { try kept.restore() }
+            #expect(later.added.isEmpty)
+        }
+    }
 }

@@ -4,7 +4,7 @@ import os
 
 enum VPNError: String, Error, Sendable {
     case invalidURL, unsafeStorage, invalidStorage, notFound, busy, invalidArguments, unavailable, invalidName
-    case invalidScope, unreadableScope
+    case invalidScope, unreadableScope, storageFull
     case borrowLimit = "borrow_limit"
 }
 
@@ -264,6 +264,8 @@ package final class Lease: Sendable {
 
 package struct Store: Sendable {
     let directory: URL
+    /// The largest state file that is read.
+    static let largest = 262_144
     package static var local: Store {
         Store(
             directory: URL.applicationSupportDirectory.appending(path: "che-vpn", directoryHint: .isDirectory))
@@ -290,8 +292,8 @@ package struct Store: Sendable {
         defer { close(fd) }
         var info = stat()
         guard fstat(fd, &info) == 0, Self.isPrivateFile(info) else { throw VPNError.unsafeStorage }
-        guard (1...262144).contains(info.st_size),
-            let data = try? FileHandle(fileDescriptor: fd, closeOnDealloc: false).read(upToCount: 262145),
+        guard (1...off_t(Self.largest)).contains(info.st_size),
+            let data = try? FileHandle(fileDescriptor: fd, closeOnDealloc: false).read(upToCount: Self.largest + 1),
             data.count == info.st_size,
             let value = try? JSONDecoder().decode(Registry.self, from: data),
             value.endpoints.count <= 64, Set(value.endpoints.map(\.id)).count == value.endpoints.count,
@@ -306,6 +308,9 @@ package struct Store: Sendable {
     }
 
     private func save(_ value: Registry) throws {
+        let data = try JSONEncoder().encode(value)
+        // What could not be read back must not take the place of what can.
+        guard data.count <= Self.largest else { throw VPNError.storageFull }
         let tmp = directory.appendingPathComponent("state-\(UUID().uuidString).tmp")
         let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw VPNError.unsafeStorage }
@@ -313,7 +318,6 @@ package struct Store: Sendable {
             close(fd)
             unlink(tmp.path)
         }
-        let data = try JSONEncoder().encode(value)
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
         try handle.write(contentsOf: data)
         try handle.synchronize()

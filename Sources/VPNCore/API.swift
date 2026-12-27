@@ -14,6 +14,7 @@ extension VPNError {
         case .invalidName: "這個名稱無法使用。" + ProfileName.rules
         case .invalidScope: "這個範圍無法使用，設定沒有變動。" + Scope.rules
         case .unreadableScope: "這組連線的範圍設定讀不出來，因此不會連線。請重新設定範圍，或設回 global。"
+        case .storageFull: "設定檔已達大小上限，這次的變更沒有存入，原本的設定不變。請移除不用的連線，或縮短名稱與範圍。"
         case .borrowLimit: "這次連線已有 \(Loan.limit) 筆沒有歸還的借用，不再增加。沒有新增借用，連線不變。"
         }
     }
