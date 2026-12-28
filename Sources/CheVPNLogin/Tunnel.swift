@@ -35,8 +35,16 @@ enum FailureAlert {
                 for: failure, errorType: kept.errorType, transport: transport, endedBy: kept.endedBy))
     }
 
-    /// Records how the tunnel ended. Returns what the dialog shows, or nil when there is nothing to say.
+    /// Records how the tunnel ended. Returns what the dialog shows, or nil when there is nothing to say. When the
+    /// person asked to disconnect before the connection was there, what else stopped it does not matter any more;
+    /// network settings that were not restored still do.
     static func record(_ event: TunnelEvent, _ worker: Worker) -> FailureReport? {
+        var event = event
+        if case .failed(let failure, _, false, _) = event, failure != .networkCleanup,
+            (try? worker.currentState()) == .disconnecting
+        {
+            event = .disconnected
+        }
         guard let report = report(event, transport: worker.entry.transport) else {
             _ = try? worker.change(.disconnected)
             return nil
@@ -94,20 +102,20 @@ enum Tunnel {
     }
 
     /// What the tunnel reports once the data transfer has ended and the network settings were restored, or
-    /// were not. An error of the data transfer belongs to a session that had been established.
+    /// were not. `established` is whether the transfer had begun: the person can stop it right before.
     /// When the settings were not restored, that is the failure: the person has to act on it. The reason
     /// the gateway ended the session, if it did, is kept next to it and not lost.
-    static func conclude(transferError: Error?, restored: Bool) -> TunnelEvent {
+    static func conclude(transferError: Error?, restored: Bool, established: Bool) -> TunnelEvent {
         guard restored else {
             guard let error = transferError, case .sessionEnded? = error as? PulseError else {
-                return .failed(.networkCleanup, established: true)
+                return .failed(.networkCleanup, established: established)
             }
             return .failed(
-                .networkCleanup, gatewayErrorType: gatewayErrorType(error), established: true,
+                .networkCleanup, gatewayErrorType: gatewayErrorType(error), established: established,
                 endedBy: failure(error))
         }
         guard let error = transferError, !(error is CancellationError) else { return .disconnected }
-        return failed(error, established: true)
+        return failed(error, established: established)
     }
 
     /// What the tunnel reports when a step before the data transfer fails: signing in, the plan request and
@@ -328,12 +336,16 @@ enum Tunnel {
 
     private static func transfer(
         _ worker: Worker, initial: some Carrier, plan: TunnelPlan, scope: [ClosedRange<UInt32>]?, device: Int32,
-        channel: Int32
+        channel: Int32, began: () -> Void
     ) async throws {
         // A session and the settings it came with stay together: a resumed one can have another address.
         try await keep(
             (session: initial, plan: plan), channel: channel,
-            change: { try worker.change($0) },
+            change: { state in
+                let changed = try worker.change(state)
+                if changed && state == .connected { began() }
+                return changed
+            },
             relay: { link in
                 try await whileActive(worker, seconds: 0) {
                     try await link.session.carry(device: device, channel: channel, plan: link.plan)
@@ -409,10 +421,15 @@ enum Tunnel {
             guard try worker.change(.connecting, phase: .tunnel) else { throw CancellationError() }
             let device = try configure(channel, plan: applied)
             var transferError: Error?
+            var established = false
             do {
-                try await transfer(worker, initial: session, plan: plan, scope: scope, device: device, channel: channel)
+                try await transfer(
+                    worker, initial: session, plan: plan, scope: scope, device: device, channel: channel,
+                    began: { established = true })
             } catch { transferError = error }
-            return conclude(transferError: transferError, restored: shutdownLink(channel, device: device))
+            return conclude(
+                transferError: transferError, restored: shutdownLink(channel, device: device),
+                established: established)
         } catch { return abandon(setupError: error) }
     }
 

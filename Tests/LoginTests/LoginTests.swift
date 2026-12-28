@@ -164,12 +164,16 @@ private func session(
     #expect(Tunnel.abandon(setupError: CancellationError()) == .disconnected)
     // The data transfer is the one caller that says "established": its errors reach the dialog with the flag.
     #expect(
-        Tunnel.conclude(transferError: replaced, restored: true)
+        Tunnel.conclude(transferError: replaced, restored: true, established: true)
             == .failed(.sessionReplaced, gatewayErrorType: 6, established: true))
-    #expect(Tunnel.conclude(transferError: nil, restored: true) == .disconnected)
-    #expect(Tunnel.conclude(transferError: CancellationError(), restored: true) == .disconnected)
+    #expect(Tunnel.conclude(transferError: nil, restored: true, established: true) == .disconnected)
+    #expect(Tunnel.conclude(transferError: CancellationError(), restored: true, established: true) == .disconnected)
     // When restoring the network settings fails, that failure is the code that is reported.
-    #expect(Tunnel.conclude(transferError: nil, restored: false) == .failed(.networkCleanup, established: true))
+    #expect(Tunnel.conclude(transferError: nil, restored: false, established: true) == .failed(.networkCleanup, established: true))
+    // The person stopped it before the first data was carried, and the settings were not restored.
+    #expect(
+        Tunnel.conclude(transferError: CancellationError(), restored: false, established: false)
+            == .failed(.networkCleanup, established: false))
     // The two events differ: the dialog reads the flag, so it must not be dropped on the way.
     #expect(Tunnel.failed(replaced, established: true) != Tunnel.failed(replaced, established: false))
 }
@@ -198,21 +202,21 @@ private func session(
 @Test func failedCleanUpKeepsTheReasonTheGatewayEndedTheSession() {
     func ended(_ errorType: UInt32?) -> Error { PulseError.sessionEnded(errorType: errorType) }
     #expect(
-        Tunnel.conclude(transferError: ended(6), restored: false)
+        Tunnel.conclude(transferError: ended(6), restored: false, established: true)
             == .failed(.networkCleanup, gatewayErrorType: 6, established: true, endedBy: .sessionReplaced))
     #expect(
-        Tunnel.conclude(transferError: ended(8), restored: false)
+        Tunnel.conclude(transferError: ended(8), restored: false, established: true)
             == .failed(.networkCleanup, gatewayErrorType: 8, established: true, endedBy: .sessionTimedOut))
     #expect(
-        Tunnel.conclude(transferError: ended(nil), restored: false)
+        Tunnel.conclude(transferError: ended(nil), restored: false, established: true)
             == .failed(.networkCleanup, gatewayErrorType: nil, established: true, endedBy: .sessionEnded))
     // The transfer ended in another way: there is no reason of the gateway to keep.
     let plain = TunnelEvent.failed(.networkCleanup, gatewayErrorType: nil, established: true, endedBy: nil)
-    #expect(Tunnel.conclude(transferError: nil, restored: false) == plain)
-    #expect(Tunnel.conclude(transferError: PulseError.transport, restored: false) == plain)
+    #expect(Tunnel.conclude(transferError: nil, restored: false, established: true) == plain)
+    #expect(Tunnel.conclude(transferError: PulseError.transport, restored: false, established: true) == plain)
     // The settings were restored: the event is the one of the ended session, as before.
     #expect(
-        Tunnel.conclude(transferError: ended(6), restored: true)
+        Tunnel.conclude(transferError: ended(6), restored: true, established: true)
             == .failed(.sessionReplaced, gatewayErrorType: 6, established: true, endedBy: nil))
 }
 

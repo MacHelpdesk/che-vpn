@@ -465,6 +465,31 @@ private final class ThisBuild {}
     }
 }
 
+/// The worker that is asked to stop once the tunnel program has given the interface.
+private let stopWhenAsked = OSAllocatedUnfairLock<Worker?>(initialState: nil)
+
+/// A tunnel program that gives an interface and is gone.
+private func vanishing() throws -> Int32 {
+    var pair: [Int32] = [-1, -1]
+    guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw POSIXError(.EIO) }
+    let far = pair[1]
+    var on: Int32 = 1
+    setsockopt(pair[0], SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+    Thread.detachNewThread {
+        var buffer = [CChar](repeating: 0, count: 65536)
+        _ = cv_receive_frame(far, &buffer, buffer.count)
+        _ = try? stopWhenAsked.withLock { worker in
+            defer { worker = nil }
+            return try worker?.change(.disconnecting)
+        }
+        let device = socket(AF_UNIX, SOCK_DGRAM, 0)
+        _ = cv_pass_interface(far, device)
+        close(device)
+        close(far)
+    }
+    return pair[0]
+}
+
 /// A gateway that does not answer.
 private struct Silence: PulseStream {
     func read() async throws -> Data { throw PulseError.sessionEnded(errorType: 8) }
@@ -507,6 +532,33 @@ private struct Silence: PulseStream {
     }
     #expect(signIn.0?.title == "Che VPN 無法完成連線")
     #expect(signIn.1.state == .failed && signIn.1.failure == signIn.0?.failure && !signIn.1.established)
+    // The settings are not restored after the gateway ended the session: the tunnel program is gone.
+    let cleanUp = try await outcome { worker in
+        await Tunnel.run(
+            worker, session: Line(helper, carried: { throw PulseError.sessionEnded(errorType: 8) }), plan: gateway(),
+            authorize: vanishing)
+    }
+    #expect(cleanUp.0?.title == "Che VPN 連線已結束" && cleanUp.0?.failure == .networkCleanup)
+    #expect(cleanUp.1.failure == .networkCleanup && cleanUp.1.endedBy == .sessionTimedOut)
+    #expect(cleanUp.1.gatewayErrorType == 8)
+    // The same, but the person stopped it before data was carried.
+    let early = try await outcome { worker in
+        await Tunnel.run(worker, session: Line(helper), plan: gateway()) {
+            let channel = try vanishing()
+            try worker.change(.connecting, phase: .tunnel)
+            stopWhenAsked.withLock { $0 = worker }
+            return channel
+        }
+    }
+    #expect(early.0?.title == "Che VPN 無法完成連線" && early.1.failure == .networkCleanup && early.1.endedBy == nil)
+    // The person asked to disconnect, and before that was seen something else ended it.
+    let asking = try await outcome { worker in
+        await Tunnel.run(worker, session: Line(helper), plan: gateway()) {
+            try worker.change(.disconnecting)
+            throw ended
+        }
+    }
+    #expect(asking.0 == nil && asking.1.state == .disconnected && asking.1.failure == nil)
     // The person ended it: there is nothing to say.
     let asked = try await outcome { worker in
         await Tunnel.run(worker, session: Line(helper), plan: gateway()) { throw CancellationError() }
