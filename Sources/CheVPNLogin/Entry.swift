@@ -65,6 +65,8 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var setup: Task<Void, Never>?
     private var ending = false
     private var lastState: VPNState?
+    /// The connection had been there.
+    private var connected = false
     private var watcher: Task<Void, Never>?
     private var loginStart = ContinuousClock.now
     private var reminder = LoginReminder()
@@ -297,9 +299,10 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private func refresh() {
         guard !ending else { return }
         guard let state = try? worker.currentState() else {
-            finish(.failed(.transportError, established: false))
+            finish(.failed(.transportError, established: connected))
             return
         }
+        if state == .connected { connected = true }
         if !connecting && state == .disconnecting {
             finish(.disconnected)
             return

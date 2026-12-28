@@ -244,6 +244,11 @@ import Testing
         #expect(try store.status(id).established == established)
         let text = established ? Failure.sessionEnded.message : try #require(Failure.sessionEnded.endedEarly)
         let api = API(store: store, launch: { _ in Issue.record("nothing is started") })
+        if state == .reconnecting {
+            // A record of a version that did not write the phase says nothing about it.
+            try store.update { $0.session?.phase = nil }
+            #expect(try store.status(id).phase == .unknown && store.status(id).established)
+        }
         for tool in ["vpn_status", "vpn_wait", "vpn_connect"] {
             let reply = await api.call(tool, ["profile_id": .string(id)]).structuredContent?.objectValue
             guard case .string(let message)? = reply?["message"] else {
