@@ -238,18 +238,6 @@ When Che VPN resumes a session that was already established and the gateway answ
 | first sign-in | a second initial-information challenge | additional authentication |
 | resuming an established session | a device check request | device check |
 
-
-<!-- @trace
-source: idd-4-fix1
-updated: 2026-12-15
-code:
-  - Sources/CheVPNLogin/Entry.swift
-  - Sources/CheVPNLogin/Tunnel.swift
-  - Sources/NativePulse/Wire.swift
-  - Sources/VPNCore/Session.swift
-  - Tests/LoginTests/LoginTests.swift
--->
-
 ---
 ### Requirement: The gateway error type is kept with the failure
 
