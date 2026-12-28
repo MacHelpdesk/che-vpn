@@ -64,11 +64,11 @@ tests:
 ---
 ### Requirement: Ended sessions map to their own failure codes and next actions
 
-The session-ended error SHALL map to a failure code by error type: 8 to `sessionTimedOut`, 6 to `sessionReplaced`, and every other value or an absent error type to `sessionEnded`. The mapping SHALL be the same whether the error was raised for an established session, while that session was being resumed, or during a first tunnel setup. The next action for a failed session SHALL be `retry` for `sessionTimedOut` and `sessionEnded`, and `review_failure` for `sessionReplaced`. Each of the three codes SHALL have a message that differs from the message of `gatewayDenied`.
+The session-ended error SHALL map to a failure code by error type: 8 to `sessionTimedOut`, 6 to `sessionReplaced`, and every other value or an absent error type to `sessionEnded`. The mapping SHALL be the same whether the error was raised for an established session, while that session was being resumed, or during a first tunnel setup. The next action for a failed session SHALL be `retry` for `sessionTimedOut` and `sessionEnded`, and `review_failure` for `sessionReplaced`. Each of the three codes SHALL have a message that differs from the message of `gatewayDenied`. There is one exception: when the network settings of an established session are not restored, the failure is `networkCleanup`, and the code of the mapping is kept next to it (see the requirement on a failed network clean-up).
 
 #### Scenario: An ended session is reported
 
-- **WHEN** a session fails with the session-ended error, whether or not it had been established
+- **WHEN** a session fails with the session-ended error, whether or not it had been established, and the network settings were restored or never changed
 - **THEN** the stored failure code and the next action follow the mapping for its error type
 
 ##### Example: failure codes and next actions for ended sessions
@@ -80,18 +80,6 @@ The session-ended error SHALL map to a failure code by error type: 8 to `session
 | 7 | `sessionEnded` | `retry` |
 | 42 | `sessionEnded` | `retry` |
 | absent | `sessionEnded` | `retry` |
-
-
-<!-- @trace
-source: idd-4-fix1
-updated: 2026-12-15
-code:
-  - Sources/CheVPNLogin/Entry.swift
-  - Sources/CheVPNLogin/Tunnel.swift
-  - Sources/NativePulse/Wire.swift
-  - Sources/VPNCore/Session.swift
-  - Tests/LoginTests/LoginTests.swift
--->
 
 ---
 ### Requirement: Sign-in refusals keep the gatewayDenied code
@@ -297,9 +285,9 @@ When the data transfer of an established session ended with the session-ended er
 
 The stored session SHALL keep that code only when the failure is `networkCleanup` and the code is one of the three ended-session codes. The status of the connection SHALL then have the field `ended_by` with that code; in every other case the status SHALL have no `ended_by` field. `next_action` SHALL be the one of `networkCleanup`.
 
-The text that explains such a failure SHALL be the message of `networkCleanup`, an empty line, and one sentence for the ended-by code that says the gateway had ended the session before and why. That sentence SHALL NOT tell the person to reconnect: the clean-up is what the person acts on. The failure dialog SHALL show this text, and its diagnostic line SHALL name both codes, with the error type in parentheses after the ended-by code when one was read. Every reply of the MCP tools that explains the failed status SHALL begin with the same text: the reply of `vpn_status` and of `vpn_wait` for the failed connection, and the reply that refuses `vpn_connect` because of the failure (`vpn_reconnect` is not refused: it starts a new connection, whose status no longer holds the failure).
+The text that explains such a failure SHALL be the message of `networkCleanup`, an empty line, and one sentence for the ended-by code that says the gateway had ended the session before and, for `sessionTimedOut` and `sessionReplaced`, why. That sentence SHALL NOT tell the person to reconnect: the clean-up is what the person acts on. The failure dialog SHALL show this text, and its diagnostic line SHALL name both codes, with the error type in parentheses after the ended-by code when one was read. Every reply of the MCP tools that explains the failed status SHALL begin with the same text: the reply of `vpn_status` and of `vpn_wait` for the failed connection, and the reply that refuses `vpn_connect` because of the failure (`vpn_reconnect` is not refused because of the failure: it starts a new connection, whose status no longer holds the failure; while another connection is in use it answers `busy`).
 
-One function SHALL turn a tunnel event into what is stored (failure code, ended-by code, error type) and what the dialog shows (title, text, diagnostic line), and the code that ends the tunnel SHALL use its result for both.
+One function SHALL turn a tunnel event into what is stored (failure code, ended-by code, error type) and what the dialog shows (title, text, diagnostic line), and the code that ends the tunnel SHALL use its result for both. An ended-by code or an error type that does not go with the failure SHALL be left out of both.
 
 Known limitation: a process started before the upgrade that introduced the stored field drops it when it writes the state file back.
 
@@ -357,6 +345,11 @@ Known limitation: a process started before the upgrade that introduced the store
 | `sessionEnded` | 在這之前，閘道已經結束這次連線。 |
 | `gatewayDenied` | no sentence: the text is the message of `networkCleanup` alone |
 
+#### Scenario: A reply explains a failed clean-up
+
+- **WHEN** a tool of the Example is called for a connection whose stored failure is `networkCleanup` with an ended-by code
+- **THEN** its reply has the code of the Example, and its text begins with the text of the dialog where the Example says so
+
 ##### Example: replies that explain a failed clean-up
 
 A connection whose stored failure is `networkCleanup` with the ended-by code `sessionTimedOut` and the error type 8.
@@ -377,10 +370,12 @@ A connection whose stored failure is `networkCleanup` with the ended-by code `se
 
 | Event | Protocol | Failure | Ended by | Error type | Title | Diagnostic line |
 | ----- | -------- | ------- | -------- | ---------- | ----- | --------------- |
-| failed `networkCleanup`, error type 8, established, ended by `sessionTimedOut` | pulse | `networkCleanup` | `sessionTimedOut` | 8 | Che VPN 無法完成連線 | `networkCleanup · sessionTimedOut (8) · pulse` |
+| failed `networkCleanup`, error type 8, established, ended by `sessionTimedOut` | pulse | `networkCleanup` | `sessionTimedOut` | 8 | Che VPN 連線已結束 | `networkCleanup · sessionTimedOut (8) · pulse` |
 | failed `sessionReplaced`, error type 6, established | pulse | `sessionReplaced` | none | 6 | Che VPN 連線已結束 | `sessionReplaced (6) · pulse` |
 | failed `sessionReplaced`, error type 6, not established | pulse | `sessionReplaced` | none | 6 | Che VPN 無法完成連線 | `sessionReplaced (6) · pulse` |
 | failed `gatewayDenied`, not established | auto | `gatewayDenied` | none | none | Che VPN 無法完成連線 | `gatewayDenied · auto` |
+| failed `gatewayDenied`, error type 8, established, ended by `sessionTimedOut` | pulse | `gatewayDenied` | none | none | Che VPN 連線已結束 | `gatewayDenied · pulse` |
+| failed `networkCleanup`, error type 8, established, ended by `gatewayDenied` | pulse | `networkCleanup` | none | none | Che VPN 連線已結束 | `networkCleanup · pulse` |
 | disconnected | pulse | no report | | | | |
 
 ---
