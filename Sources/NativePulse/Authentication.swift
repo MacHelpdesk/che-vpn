@@ -118,12 +118,12 @@ extension PulseSession {
         if let ip = (stream as? TLSChannel)?.localAddress { info += " clientIp=\(ip)" }
         info += " clientCapabilities={}\n\u{0}"
         try await sendFrame(Frame.juniper, 0x88, Data(info.utf8))
-        let intro = try await nextFrame()
+        let intro = try await answer()
         try EAP.checkFrame(intro)
         guard intro.type == 5, intro.payload.count == 4 else { throw PulseError.additionalAuthentication }
         let identity = try EAP.response(id: 1, body: Data([1]) + Data("anonymous".utf8))
         try await sendFrame(Frame.tcg, 6, identity)
-        let (id, _) = try EAP.challenge(try await nextFrame())
+        let (id, _) = try EAP.challenge(try await answer())
         authentication = .waiting(id)
     }
 
@@ -140,12 +140,12 @@ extension PulseSession {
         ])
         defer { body.resetBytes(in: body.startIndex..<body.endIndex) }
         try await sendFrame(Frame.tcg, 6, try EAP.response(id: id, body: body))
-        let (confirmation, fields) = try EAP.challenge(try await nextFrame())
+        let (confirmation, fields) = try EAP.challenge(try await answer(signedIn: true))
         let grants = fields.filter { $0.domain == EAP.vendor && $0.code == 0xd53 }
         guard grants.count == 1, let issued = grants.first?.value, EAP.checkGrant(issued)
         else { throw PulseError.additionalAuthentication }
         try await sendFrame(Frame.tcg, 6, try EAP.response(id: confirmation, body: EAP.content([])))
-        let result = try await nextFrame()
+        let result = try await answer(signedIn: true)
         try EAP.checkFrame(result)
         guard result.type == 7, result.payload.count == 8,
             result.payload[4] == 3, try result.payload.number(6, as: UInt16.self) == 4
@@ -170,7 +170,7 @@ extension PulseSession {
         matching plan: TunnelPlan, transport: any PulseStream
     ) async throws -> (session: PulseSession, plan: TunnelPlan) {
         guard let grant = resumedGrant, case .complete = authentication else { throw PulseError.loginRequired }
-        let replacement = PulseSession(gateway: gateway, stream: transport)
+        let replacement = PulseSession(gateway: gateway, stream: transport, replacing: true)
         do {
             _ = try await replacement.negotiate()
             try await replacement.startAuthentication()

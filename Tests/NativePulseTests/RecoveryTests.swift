@@ -146,6 +146,38 @@ private func endedChunks(_ payload: String) -> [Data] {
     }
 }
 
+// spectra-scenario: session-termination / The gateway ends the session before the plan request
+// spectra-scenario: session-termination / The gateway ends the session before the plan request / 0x93 in each earlier step
+@Test func endOfSessionIsReadInEveryStep() async throws {
+    // What came before the frame, the error of a resumption, and the error of a first connection.
+    let rows: [(String, [Data], PulseError)] = [
+        ("version exchange", [upgradeReply], .invalidVersion),
+        ("start of the authentication", [upgradeReply, versionReply], .malformedFrame),
+        ("request for the sign-in", [upgradeReply, versionReply, authIntro], .malformedFrame),
+        ("answer to the grant", [upgradeReply, versionReply, authIntro, initialInfo], .sessionEnded(errorType: 8)),
+        ("confirmation", [upgradeReply, versionReply, authIntro, initialInfo, issued], .sessionEnded(errorType: 8)),
+    ]
+    let ended = endedChunks("errorType=8 errorString=x\n").suffix(1)
+    for (step, before, first) in rows {
+        let (session, plan) = try await onlineSession()
+        await #expect(throws: PulseError.sessionEnded(errorType: 8), "\(step)") {
+            try await session.resume(matching: plan, transport: FixtureStream(before + ended))
+        }
+        let fresh = PulseSession(gateway: try fixtureGateway(), stream: FixtureStream(before + ended))
+        await #expect(throws: first, "\(step)") {
+            _ = try await fresh.negotiate()
+            try await fresh.startAuthentication()
+            try await fresh.finishAuthentication(browserGrant: loginFixture)
+        }
+    }
+    // The text is not read as a number when it is none.
+    let (session, plan) = try await onlineSession()
+    await #expect(throws: PulseError.sessionEnded(errorType: nil)) {
+        try await session.resume(
+            matching: plan, transport: FixtureStream([upgradeReply] + endedChunks("garbage").suffix(1)))
+    }
+}
+
 // spectra-scenario: session-termination / The gateway refuses a resumption
 // spectra-scenario: session-termination / The gateway refuses a resumption / refusal while resuming and while first connecting
 // spec-example: session-termination / refusal while resuming and while first connecting

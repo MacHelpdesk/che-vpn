@@ -36,6 +36,8 @@ package struct Gateway: Sendable {
 package actor PulseSession {
     let gateway: Gateway
     nonisolated let stream: any PulseStream
+    /// It takes the place of a session that had been established.
+    private let replaces: Bool
     private var decoder = FrameDecoder()
     private(set) var version: UInt8?
     private var sequence: UInt32 = 1
@@ -50,13 +52,15 @@ package actor PulseSession {
     /// what the transfer reports when its sending side failed first. A session runs one transfer.
     var endNotice: PulseError?
 
-    init(gateway: Gateway, stream: any PulseStream) {
+    init(gateway: Gateway, stream: any PulseStream, replacing: Bool = false) {
         self.gateway = gateway
+        self.replaces = replacing
         self.stream = stream
     }
 
     package init(gateway: Gateway) throws {
         self.gateway = gateway
+        self.replaces = false
         self.stream = try TLSChannel(gateway)
     }
 
@@ -74,7 +78,7 @@ package actor PulseSession {
             }
         }
         try await stream.send(VersionExchange.request)
-        let selected = try VersionExchange.accept(try await nextFrame())
+        let selected = try VersionExchange.accept(try await answer())
         version = selected
         return selected
     }
@@ -92,6 +96,17 @@ package actor PulseSession {
             let chunk = try await readChunk()
             try decoder.feed(chunk)
         }
+    }
+
+    /// The answer to a step before the settings are asked for. The gateway can end the session in place of it: a session
+    /// that is taken up again at every step, a new one once the sign-in was handed over (`signedIn`). Before that there
+    /// is no session to end, and such a frame is an answer like any other that does not belong there.
+    func answer(signedIn: Bool = false) async throws -> Frame {
+        let frame = try await nextFrame()
+        if replaces || signedIn, frame.vendor == Frame.juniper, frame.type == 0x93 {
+            throw PulseError.sessionEnded(errorType: SessionEnd.errorType(frame.payload))
+        }
+        return frame
     }
 
     func sendFrame(_ vendor: UInt32, _ type: UInt32, _ body: Data = Data()) async throws {
