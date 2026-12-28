@@ -273,6 +273,12 @@ enum Operation: String, CaseIterable {
     }
 }
 
+/// The clock of a wait. A test gives its own, and sees whether and how long a wait sleeps.
+struct Pace: Sendable {
+    var now: @Sendable () -> ContinuousClock.Instant = { .now }
+    var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+}
+
 struct API: Sendable {
     let store: Store
     let launch: @Sendable (UUID) throws -> Void
@@ -281,6 +287,7 @@ struct API: Sendable {
     let preflight: Preflight
     let keychain: KeychainBroker
     let network: Network
+    let pace: Pace
     /// Clears the website data of one connection. Unavailable unless the caller provides it.
     let clear: Clear
     /// Opens the add dialog on this computer. Unavailable unless the caller provides it.
@@ -291,9 +298,11 @@ struct API: Sendable {
         preflight: @escaping Preflight = PulseCheck.installed,
         clear: @escaping Clear = { _, _ in throw VPNError.unavailable },
         addEntry: @escaping @Sendable () async -> AddOutcome = { .unavailable },
-        network: Network = .system
+        network: Network = .system,
+        pace: Pace = Pace()
     ) {
         self.network = network
+        self.pace = pace
         self.clear = clear
         self.addEntry = addEntry
         self.store = store
@@ -360,7 +369,7 @@ struct API: Sendable {
             guard case .string(let raw) = args["target"] ?? .string("connected"),
                 let target = VPNState(rawValue: raw), target == .connected || target == .disconnected
             else { throw VPNError.invalidArguments }
-            let end = ContinuousClock.now.advanced(by: .seconds(seconds))
+            let end = pace.now().advanced(by: .seconds(seconds))
             while true {
                 try Task.checkCancellation()
                 let current: Status
@@ -379,10 +388,10 @@ struct API: Sendable {
                 }
                 if current.state == target { return Reply("target_reached", "已達到指定狀態。", [current]) }
                 if current.state == .failed { return report(current, asError: true) }
-                if ContinuousClock.now >= end {
+                if pace.now() >= end {
                     return Reply("timeout", "等待逾時。請查詢目前狀態，勿重送登入要求。", [current])
                 }
-                try await Task.sleep(for: .milliseconds(350))
+                try await pace.sleep(.milliseconds(350))
             }
         }
         if op == .protocolMode {
