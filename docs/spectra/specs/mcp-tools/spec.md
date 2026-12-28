@@ -872,7 +872,7 @@ The usage text of the program SHALL state the range and the default in the line 
 | 45 | 45 |
 | none | 15 |
 
-The connection is looked at again every 350 milliseconds, so a reply comes up to that much later.
+Between two looks at the connection the wait sleeps 350 milliseconds, so a reply comes up to that much later.
 
 #### Scenario: The wait is asked for in the terminal
 
@@ -1211,7 +1211,7 @@ code:
 ---
 ### Requirement: A request that comes too early is answered
 
-A client that follows the protocol waits for the reply to `initialize` before it sends another request. When it does not wait, the server SHALL still answer each request that it receives while its input is open: with the result, or with the error `-32600` when the handshake is not done. A request SHALL NOT stay without an answer. Which of the two answers comes is not promised.
+A client that follows the protocol waits for the reply to `initialize` before it sends another request. When it does not wait, the server SHALL still answer each request that it receives while its input is open: with the result, or with the error `-32600` when the handshake is not done. A request SHALL NOT stay without an answer, unless the client cancels it. Which of the two answers comes is not promised.
 
 #### Scenario: Requests are sent without waiting for initialize
 
