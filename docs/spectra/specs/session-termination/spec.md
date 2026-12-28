@@ -390,7 +390,7 @@ The reader SHALL record an end-of-session frame it reads before it raises the se
 
 An error of the sender that is not one of those two transport errors SHALL be reported at once, and so SHALL an error of the reader that comes before any error of the sender: when the reader itself meets the closed connection, there is nothing to wait for.
 
-Known limitations: nothing in this requirement has been tested against a real gateway, so whether the network layer still delivers a frame that had arrived once a send has failed is not known. When the connection is reset in a way that discards the frame, the reader cannot read it and the transport error is reported. A send failure that the stream reports as a timeout or as a certificate error is not one of the two transport errors and is reported at once (issue #18). The moment the sending side catches its error is later than the moment the send failed in the transport by the time the task takes to resume; no test tells the two apart. When the reader fails with another error just before the sender but the failure of the sender is seen first, the transport error of the sender is reported, at once. A session runs one transfer: the recorded frame is not cleared, and a resumed connection uses a new session.
+Known limitations: nothing in this requirement has been tested against a real gateway, so whether the network layer still delivers a frame that had arrived once a send has failed is not known. When the connection is reset in a way that discards the frame, the reader cannot read it and the transport error is reported. A send failure that the stream reports as a timeout or as a certificate error is not one of the two transport errors and is reported at once. Measured on macOS 27 with a TLS server on the same computer, no way of closing the connection leads there: after a regular close, a close without the TLS notice, or a reset, a failed send is a transport failure, and after the TLS notice alone no send fails and the reader meets the end. The moment the sending side catches its error is later than the moment the send failed in the transport by the time the task takes to resume; no test tells the two apart. When the reader fails with another error just before the sender but the failure of the sender is seen first, the transport error of the sender is reported, at once. A session runs one transfer: the recorded frame is not cleared, and a resumed connection uses a new session.
 
 #### Scenario: The gateway sends an end-of-session frame and closes the connection
 
@@ -408,6 +408,7 @@ The transfer runs with a waiting time of 1000 ms unless a row says otherwise. Fr
 | connection closed | nothing | connection closed |
 | transport failure | nothing | transport failure |
 | transport failure | a frame of an unsupported type after 100 ms | transport failure |
+| transport failure | the end of the connection after 100 ms | transport failure, less than 700 ms after the failed send |
 | transport failure | `errorType=8 errorString=x\n` after 2000 ms | transport failure |
 | transport failure | nothing; the transfer is cancelled after 100 ms | transport failure, less than 700 ms after the failed send |
 | transport failure | nothing; no waiting time is given | transport failure, no earlier than 500 ms after the failed send; the caller is told 500 ms |
