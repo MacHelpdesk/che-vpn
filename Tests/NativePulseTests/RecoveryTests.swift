@@ -53,6 +53,8 @@ private func onlineSession() async throws -> (PulseSession, TunnelPlan) {
         ("the address and a DNS server", [address: 33, dns: 2], nil),
         ("an MTU that is not accepted", [high: 0x25], nil),
         ("an address that is not accepted", [address - 3: 127], nil),
+        ("another format of the settings", [16: 0], nil),
+        ("a length that is wrong", [31: 0xff], nil),
     ]
     for (name, changes, expected) in rows {
         let (session, plan) = try await onlineSession()
@@ -77,6 +79,15 @@ private func onlineSession() async throws -> (PulseSession, TunnelPlan) {
     let stream = FixtureStream([upgradeReply, versionReply, authIntro, initialInfo] + configChunks())
     await #expect(throws: PulseError.settingsChanged, "the address of the gateway") {
         try await session.resume(matching: plan, transport: stream)
+    }
+    // Too short to say what it is; and something else than settings, which is not a change of the settings.
+    for (type, expected) in [(1, PulseError.settingsChanged), (0x55, .configuration), (0x8f, .configuration)] {
+        let (session, plan) = try await onlineSession()
+        let frame = Frame(vendor: 0xa4c, type: UInt32(type), sequence: 5, payload: Data([0, 0])).encoded
+        let stream = FixtureStream([upgradeReply, versionReply, authIntro, initialInfo, issued, authSuccess, frame])
+        await #expect(throws: expected, "\(type)") {
+            try await session.resume(matching: plan, transport: stream)
+        }
     }
 }
 
