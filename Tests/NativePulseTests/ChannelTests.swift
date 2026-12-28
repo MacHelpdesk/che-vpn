@@ -121,3 +121,20 @@ private final class ThisBuild {}
     let linked = try run("/usr/bin/otool", ["-L", tunnel.path]).1.lowercased()
     #expect(!linked.isEmpty && !linked.contains("openconnect") && !linked.contains("gnutls"))
 }
+
+/// The build of the package does not stop at a warning. This file checks who is at the other end of the channel.
+@Test func theChannelCompilesWithoutAWarning() throws {
+    let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("Sources/LocalChannel")
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+    process.arguments = [
+        "clang", "-fsyntax-only", "-Wall", "-Wextra", "-Werror", "-std=c11", "-D_DARWIN_C_SOURCE",
+        "-I", source.appendingPathComponent("include").path, source.appendingPathComponent("channel.c").path,
+    ]
+    try process.run()
+    let end = ContinuousClock.now + .seconds(60)
+    while process.isRunning && ContinuousClock.now < end { usleep(5000) }
+    try #require(!process.isRunning)
+    #expect(process.terminationStatus == 0)
+}

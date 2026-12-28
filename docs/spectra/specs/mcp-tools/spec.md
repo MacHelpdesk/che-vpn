@@ -544,7 +544,7 @@ code:
   - Tests/VPNCoreTests/NameTests.swift
   - docs/security.md
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 #### Scenario: The reply of a rename does not repeat the name in its message
@@ -573,7 +573,7 @@ code:
   - Tests/VPNCoreTests/NameTests.swift
   - docs/security.md
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 ---
@@ -609,7 +609,7 @@ code:
   - Tests/VPNCoreTests/NameTests.swift
   - docs/security.md
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 ---
@@ -652,7 +652,7 @@ code:
   - Tests/VPNCoreTests/NameTests.swift
   - docs/security.md
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 
@@ -670,7 +670,7 @@ code:
   - Tests/VPNCoreTests/NameTests.swift
   - docs/security.md
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 ---
@@ -783,7 +783,7 @@ code:
   - Tests/VPNCoreTests/NameTests.swift
   - docs/security.md
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 <!-- @trace
@@ -800,7 +800,7 @@ code:
   - Tests/VPNCoreTests/NameTests.swift
   - docs/security.md
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 <!-- @trace

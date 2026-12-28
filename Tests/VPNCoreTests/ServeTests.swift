@@ -6,8 +6,7 @@ private let program = products.appendingPathComponent("che-vpn")
 // spec-example: mcp-tools / tools and their arguments
 @Test func theServerListsItsToolsAndTheirArguments() throws {
     let home = try TemporaryHome()
-    let profile = try home.run(program, ["add"], input: "https://vpn.example.org/portal\n").out
-        .trimmingCharacters(in: .whitespacesAndNewlines)
+    let profile = try home.add(program, "https://vpn.example.org/portal")
     let server = try Serving(program, in: home)
     #expect(try server.handshake() == "che-vpn")
 
@@ -59,7 +58,8 @@ private let program = products.appendingPathComponent("che-vpn")
     #expect(end.status == 0 && !(server.transcript + end.err).contains("MUST_NOT_ECHO"))
 
     let listed = try home.run(program, ["list"])
-    #expect(listed.status == 0 && listed.out.contains("\"profiles\"") && !listed.out.contains("https://"))
+    let reply = try JSONSerialization.jsonObject(with: Data(listed.out.utf8)) as? [String: Any]
+    #expect(listed.status == 0 && reply?["code"] as? String == "profiles" && !listed.out.contains("https://"))
     let invalid = try home.run(program, ["connect", "MUST_NOT_ECHO"])
     #expect(invalid.status != 0 && !(invalid.out + invalid.err).contains("MUST_NOT_ECHO"))
 }
@@ -105,12 +105,12 @@ private func standIns(in home: TemporaryHome) throws -> URL {
 @Test func theManagementCommandsPrintWhatTheySay() throws {
     let home = try TemporaryHome()
     let cli = try standIns(in: home)
-    func command(_ arguments: String..., input: String = "") throws -> String {
-        let ran = try home.run(cli, arguments, input: input)
+    func command(_ arguments: String...) throws -> String {
+        let ran = try home.run(cli, arguments)
         #expect(ran.status == 0, "\(arguments): \(ran.err)")
         return ran.out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
-    let id = try command("add", input: "https://managed.example.org/\n")
+    let id = try home.add(cli, "https://managed.example.org/")
     #expect(id.hasPrefix("vpn_") && id.utf8.count == 20)
     #expect(try command("preference", id) == "ask")
     #expect(try command("remember", id) == "這組連線已啟用記住登入，實際期限依登入網站規定。")
@@ -127,8 +127,7 @@ private func standIns(in home: TemporaryHome) throws -> URL {
 @Test func aFailedCheckStopsAConnectionAndAPassedOneOpensTheSignInOnce() async throws {
     let home = try TemporaryHome()
     let cli = try standIns(in: home)
-    let profile = try home.run(cli, ["add"], input: "https://vpn.example.org:8443/staff-login\n").out
-        .trimmingCharacters(in: .whitespacesAndNewlines)
+    let profile = try home.add(cli, "https://vpn.example.org:8443/staff-login")
     #expect(try home.run(cli, ["protocol", profile, "pulse"]).out == "pulse\n")
     let one = ["profile_id": profile]
     try home.write("signal", "P")
@@ -170,8 +169,7 @@ private func standIns(in home: TemporaryHome) throws -> URL {
 @Test func vpnAddReportsTheConnectionThePersonAdded() throws {
     let home = try TemporaryHome()
     let cli = try standIns(in: home)
-    let profile = try home.run(cli, ["add"], input: "https://vpn.example.org/\n").out
-        .trimmingCharacters(in: .whitespacesAndNewlines)
+    let profile = try home.add(cli, "https://vpn.example.org/")
     let server = try Serving(cli, in: home)
     _ = try server.handshake()
     func listing(_ id: Int) throws -> [String] {

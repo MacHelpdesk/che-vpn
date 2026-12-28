@@ -129,6 +129,7 @@ private final class Slept: @unchecked Sendable {
         let result = await api.call("vpn_wait", args)
         #expect(text(result.structuredContent?.objectValue?["code"]) == "timeout" && result.isError != true)
         // It looks again after each nap, so it can end one nap late.
+        #expect(clock.naps.allSatisfy { $0 == .milliseconds(350) })
         #expect(clock.total >= .seconds(expected) && clock.total < .seconds(expected) + .milliseconds(350), "\(expected)")
     }
 }

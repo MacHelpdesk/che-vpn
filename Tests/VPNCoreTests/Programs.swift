@@ -25,6 +25,20 @@ final class TemporaryHome: Sendable {
         let out: String
         let err: String
     }
+    /// Adds a connection and gives its identifier. Not before the program has shown that it uses this home: one that
+    /// does not would write into the settings of the person who runs the tests. So this stops the test.
+    func add(_ program: URL, _ address: String) throws -> String {
+        let lock = url.appendingPathComponent("Library/Application Support/che-vpn/control.lock")
+        if !FileManager.default.fileExists(atPath: lock.path) {
+            let list = try run(program, ["list"])
+            let reply = try JSONSerialization.jsonObject(with: Data(list.out.utf8)) as? [String: Any]
+            try #require(reply?["code"] as? String == "profiles" && (reply?["profiles"] as? [Any])?.isEmpty == true)
+            try #require(FileManager.default.fileExists(atPath: lock.path), "the program does not use the temporary home")
+        }
+        let added = try run(program, ["add"], input: address + "\n")
+        #expect(added.status == 0, "\(added.err)")
+        return added.out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     /// Runs a program to its end. What it reads and says goes through files, so that nobody waits for a full pipe.
     func run(_ program: URL, _ arguments: [String], input: String = "") throws -> Ran {
         let names = ["in", "out", "err"].map { url.appendingPathComponent("\(UUID().uuidString).\($0)") }
@@ -67,6 +81,9 @@ final class Serving: @unchecked Sendable {
     private let lock = NSLock()
     private var rest = Data()
     private var replies = [Int: [String: Any]]()
+    private var asked = Set<Int>()
+    /// Lines that are not the one answer to a request that was sent.
+    private var stray = [String]()
     private var text = ""
 
     init(_ program: URL, in home: TemporaryHome) throws {
@@ -79,9 +96,13 @@ final class Serving: @unchecked Sendable {
         process.standardInput = input
         process.standardOutput = output
         process.standardError = try FileHandle(forWritingTo: said)
+        // A server that has ended is an error of the write, not the end of the tests.
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         output.fileHandleForReading.readabilityHandler = { [weak self] in
             // What came is read also when nobody waits for it any more.
             let data = $0.availableData
+            // At the end of the output it would be called again and again.
+            if data.isEmpty { $0.readabilityHandler = nil }
             self?.take(data)
         }
         try process.run()
@@ -98,9 +119,13 @@ final class Serving: @unchecked Sendable {
                 let line = Data(rest[..<end])
                 rest = Data(rest[(end + 1)...])
                 text += String(decoding: line, as: UTF8.self) + "\n"
-                if let reply = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any], let id = reply["id"] as? Int {
-                    replies[id] = reply
+                guard let reply = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+                    let id = reply["id"] as? Int, asked.contains(id), replies[id] == nil
+                else {
+                    stray.append(String(decoding: line, as: UTF8.self))
+                    continue
                 }
+                replies[id] = reply
             }
         }
     }
@@ -114,6 +139,7 @@ final class Serving: @unchecked Sendable {
         let lines = try messages.map {
             try JSONSerialization.data(withJSONObject: $0.merging(["jsonrpc": "2.0"]) { $1 }) + Data([10])
         }
+        lock.withLock { asked.formUnion(messages.compactMap { $0["id"] as? Int }) }
         try input.fileHandleForWriting.write(contentsOf: lines.reduce(Data(), +))
     }
 
@@ -157,10 +183,12 @@ final class Serving: @unchecked Sendable {
         return Reply(fields: fields, isError: result["isError"] as? Bool == true)
     }
 
-    /// Ends the input and waits for the program. Its exit status, and what it wrote to standard error.
+    /// Ends the input and waits for the program. Its exit status, and what it wrote to standard error. Its output held
+    /// one answer to each request, and nothing else.
     func finish() throws -> (status: Int32, err: String) {
         try input.fileHandleForWriting.close()
-        process.waitForEnd()
+        process.waitForEnd(within: .seconds(10))
+        lock.withLock { #expect(stray == [] && rest.isEmpty) }
         return (process.terminationStatus, try String(contentsOf: said, encoding: .utf8))
     }
 }

@@ -58,7 +58,7 @@ code:
   - Tests/NativePulseTests/RecoveryTests.swift
   - Tests/VPNCoreTests/SessionTests.swift
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 ---
