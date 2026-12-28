@@ -121,6 +121,14 @@ package struct TunnelPlan: Codable, Equatable, Sendable {
         }
     }
 
+    /// A gateway may give another address when it takes a session back. Everything else decides which traffic goes
+    /// into the tunnel or how, and that is what the person allowed.
+    func differsOnlyInAddress(from other: Self) -> Bool {
+        var same = self
+        same.address = other.address
+        return same == other
+    }
+
     package func validate() throws {
         guard address.unicast, (576...9000).contains(mtu), mask.nonzeroBitCount == (~mask).leadingZeroBitCount,
             dns.count <= 8, domains.count <= 16, dns.allSatisfy(\.unicast),
@@ -195,7 +203,7 @@ package struct TunnelPlan: Codable, Equatable, Sendable {
 }
 
 /// What is applied to this computer. Its own type, because resuming a session compares what the gateway gives with
-/// what it gave before: that is the `TunnelPlan`, never this one.
+/// what it gave before: that is the `TunnelPlan`, never this one. Only the privileged program compares this one.
 package struct AppliedPlan: Encodable, Sendable {
     let plan: TunnelPlan
     package func encode(to encoder: any Encoder) throws {

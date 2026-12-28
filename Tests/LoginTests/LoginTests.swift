@@ -115,7 +115,7 @@ private func session(
 // spectra-scenario: session-termination / The failure dialog is shown / dialog title by failure code
 // spec-example: session-termination / dialog title by failure code
 @Test func failureDialogTitleSaysAnEndedSessionHasEnded() {
-    for code in [Failure.sessionTimedOut, .sessionReplaced, .sessionEnded] {
+    for code in [Failure.sessionTimedOut, .sessionReplaced, .sessionEnded, .settingsChanged] {
         #expect(FailureAlert.title(for: code, established: true) == "Che VPN 連線已結束")
         // The same code before the session was established: nothing had been connected yet.
         #expect(FailureAlert.title(for: code, established: false) == "Che VPN 無法完成連線")
@@ -271,4 +271,13 @@ private func session(
     #expect(refused.text == Failure.gatewayDenied.message)
     // A session that was disconnected has no failure to store or show.
     #expect(FailureAlert.report(.disconnected, transport: .pulse) == nil)
+}
+
+/// Not the text of a set-up that failed: the interface is fine, and the person has to connect again.
+@Test func aChangeOfTheSettingsIsSaidAsSuch() {
+    #expect(Tunnel.failure(PulseError.settingsChanged) == .settingsChanged)
+    let message = Failure.settingsChanged.message
+    #expect(message.contains("網路設定") && message.contains("重新連線"))
+    #expect(!message.contains("介面"))
+    #expect(NextAction.forStatus(.failed, phase: .unknown, failure: .settingsChanged) == .retry)
 }

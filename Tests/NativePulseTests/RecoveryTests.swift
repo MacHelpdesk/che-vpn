@@ -3,10 +3,10 @@ import Testing
 
 @testable import NativePulse
 
-private func configChunks(_ address: UInt8 = 31) -> [Data] {
+/// The settings of the gateway, with some of their bytes changed.
+private func configChunks(_ changes: [Int: UInt8] = [:]) -> [Data] {
     var plan = configuration()
-    let start = 92
-    plan[start + 7] = address
+    for (index, value) in changes { plan[index] = value }
     let packet = Frame(vendor: 0xa4c, type: 1, sequence: 5, payload: plan).encoded
     let end = Frame(vendor: 0xa4c, type: 0x8f, sequence: 6, payload: Data([0, 0, 0, 0])).encoded
     return [issued, authSuccess, packet, end]
@@ -22,7 +22,8 @@ private func onlineSession() async throws -> (PulseSession, TunnelPlan) {
 @Test func resumptionUsesTheLatestSessionAndOnlyAfterFreshHandshake() async throws {
     let (session, plan) = try await onlineSession()
     let stream = FixtureStream([upgradeReply, versionReply, authIntro, initialInfo] + configChunks())
-    let next = try await session.resume(matching: plan, transport: stream)
+    let (next, renewed) = try await session.resume(matching: plan, transport: stream)
+    #expect(renewed == plan)
     let writes = await stream.sent
     try #require(writes.count == 6)
     #expect(writes[1] == VersionExchange.request)
@@ -34,12 +35,42 @@ private func onlineSession() async throws -> (PulseSession, TunnelPlan) {
     next.close()
 }
 
-@Test func changedNetworkAssignmentStopsResumption() async throws {
-    let (session, plan) = try await onlineSession()
-    let stream = FixtureStream([upgradeReply, versionReply, authIntro, initialInfo] + configChunks(33))
-    await #expect(throws: PulseError.configuration) {
-        try await session.resume(matching: plan, transport: stream)
+// spectra-scenario: connection-recovery / The gateway gives its settings again
+// spectra-scenario: connection-recovery / The gateway gives its settings again / what may differ
+@Test func onlyTheAddressMayDifferAtARecovery() async throws {
+    // Where the last byte of a field is in the settings.
+    let address = 99, mask = 107, dns = 115, mtu = 123, domain = 128, range = 67
+    let rows: [(String, [Int: UInt8], String?)] = [
+        ("nothing", [:], "10.24.0.31"),
+        ("the address", [address: 33], "10.24.0.33"),
+        ("a range", [range: 254], nil),
+        ("a DNS server", [dns: 2], nil),
+        ("a search domain", [domain: UInt8(ascii: "d")], nil),
+        ("the MTU", [mtu: 121], nil),
+        ("the mask", [mask: 0], nil),
+        ("the address and a DNS server", [address: 33, dns: 2], nil),
+    ]
+    for (name, changes, expected) in rows {
+        let (session, plan) = try await onlineSession()
+        let stream = FixtureStream([upgradeReply, versionReply, authIntro, initialInfo] + configChunks(changes))
+        guard let expected else {
+            await #expect(throws: PulseError.settingsChanged, "\(name)") {
+                try await session.resume(matching: plan, transport: stream)
+            }
+            continue
+        }
+        let (next, renewed) = try await session.resume(matching: plan, transport: stream)
+        var wanted = plan
+        wanted.address = renewed.address
+        #expect(renewed.address.ipv4 == expected && renewed == wanted, "\(name)")
+        next.close()
     }
+    // The address of the gateway comes from the connection, not from the settings.
+    var here = try TunnelPlan.parse(configuration())
+    here.peer = 0xcb00_7101
+    var there = here
+    there.peer = 0xcb00_7102
+    #expect(here.differsOnlyInAddress(from: here) && !there.differsOnlyInAddress(from: here))
 }
 
 // spectra-scenario: session-termination / The gateway asks for a new sign-in during resumption
@@ -135,9 +166,9 @@ private func endedChunks(_ payload: String) -> [Data] {
     let (first, given) = try await onlineSession()
     let narrowed = try given.applied(to: scope).plan
     #expect(narrowed != given)
-    try await first.resume(matching: given, transport: again()).close()
+    try await first.resume(matching: given, transport: again()).session.close()
     let (second, _) = try await onlineSession()
-    await #expect(throws: PulseError.configuration) {
+    await #expect(throws: PulseError.settingsChanged) {
         try await second.resume(matching: narrowed, transport: again())
     }
 }

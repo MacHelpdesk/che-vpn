@@ -41,7 +41,7 @@ UUID='[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12
 ZERO_UUID='00000000-0000-0000-0000-000000000000'
 # Made-up values of the tests and the specifications. A closed list of whole values: a new
 # one is added here on purpose.
-SYNTHETIC='10\.24\.0\.(0|31)|10\.0\.0\.(0|1|12|15|300)|/Users/{1,2}a|11111111-1111-4111-8111-111111111111|22222222-2222-4222-8222-222222222222|0D27FB89-8471-4391-9A1B-400BCF175408'
+SYNTHETIC='10\.24\.0\.(0|31|33)|10\.0\.0\.(0|1|12|15|300)|/Users/{1,2}a|11111111-1111-4111-8111-111111111111|22222222-2222-4222-8222-222222222222|0D27FB89-8471-4391-9A1B-400BCF175408'
 without_synthetic() { # pattern; prints the lines that still match once the made-up values are gone
   sed -E "s~(^|[^0-9A-Za-z.])($SYNTHETIC)([^0-9A-Za-z.]|\$)~\1-\3~g" | grep -E "$1"
 }

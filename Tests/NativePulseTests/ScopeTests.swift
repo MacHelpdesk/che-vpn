@@ -114,11 +114,12 @@ private final class ScopedLink: LinkBackend {
 @Test func aScopeIsTheSameAfterALoss() throws {
     let link = ScopedLink()
     let lease = NetworkLease(link)
-    try lease.install(gateway([]).applied(to: [host]).plan)
+    let plan = try gateway([]).applied(to: [host]).plan
+    try lease.install(plan)
     #expect(link.routes == ["192.0.2.10/32"])
     lease.withdraw()
     #expect(link.routes.isEmpty)
-    try lease.restore()
+    try lease.restore(plan)
     #expect(link.routes == ["192.0.2.10/32"])
     #expect(link.servers == 0)
 }
@@ -175,10 +176,10 @@ private final class Shared: LinkBackend {
         kept.withdraw()
         later.held = held
         if let routes {
-            try kept.restore()
+            try kept.restore(plan)
             #expect(later.added == routes)
         } else {
-            #expect(throws: PulseError.configuration) { try kept.restore() }
+            #expect(throws: PulseError.configuration) { try kept.restore(plan) }
             #expect(later.added.isEmpty)
         }
     }
@@ -189,7 +190,7 @@ private final class Shared: LinkBackend {
     #expect(link.added == [one])
     lease.withdraw()
     link.held = []
-    try lease.restore()
+    try lease.restore(limited)
     #expect(link.added == [one, two])
 }
 

@@ -53,7 +53,7 @@ enum FailureAlert {
         // Not `case a, b, c where established`: in Swift the `where` clause binds to the last pattern only.
         guard established else { return "Che VPN 無法完成連線" }
         return switch failure {
-        case .sessionTimedOut, .sessionReplaced, .sessionEnded: "Che VPN 連線已結束"
+        case .sessionTimedOut, .sessionReplaced, .sessionEnded, .settingsChanged: "Che VPN 連線已結束"
         default: "Che VPN 無法完成連線"
         }
     }
@@ -62,15 +62,18 @@ enum FailureAlert {
 /// What a tunnel runs on: a session that carries the traffic, and that is resumed after its transport was lost.
 protocol Carrier: Sendable {
     func carry(device: Int32, channel: Int32, plan: TunnelPlan) async throws
-    /// `plan` is what the gateway gave. It has to give the same again.
-    func resumed(matching plan: TunnelPlan) async throws -> Self
+    /// `plan` is what the gateway gave last. It has to give the same again, but for the address. What it gives now is
+    /// returned with the session.
+    func resumed(matching plan: TunnelPlan) async throws -> (session: Self, plan: TunnelPlan)
 }
 
 extension PulseSession: Carrier {
     func carry(device: Int32, channel: Int32, plan: TunnelPlan) async throws {
         try await relay(device: device, channel: channel, plan: plan)
     }
-    func resumed(matching plan: TunnelPlan) async throws -> PulseSession { try await resume(matching: plan) }
+    func resumed(matching plan: TunnelPlan) async throws -> (session: PulseSession, plan: TunnelPlan) {
+        try await resume(matching: plan)
+    }
 }
 
 enum Tunnel {
@@ -126,6 +129,7 @@ enum Tunnel {
         case .unsupported: return .unsupportedGateway
         case .loginRequired: return .loginExpired
         case .outsideScope: return .scopeUnavailable
+        case .settingsChanged: return .settingsChanged
         case .cancelled: return .loginCancelled
         case .disconnected, .transport: return .transportError
         case .sessionEnded(let errorType):
@@ -319,29 +323,31 @@ enum Tunnel {
     }
 
     private static func transfer(
-        _ worker: Worker, initial: some Carrier, plan: TunnelPlan, device: Int32,
+        _ worker: Worker, initial: some Carrier, plan: TunnelPlan, scope: [ClosedRange<UInt32>]?, device: Int32,
         channel: Int32
     ) async throws {
+        // A session and the settings it came with stay together: a resumed one can have another address.
         try await keep(
-            initial, channel: channel,
+            (session: initial, plan: plan), channel: channel,
             change: { try worker.change($0) },
             relay: { link in
                 try await whileActive(worker, seconds: 0) {
-                    try await link.carry(device: device, channel: channel, plan: plan)
+                    try await link.session.carry(device: device, channel: channel, plan: link.plan)
                 }
             },
             resume: { link, delay in
                 try await whileActive(worker, seconds: delay + 25) {
                     try await Task.sleep(for: .seconds(delay))
-                    return try await link.resumed(matching: plan)
+                    return try await link.session.resumed(matching: link.plan)
                 }
-            })
+            },
+            restore: { link in NetworkControl.restore(channel, try link.plan.applied(to: scope)) })
     }
 
     /// Transfers until the session ends, and resumes it when only its transport was lost.
     /// While there is no transport, the routes and the DNS of the tunnel lead nowhere: they are withdrawn before the
     /// first attempt, so that the computer keeps its network, and the name of the gateway can be looked up. They come
-    /// back when the session is resumed.
+    /// back when the session is resumed: `restore` asks for those of the resumed one, and says whether they are there.
     /// Three attempts for each loss. A transport that is lost again within two minutes goes on counting, so that
     /// one that keeps failing comes to an end: when nothing is sent, a loss is noticed only after about one minute.
     static func keep<Link>(
@@ -350,7 +356,8 @@ enum Tunnel {
         now: () -> ContinuousClock.Instant = { .now },
         change: (VPNState) throws -> Bool,
         relay: (Link) async throws -> Void,
-        resume: (Link, Int) async throws -> Link
+        resume: (Link, Int) async throws -> Link,
+        restore: (Link) throws -> Bool
     ) async throws {
         var active = initial
         var attempts = 0
@@ -373,7 +380,7 @@ enum Tunnel {
                         break
                     } catch let failure as PulseError where lostTransport(failure) { continue }
                 }
-                guard NetworkControl.restore(channel) else { throw Failure.configurationFailed }
+                guard try restore(active) else { throw Failure.configurationFailed }
             }
         }
     }
@@ -390,7 +397,8 @@ enum Tunnel {
     ) async -> TunnelEvent {
         do {
             // Before the authorization: nobody is asked to allow a tunnel that would carry nothing.
-            let applied = try plan.applied(to: worker.entry.reach())
+            let scope = try worker.entry.reach()
+            let applied = try plan.applied(to: scope)
             guard try worker.change(.connecting, phase: .systemApproval) else { throw CancellationError() }
             let channel = try authorize()
             defer { close(channel) }
@@ -398,7 +406,7 @@ enum Tunnel {
             let device = try configure(channel, plan: applied)
             var transferError: Error?
             do {
-                try await transfer(worker, initial: session, plan: plan, device: device, channel: channel)
+                try await transfer(worker, initial: session, plan: plan, scope: scope, device: device, channel: channel)
             } catch { transferError = error }
             return conclude(transferError: transferError, restored: shutdownLink(channel, device: device))
         } catch { return abandon(setupError: error) }

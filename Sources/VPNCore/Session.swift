@@ -11,6 +11,9 @@ package enum Failure: String, Error, Codable, Sendable {
     case sessionTimedOut, sessionReplaced, sessionEnded
     /// None of the addresses the person limited the connection to is given by the gateway, or the scope cannot be read.
     case scopeUnavailable
+    /// The gateway took the session back after a lost transport, but gave other routes, DNS or other settings than
+    /// before.
+    case settingsChanged
     /// A code the state file holds that this version does not know: another version of Che VPN wrote it
     /// (a newer one while this process was still running, or the one installed before a downgrade).
     /// It is how such a code is reported, never what is stored: `Session.failureCode` keeps the text.
@@ -50,7 +53,8 @@ enum NextAction: String, Codable, Sendable {
                 return .checkPolicy
             case .helperUnavailable, .launchFailed: return .checkInstallation
             case .transportError, .workerStopped: return .checkNetwork
-            case .timeout, .loginExpired, .loginCancelled, .sessionTimedOut, .sessionEnded: return .retry
+            case .timeout, .loginExpired, .loginCancelled, .sessionTimedOut, .sessionEnded, .settingsChanged:
+                return .retry
             default: return .review
             }
         }
