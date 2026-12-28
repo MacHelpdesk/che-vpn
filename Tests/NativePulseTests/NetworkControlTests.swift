@@ -223,6 +223,8 @@ private struct UncheckedBox<Value>: @unchecked Sendable {
     #expect(options.keepaliveIdle + options.keepaliveInterval * options.keepaliveCount == 60)
     // What the system reports then is a lost transport for the sign-in program, not the end of the session.
     #expect(TLSChannel.classify(.posix(.ETIMEDOUT)) == .timeout)
+    // What a send reports after the other side closed the connection (measured, see docs/compatibility.md).
+    for code in [POSIXErrorCode.ECONNRESET, .ENOTCONN, .EPIPE] { #expect(TLSChannel.classify(.posix(code)) == .transport) }
 }
 
 /// The answer to a request that took longer than the sign-in program waited.

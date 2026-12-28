@@ -314,6 +314,8 @@ private func relayOutcome(
         (.transport, nil, 0x93, .zero, .transport, true),
         // The reader fails with another error while it is being waited for: the first error stays, at once.
         (.transport, "x", 0x55, .milliseconds(100), .transport, false),
+        // The reader meets the closed connection while it is being waited for: nothing more can come, so at once.
+        (.transport, "", 0x93, .milliseconds(100), .transport, false),
         // The end-of-session frame arrives long after the waiting time: relay has returned by then.
         (.transport, "errorType=8 errorString=x\n", 0x93, .milliseconds(2000), .transport, true),
     ]
