@@ -161,7 +161,8 @@ private func standIns(in home: TemporaryHome) throws -> URL {
     #expect(try server.call("vpn_disconnect", one, id: 11).profiles.first?["state"] as? String == "disconnected")
     #expect(try server.call("vpn_status", one, id: 12).code == "disconnected")
     #expect(try server.finish().status == 0)
-    #expect(try home.lines("events").filter { $0 == "login" }.count == 1)
+    // The calls that were refused started nothing.
+    #expect(try home.lines("events") == ["check", "check", "check", "check", "login"])
     #expect(!server.transcript.contains("example.org") && !server.transcript.contains("staff-login"))
 }
 
