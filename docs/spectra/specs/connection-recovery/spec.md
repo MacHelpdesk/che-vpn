@@ -96,7 +96,7 @@ When a session is resumed, Che VPN SHALL compare the settings the gateway gives 
 
 With another address the session SHALL go on without a new sign-in and without a new authorization. The interface SHALL have the new address before the routes and the DNS are applied, data SHALL be transferred with the new address only, and the next recovery SHALL be compared with the new settings. The scope of a limited connection SHALL stay as it was.
 
-When anything else differs, no settings SHALL be applied and the connection SHALL end with the failure `settingsChanged`. Its text SHALL say that the gateway gave other network settings and ask the person to connect again.
+When anything else differs, no settings SHALL be applied and the connection SHALL end with the failure `settingsChanged`, without another attempt. Settings that Che VPN does not accept SHALL count as different. The text of the failure SHALL say that the gateway gave other network settings and ask the person to connect again, and its next action SHALL be `retry`.
 
 #### Scenario: The gateway gives its settings again
 
@@ -116,6 +116,8 @@ When anything else differs, no settings SHALL be applied and the connection SHAL
 | the mask | `settingsChanged` |
 | the address of the gateway | `settingsChanged` |
 | the address and a DNS server | `settingsChanged` |
+| an MTU above 9000, which is not accepted | `settingsChanged` |
+| an address in 127.0.0.0/8, which is not accepted | `settingsChanged` |
 
 #### Scenario: The session goes on with another address
 
@@ -133,7 +135,7 @@ When anything else differs, no settings SHALL be applied and the connection SHAL
 ---
 ### Requirement: The privileged program takes another address and nothing else
 
-The request to put the network settings back SHALL carry the settings to apply. The privileged program SHALL compare them itself with those it applied when the person authorized it, and SHALL refuse them, without changing anything, when they differ in anything but the address. It SHALL do the same with settings it cannot read, and when the network settings are not withdrawn.
+The request to put the network settings back SHALL carry the settings to apply. The privileged program SHALL compare them itself with those it applied when the person authorized it, and SHALL refuse them, without changing anything, when they differ in anything but the address. It SHALL do the same with settings it cannot read, and when the network settings are not withdrawn. When no complete settings follow the request at all, it cannot tell where the next request starts: it SHALL end as when it is asked for the end, with the network settings withdrawn.
 
 When the address differs, it SHALL put the new address on the interface first and check that the interface has it. When that fails, it SHALL add no route and no DNS and refuse the request.
 
