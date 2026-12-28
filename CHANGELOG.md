@@ -18,6 +18,8 @@
 - 要加的路由已經被 Wi‑Fi 或別的程式占用時，不再當成自己加的。以前中斷 VPN 時可能會把對方的那一條刪掉。現在略過它，其餘照常連線；那個網段不走 VPN，和以前一樣。(#62)
 - Mac 很忙時，登入與系統授權都成功卻連不上：負責詢問授權的系統程式很晚才結束，登入程式等它結束才去接通道程式，通道程式那時已經等到逾時離開。現在通道程式一連上就接受，不等詢問授權的程式結束。授權之後真的沒有等到通道程式時，回報 `timeout` 並請人重新連線，不再叫人檢查安裝。目前只有自動測試，還沒有對真的閘道測過。(#59)
 - 用戶端沒有等 `initialize` 的回覆就送出下一則請求時，那一則現在一定有回覆：正常的結果，或代碼 `-32600` 的錯誤。以前常常沒有回覆也沒有錯誤。照協定等回覆的用戶端不受影響。(#26、#53)
+- 登入成功後、連線建立之前就被閘道結束時，視窗與回覆寫明是在連線建立之前，不再說「結束了這次連線」；也提醒每次都停在這裡時向服務單位確認。(#20)
+- 已經建立過的連線不論因為什麼失敗，視窗的標題都是「Che VPN 連線已結束」。以前還原網路設定失敗、斷線後恢復不了等情況，標題是「Che VPN 無法完成連線」。(#20)
 
 ### 變更
 
@@ -80,7 +82,7 @@
 - 清除網站登入的程式最多執行 40 秒，到時就終止並回報失敗，設定不變，伺服器已經不在時它也會自己結束。清除途中伺服器被結束時，清除做完之前仍然不能開始連線。(#25)
 - 登入成功後、第一次建立通道時收到閘道的結束通知，改為讀出通知裡的數字並回報 `sessionTimedOut`、`sessionReplaced` 或 `sessionEnded`，不再回報 `gatewayDenied`；`next_action` 因此從 `check_policy` 變成 `retry`（`sessionReplaced` 是 `review_failure`）。通知裡有數字時，狀態帶 `gateway_error_type`。這時連線還沒有建立過，視窗標題維持「Che VPN 無法完成連線」。(#4)
 - 已連上的連線被閘道結束時，回報 `sessionTimedOut`、`sessionReplaced` 或 `sessionEnded`，不再回報 `gatewayDenied`；視窗標題是「Che VPN 連線已結束」。通知裡有數字時，狀態多一個 `gateway_error_type` 欄位，視窗的診斷代碼也附上這個數字。斷線後恢復時被閘道拒絕，回報 `sessionEnded`。(#3)
-- 連線被閘道結束（收到結束通知，或恢復時被閘道拒絕）、而網路設定還原又失敗時，失敗代碼仍是 `networkCleanup`，狀態另外多一個 `ended_by` 欄位（`sessionTimedOut`、`sessionReplaced` 或 `sessionEnded`），有數字時也帶 `gateway_error_type`；視窗與說明這個失敗的回覆（`vpn_status`、`vpn_wait`、被拒絕的 `vpn_connect`）在還原失敗的說明之後，多一句閘道先前結束了連線與原因，診斷代碼同時列出兩個代碼。先前只回報 `networkCleanup`。(#7)
+- 連線原本會回報 `sessionTimedOut`、`sessionReplaced` 或 `sessionEnded`（傳輸中或恢復時收到結束通知，或恢復時被閘道拒絕）、而網路設定還原又失敗時，失敗代碼仍是 `networkCleanup`，狀態另外多一個 `ended_by` 欄位（就是原本的那個代碼），有數字時也帶 `gateway_error_type`；視窗與說明這個失敗的回覆（`vpn_status`、`vpn_wait`、被拒絕的 `vpn_connect`）在還原失敗的說明之後，多一句閘道先前結束了連線與原因，診斷代碼同時列出兩個代碼。先前只回報 `networkCleanup`。(#7)
 - 打包與安裝（`make build`、`make install`）改由 Swift 寫的 `che-vpn-package` 執行，不再需要 Python；安裝出來的內容與連結的寫法不變。`scripts/package.py` 與 `scripts/test_bundle.py` 已移除，檢查一個建置結果改用 `che-vpn-package check <目錄>`。(#2)
 
 ### 文件
