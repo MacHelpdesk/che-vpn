@@ -849,7 +849,7 @@ The usage text of the program SHALL state the range and the default in the line 
 #### Scenario: The connection is in the target state already
 
 - **WHEN** a wait for `disconnected` is asked for on a connection that is disconnected
-- **THEN** the reply has the code `target_reached` and comes at once, not when the seconds are over
+- **THEN** the reply has the code `target_reached` and comes at once: the wait does not sleep
 
 ##### Example: seconds a wait takes
 
@@ -858,6 +858,21 @@ The usage text of the program SHALL state the range and the default in the line 
 | 1 |
 | 45 |
 | none |
+
+#### Scenario: The target is not reached
+
+- **WHEN** a wait for `connected` is asked for on a connection that stays disconnected
+- **THEN** the reply has the code `timeout`, and it comes when the seconds of the Example are over
+
+##### Example: how long a wait lasts
+
+| Seconds asked for | Seconds until the reply |
+| ----------------- | ----------------------- |
+| 1 | 1 |
+| 45 | 45 |
+| none | 15 |
+
+The connection is looked at again every 350 milliseconds, so a reply comes up to that much later.
 
 #### Scenario: The wait is asked for in the terminal
 
@@ -886,7 +901,7 @@ The usage text of the program SHALL state the range and the default in the line 
 
 - **GIVEN** the schema of `vpn_wait` declares a minimum of 1, a maximum of 45 and a default of 15
 - **WHEN** `che-vpn --help` is run
-- **THEN** the line of its standard output that begins with `che-vpn wait` contains `1 到 45` and `預設 15`
+- **THEN** the line of its standard output that begins with `che-vpn wait`, not counting the spaces before it, contains `1 到 45` and `預設 15`
 
 ---
 ### Requirement: Borrowing a connection records who still needs it
