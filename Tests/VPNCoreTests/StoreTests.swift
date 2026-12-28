@@ -195,8 +195,11 @@ private func stateFile(
             #expect(status.gatewayErrorType == reported)
         }
     }
-    // The generic code tells the person what to do, and is not the message of a refused sign-in.
-    #expect(Failure.unrecognized.message.contains("重新啟動"))
+    // The generic code tells the person what to do, and is not the message of a refused sign-in. It does not say which
+    // of the versions is the newer one: it cannot know.
+    let message = Failure.unrecognized.message
+    #expect(message.contains("重新啟動") && message.contains("另一個版本"))
+    for word in ["較新", "較舊", "新版", "舊版"] { #expect(!message.contains(word)) }
     #expect(Failure.unrecognized.message != Failure.gatewayDenied.message)
 }
 
@@ -230,6 +233,28 @@ private func stateFile(
         #expect(text.contains("\"gatewayErrorType\":8"))
         #expect(try store.status(item.id).failure == .unrecognized)
         #expect(try store.snapshot(store.read()).count == 2)
+    }
+}
+
+// spectra-scenario: stored-state / A failure that was read is given back
+// spectra-scenario: stored-state / A failure that was read is given back / the generic code is not stored
+@Test func theGenericCodeIsNeverStored() throws {
+    try temporaryStore { store in
+        let item = try stateFile(store, failure: "codeFromANewerVersion", errorType: nil)
+        try store.update { value in
+            let read = value.session?.failure
+            value.session?.failure = read
+            value.session?.state = .connecting
+        }
+        #expect(try store.read().session?.failureCode == "codeFromANewerVersion")
+        let made = Session(id: item.id, run: UUID(), created: Date(), state: .failed, failure: .unrecognized)
+        #expect(made.failureCode == nil)
+        // Any other code, and none, is stored as before.
+        var session = try #require(try store.read().session)
+        session.failure = .timeout
+        #expect(session.failureCode == "timeout")
+        session.failure = nil
+        #expect(session.failureCode == nil)
     }
 }
 
