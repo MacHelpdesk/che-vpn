@@ -4,10 +4,6 @@ import Testing
 
 @testable import VPNCore
 
-private let products = URL(fileURLWithPath: #filePath)
-    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    .appendingPathComponent(".build/debug")
-
 private func scratch() -> (Store, URL) {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-scope-\(UUID().uuidString)")
     return (Store(directory: folder), folder)
