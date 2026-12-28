@@ -119,6 +119,17 @@ private final class Script: @unchecked Sendable {
     }
 }
 
+/// Not tried again, and the network stays given back.
+@Test func otherSettingsAtARecoveryEndTheTransfer() async {
+    let script = Script(relays: [.transport], resumptions: [.settingsChanged])
+    let error = await script.run()
+    #expect(error as? PulseError == .settingsChanged)
+    #expect(script.steps == ["connected", "relay 0", "reconnecting", "withdraw", "resume after 2"])
+    #expect(
+        Tunnel.conclude(transferError: error, restored: true)
+            == .failed(.settingsChanged, gatewayErrorType: nil, established: true))
+}
+
 @Test func aNetworkThatCannotBeGivenBackOrTakenAgainEndsTheTransfer() async {
     let stuck = Script(relays: [.transport])
     stuck.withdraws = false

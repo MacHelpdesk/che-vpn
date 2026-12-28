@@ -40,6 +40,8 @@ private func onlineSession() async throws -> (PulseSession, TunnelPlan) {
 @Test func onlyTheAddressMayDifferAtARecovery() async throws {
     // Where the last byte of a field is in the settings.
     let address = 99, mask = 107, dns = 115, mtu = 123, domain = 128, range = 67
+    // The MTU has two bytes that are used: 0x2578 is 9592, above what Che VPN accepts.
+    let high = 122
     let rows: [(String, [Int: UInt8], String?)] = [
         ("nothing", [:], "10.24.0.31"),
         ("the address", [address: 33], "10.24.0.33"),
@@ -49,6 +51,8 @@ private func onlineSession() async throws -> (PulseSession, TunnelPlan) {
         ("the MTU", [mtu: 121], nil),
         ("the mask", [mask: 0], nil),
         ("the address and a DNS server", [address: 33, dns: 2], nil),
+        ("an MTU that is not accepted", [high: 0x25], nil),
+        ("an address that is not accepted", [address - 3: 127], nil),
     ]
     for (name, changes, expected) in rows {
         let (session, plan) = try await onlineSession()
@@ -65,12 +69,15 @@ private func onlineSession() async throws -> (PulseSession, TunnelPlan) {
         #expect(renewed.address.ipv4 == expected && renewed == wanted, "\(name)")
         next.close()
     }
-    // The address of the gateway comes from the connection, not from the settings.
-    var here = try TunnelPlan.parse(configuration())
-    here.peer = 0xcb00_7101
-    var there = here
-    there.peer = 0xcb00_7102
-    #expect(here.differsOnlyInAddress(from: here) && !there.differsOnlyInAddress(from: here))
+    // The address of the gateway comes from the connection, not from the settings: this stream has none, so it is
+    // another one than the session had.
+    let (session, given) = try await onlineSession()
+    var plan = given
+    plan.peer = 0xcb00_7101
+    let stream = FixtureStream([upgradeReply, versionReply, authIntro, initialInfo] + configChunks())
+    await #expect(throws: PulseError.settingsChanged, "the address of the gateway") {
+        try await session.resume(matching: plan, transport: stream)
+    }
 }
 
 // spectra-scenario: session-termination / The gateway asks for a new sign-in during resumption

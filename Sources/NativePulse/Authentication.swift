@@ -175,7 +175,11 @@ extension PulseSession {
             _ = try await replacement.negotiate()
             try await replacement.startAuthentication()
             try await replacement.finishAuthentication(browserGrant: grant)
-            let renewed = try await replacement.receivePlan()
+            let renewed: TunnelPlan
+            do { renewed = try await replacement.receivePlan() } catch PulseError.configuration {
+                // Settings it does not accept are not the ones it accepted before.
+                throw PulseError.settingsChanged
+            }
             guard renewed.differsOnlyInAddress(from: plan) else { throw PulseError.settingsChanged }
             resumedGrant = nil
             return (replacement, renewed)

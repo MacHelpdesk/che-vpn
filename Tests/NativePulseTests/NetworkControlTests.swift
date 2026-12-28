@@ -168,6 +168,21 @@ private struct UncheckedBox<Value>: @unchecked Sendable {
     #expect(bench.stop() == 68)
 }
 
+/// Nobody knows where the next request starts then.
+@Test func aRequestWithoutSettingsEndsWithTheNetworkWithdrawn() throws {
+    // A length of zero, one above the limit, and one with a zero byte behind it.
+    for frame in [[0, 0, 0, 0], [0, 0, 0x80, 1], [0, 0, 0, 1, 0]] as [[UInt8]] {
+        for withdrawal in [false, true] {
+            let bench = try Bench()
+            #expect(!withdrawal || NetworkControl.withdraw(bench.channel))
+            let request = [NetworkControl.restoration] + frame
+            try #require(send(bench.channel, request, request.count, 0) == request.count)
+            #expect(bench.stop(sending: nil) == 68, "\(frame)")
+            #expect(bench.link.events == [addressed] + applied + withdrawn, "\(frame)")
+        }
+    }
+}
+
 /// The second recovery is compared with the authorized settings as well, and starts from the address of the first.
 @Test func theNewAddressStaysUntilThereIsAnotherOne() throws {
     let given = try TunnelPlan.parse(configuration())

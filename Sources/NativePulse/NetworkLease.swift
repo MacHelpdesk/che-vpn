@@ -222,8 +222,12 @@ package enum NetworkControl {
                 lease.withdraw()
                 say(withdrawal, channel)
             case restoration:
-                // Without the settings nobody knows where the next request starts.
-                guard let json = settings(channel) else { return }
+                // Without the settings nobody knows where the next request starts: that is the end, like any other.
+                guard let json = settings(channel) else {
+                    lease.clear()
+                    say(cleared, channel)
+                    return
+                }
                 do {
                     try lease.restore(TunnelSettings.read(json))
                     say(restoration, channel)
