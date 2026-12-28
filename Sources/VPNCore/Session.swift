@@ -87,6 +87,17 @@ struct Status: Codable, Sendable {
     /// Whether only addresses the person chose go through the VPN. Absent for a global connection. Never which ones.
     var scope: ScopeState? = nil
 
+    /// Whether the connection had been there. The phase of a failure is the last one before it. An older record without
+    /// a phase says nothing about it: then the text stays the one of an ended connection.
+    var established: Bool {
+        switch phase {
+        case .online, .recovering, .stopping, .unknown, .idle: true
+        case .consent, .tunnel, .checkingPulse, .openingLogin, .webLogin, .eapStart, .eapConfirm, .tunnelSetup,
+            .systemApproval:
+            false
+        }
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id, slot, state, failure, phase, transport, name, borrows, scope
         case closesOnReturn = "closes_on_return"
@@ -157,9 +168,11 @@ struct Session: Codable, Sendable {
     /// The stored code as this version understands it: `unrecognized` for a code it does not know. A code
     /// this version does not know must not make the whole state file unreadable, because after an upgrade
     /// an older process keeps running and shares the file with the newer one.
+    /// `unrecognized` is only ever reported: setting it changes nothing, so that a failure that was read and is given
+    /// back never replaces the code that another version recorded.
     var failure: Failure? {
         get { failureCode.map { Failure(rawValue: $0) ?? .unrecognized } }
-        set { failureCode = newValue?.rawValue }
+        set { if newValue != .unrecognized { failureCode = newValue?.rawValue } }
     }
     // Legacy sessions lacked phase information. Never guess the stage of a previous failure.
     var phase: Phase?
@@ -188,7 +201,7 @@ struct Session: Codable, Sendable {
         self.created = created
         self.attached = attached
         self.state = state
-        self.failureCode = failure?.rawValue
+        self.failureCode = failure == .unrecognized ? nil : failure?.rawValue
         self.phase = phase
         self.transport = transport
         self.gatewayErrorType = gatewayErrorType
@@ -212,8 +225,7 @@ extension Store {
         } catch VPNError.busy { return true }
     }
 
-    /// The number a gateway gives belongs to an ended session: a failure carries or reports one only when it
-    /// is an ended session, or the network clean-up that failed after the gateway had ended the session.
+    /// Whether the code is one of the three that say the gateway ended the session.
     static func endedSession(_ failure: Failure?) -> Bool {
         failure == .sessionTimedOut || failure == .sessionReplaced || failure == .sessionEnded
     }
@@ -464,6 +476,21 @@ extension Store {
     }
 }
 
+/// What a failure keeps of the gateway's end of the session. What is stored and what the dialog shows both come from
+/// here, so that they cannot disagree.
+package struct EndOfSession: Equatable, Sendable {
+    /// Kept with a failed network clean-up only, and only when it is an ended-session code.
+    package let endedBy: Failure?
+    /// The number belongs to an ended session: the failure itself, or the one before the clean-up.
+    package let errorType: UInt32?
+
+    package init(_ failure: Failure?, endedBy: Failure?, errorType: UInt32?) {
+        let cleanUp = failure == .networkCleanup && Store.endedSession(endedBy)
+        self.endedBy = cleanUp ? endedBy : nil
+        self.errorType = cleanUp || Store.endedSession(failure) ? errorType : nil
+    }
+}
+
 package struct Worker: Sendable {
     let store: Store
     let run: UUID
@@ -484,12 +511,9 @@ package struct Worker: Sendable {
             }
             value.session?.state = state
             value.session?.failure = failure
-            // The ended-by code is kept only with a failed network clean-up, and only an ended-session code.
-            let cleanUp = state == .failed && failure == .networkCleanup && Store.endedSession(endedBy)
-            value.session?.endedCode = cleanUp ? endedBy?.rawValue : nil
-            // The number belongs to an ended session: the failure itself, or the one before the clean-up.
-            let ended = Store.endedSession(failure) || cleanUp
-            value.session?.gatewayErrorType = state == .failed && ended ? gatewayErrorType : nil
+            let kept = EndOfSession(state == .failed ? failure : nil, endedBy: endedBy, errorType: gatewayErrorType)
+            value.session?.endedCode = kept.endedBy?.rawValue
+            value.session?.gatewayErrorType = kept.errorType
             switch state {
             case .connected: value.session?.phase = .online
             case .reconnecting: value.session?.phase = .recovering

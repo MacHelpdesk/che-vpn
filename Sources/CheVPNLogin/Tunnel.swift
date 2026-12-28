@@ -27,10 +27,23 @@ enum FailureAlert {
     /// two cannot disagree. A session that was disconnected has no failure.
     static func report(_ event: TunnelEvent, transport: VPNProtocol) -> FailureReport? {
         guard case .failed(let failure, let errorType, let established, let endedBy) = event else { return nil }
+        let kept = EndOfSession(failure, endedBy: endedBy, errorType: errorType)
         return FailureReport(
-            failure: failure, gatewayErrorType: errorType, endedBy: endedBy,
-            title: title(for: failure, established: established), text: text(for: failure, endedBy: endedBy),
-            diagnostic: diagnostic(for: failure, errorType: errorType, transport: transport, endedBy: endedBy))
+            failure: failure, gatewayErrorType: kept.errorType, endedBy: kept.endedBy, title: title(established),
+            text: failure.explanation(endedBy: kept.endedBy, established: established),
+            diagnostic: diagnostic(
+                for: failure, errorType: kept.errorType, transport: transport, endedBy: kept.endedBy))
+    }
+
+    /// Records how the tunnel ended. Returns what the dialog shows, or nil when there is nothing to say.
+    static func record(_ event: TunnelEvent, _ worker: Worker) -> FailureReport? {
+        guard let report = report(event, transport: worker.entry.transport) else {
+            _ = try? worker.change(.disconnected)
+            return nil
+        }
+        _ = try? worker.change(
+            .failed, failure: report.failure, gatewayErrorType: report.gatewayErrorType, endedBy: report.endedBy)
+        return report
     }
 
     static func diagnostic(
@@ -43,19 +56,10 @@ enum FailureAlert {
         return failure.rawValue + " · " + endedBy.rawValue + number + " · " + transport.rawValue
     }
 
-    static func text(for failure: Failure, endedBy: Failure?) -> String {
-        failure.explanation(endedBy: endedBy)
-    }
-
-    /// An established session the gateway ended had been connected: "could not be completed" would be wrong.
-    /// The same codes before the session was established (the first tunnel setup) had nothing to end.
-    static func title(for failure: Failure, established: Bool) -> String {
-        // Not `case a, b, c where established`: in Swift the `where` clause binds to the last pattern only.
-        guard established else { return "Che VPN 無法完成連線" }
-        return switch failure {
-        case .sessionTimedOut, .sessionReplaced, .sessionEnded, .settingsChanged: "Che VPN 連線已結束"
-        default: "Che VPN 無法完成連線"
-        }
+    /// A connection that had been there has ended, whatever the reason: "could not be completed" would be wrong.
+    /// Before that there was nothing to end.
+    static func title(_ established: Bool) -> String {
+        established ? "Che VPN 連線已結束" : "Che VPN 無法完成連線"
     }
 }
 

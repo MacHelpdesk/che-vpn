@@ -40,9 +40,26 @@ enum WaitSeconds {
 extension Failure {
     /// The message of this failure and, when the gateway had ended the session before it, one sentence
     /// saying so and why.
-    package func explanation(endedBy: Failure?) -> String {
+    /// `established` is whether the connection had been there: an end of the session that came before is another
+    /// situation than the end of a connection.
+    package func explanation(endedBy: Failure?, established: Bool) -> String {
+        if !established, let early = endedEarly { return early }
         guard let reason = endedBy?.endedBefore else { return message }
         return message + "\n\n" + reason
+    }
+
+    /// For an ended-session code that came after the sign-in and before the connection was there. Signing in again can
+    /// end the same way each time, when the service does not allow this account or this client: the person is told whom
+    /// to ask. Nothing counts how often it happened.
+    var endedEarly: String? {
+        let start = "登入之後、連線建立之前，閘道就結束了工作階段"
+        let again = "請重新連線並登入。每次都停在這裡時，請向服務單位確認這個帳號能不能用這種方式連線。"
+        return switch self {
+        case .sessionTimedOut: start + "：工作階段已逾時。" + again
+        case .sessionReplaced: start + "：同一個帳號在別處建立了新的連線。重新連線可能中斷另一邊，請先確認。"
+        case .sessionEnded: start + "。" + again
+        default: nil
+        }
     }
 
     /// For an ended-session code: one sentence saying the gateway had ended the session, and why. It gives
@@ -461,7 +478,8 @@ struct API: Sendable {
         case .stop: return Reply("disconnect_requested", "已要求中斷連線，請等待確認。", [status])
         case .inProgress: return Reply("in_progress", "正在處理先前的要求，請勿重送。", [status])
         case .retryRequired:
-            let reason = status.failure?.explanation(endedBy: status.endedBy) ?? "上次連線失敗。"
+            let reason = status.failure?.explanation(endedBy: status.endedBy, established: status.established)
+                ?? "上次連線失敗。"
             return Reply("retry_required", reason + "請勿自動重試，僅在本人要求時呼叫 vpn_reconnect。", [status], error: true)
         case .unchanged: return Reply("unchanged", "已在指定狀態，未更動連線。", [status])
         default: return report(status)
@@ -649,7 +667,8 @@ struct API: Sendable {
             case .connected: "VPN 通道已建立。"
             case .disconnected: "VPN 已中斷。"
             case .authenticationRequired: "請本人在 che-vpn 視窗完成登入及第二步驗證。請勿在對話中提供帳密或驗證碼。"
-            case .failed: item.failure?.explanation(endedBy: item.endedBy) ?? "連線失敗。"
+            case .failed:
+                item.failure?.explanation(endedBy: item.endedBy, established: item.established) ?? "連線失敗。"
             case .connecting: "正在啟動登入或建立通道，請留意 macOS 授權視窗。"
             case .reconnecting: "Che VPN 正在恢復連線。"
             case .disconnecting: "正在中斷連線。"

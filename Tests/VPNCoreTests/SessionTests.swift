@@ -214,3 +214,43 @@ import Testing
         }
     }
 }
+
+@Test func anEndOfSessionIsKeptOnlyWithAFailure() throws {
+    try temporaryStore { store in
+        let item = try store.add("https://one.example.org")
+        let run = try #require(try store.request(.connect, id: item.id).launch)
+        try store.attach(run).change(
+            .disconnected, failure: .networkCleanup, gatewayErrorType: 8, endedBy: .sessionTimedOut)
+        let stored = try #require(try store.read().session)
+        #expect(stored.endedCode == nil && stored.gatewayErrorType == nil)
+    }
+}
+
+// spectra-scenario: session-termination / The gateway ends the session before the connection was there
+// spectra-scenario: session-termination / The gateway ends the session before the connection was there / phase of the failure
+@Test func theRepliesSayWhetherAConnectionHadBeenThere() async throws {
+    let rows: [(VPNState, Phase?, Bool)] = [
+        (.connecting, .eapConfirm, false), (.connecting, .tunnelSetup, false), (.connecting, .systemApproval, false),
+        (.connecting, .tunnel, false), (.connected, nil, true), (.reconnecting, nil, true),
+    ]
+    for (state, phase, established) in rows {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-end-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = Store(directory: folder)
+        let id = try store.add("https://one.example.org").id
+        let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+        try worker.change(state, phase: phase)
+        try worker.change(.failed, failure: .sessionEnded, gatewayErrorType: 7)
+        #expect(try store.status(id).established == established)
+        let text = established ? Failure.sessionEnded.message : try #require(Failure.sessionEnded.endedEarly)
+        let api = API(store: store, launch: { _ in Issue.record("nothing is started") })
+        for tool in ["vpn_status", "vpn_wait", "vpn_connect"] {
+            let reply = await api.call(tool, ["profile_id": .string(id)]).structuredContent?.objectValue
+            guard case .string(let message)? = reply?["message"] else {
+                Issue.record("no message")
+                continue
+            }
+            #expect(message.hasPrefix(text), "\(tool) \(state) \(String(describing: phase))")
+        }
+    }
+}

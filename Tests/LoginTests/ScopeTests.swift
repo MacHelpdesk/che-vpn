@@ -464,3 +464,52 @@ private final class ThisBuild {}
         #expect(start.duration(to: .now) < .seconds(8), "\(script)")
     }
 }
+
+/// A gateway that does not answer.
+private struct Silence: PulseStream {
+    func read() async throws -> Data { throw PulseError.sessionEnded(errorType: 8) }
+    func send(_ data: Data) async throws { throw PulseError.sessionEnded(errorType: 8) }
+    func cancel() {}
+}
+
+// spectra-scenario: session-termination / A failure is recorded with whether the session was established
+// spectra-scenario: session-termination / A failure is recorded with whether the session was established / where the failure happens
+@Test func howATunnelEndsIsRecordedWithWhetherTheConnectionWasThere() async throws {
+    let ended = PulseError.sessionEnded(errorType: 6)
+    func outcome(_ run: (Worker) async throws -> TunnelEvent) async throws -> (FailureReport?, Status) {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let worker = try attached(store, scope: nil)
+        let report = FailureAlert.record(try await run(worker), worker)
+        return (report, try store.status(worker.entry.id))
+    }
+    // The gateway ends the session while data is carried.
+    let helper = Helper()
+    let during = try await outcome { worker in
+        await Tunnel.run(
+            worker, session: Line(helper, carried: { throw ended }), plan: gateway(), authorize: helper.authorize)
+    }
+    #expect(during.0?.title == "Che VPN 連線已結束")
+    #expect(during.0?.text == Failure.sessionReplaced.message)
+    #expect(during.1.failure == .sessionReplaced && during.1.gatewayErrorType == 6 && during.1.established)
+    // The connection is not there yet: nobody allowed the tunnel program.
+    let before = try await outcome { worker in
+        await Tunnel.run(worker, session: Line(helper), plan: gateway()) { throw ended }
+    }
+    #expect(before.0?.title == "Che VPN 無法完成連線")
+    #expect(before.0?.text == Failure.sessionReplaced.endedEarly)
+    #expect(before.1.failure == .sessionReplaced && before.1.gatewayErrorType == 6 && !before.1.established)
+    // Before the settings of the gateway are there.
+    let signIn = try await outcome { worker in
+        let session = PulseSession(
+            gateway: try Gateway(origin: "https://vpn.example.org/", path: "/"), stream: Silence())
+        return await Tunnel.runSession(worker, session: session, grant: Data("grant".utf8))
+    }
+    #expect(signIn.0?.title == "Che VPN 無法完成連線")
+    #expect(signIn.1.state == .failed && signIn.1.failure == signIn.0?.failure && !signIn.1.established)
+    // The person ended it: there is nothing to say.
+    let asked = try await outcome { worker in
+        await Tunnel.run(worker, session: Line(helper), plan: gateway()) { throw CancellationError() }
+    }
+    #expect(asked.0 == nil && asked.1.state == .disconnected && asked.1.failure == nil)
+}
