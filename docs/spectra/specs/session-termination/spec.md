@@ -372,7 +372,7 @@ A connection whose stored failure is `networkCleanup` with the ended-by code `se
 ---
 ### Requirement: An end-of-session frame that has arrived wins over a transport error of the sender
 
-While data is being transferred, when the sending side fails with a transport error (the connection was closed or the transport failed) before the reader has finished, Che VPN SHALL wait for the reader. The wait SHALL end when the reader finishes, when the waiting time has passed since the moment the sending side caught the error, or when the transfer is cancelled, whichever comes first. The waiting time is 500 milliseconds unless the caller of the transfer gives another. When the caller asks for it, the transfer SHALL tell the caller that the wait has started.
+While data is being transferred, when the sending side fails with a transport error (the connection was closed or the transport failed; the TLS transport of Che VPN reports a failed send as a transport failure in both cases) before the reader has finished, Che VPN SHALL wait for the reader. The wait SHALL end when the reader finishes, when the waiting time has passed since the moment the sending side caught the error, or when the transfer is cancelled, whichever comes first. The waiting time is 500 milliseconds unless the caller of the transfer gives another. When the caller asks for it, the transfer SHALL tell the caller that the wait has started, and the waiting time. The waiting time is counted from the failed send; it is not a promise of when the end of the session is reported.
 
 The reader SHALL record an end-of-session frame it reads before it raises the session-ended error. When the wait is over and an end-of-session frame was recorded, the transfer SHALL fail with the session-ended error and its parsed error type, whichever of the reader and the timer finished first; no moments are compared. Otherwise the transfer SHALL fail with the transport error of the sender.
 
@@ -398,7 +398,13 @@ The transfer runs with a waiting time of 1000 ms unless a row says otherwise. Fr
 | transport failure | a frame of an unsupported type after 100 ms | transport failure |
 | transport failure | `errorType=8 errorString=x\n` after 2000 ms | transport failure |
 | transport failure | nothing; the transfer is cancelled after 100 ms | transport failure, less than 700 ms after the failed send |
-| transport failure | nothing; no waiting time is given | transport failure, no earlier than 500 ms after the failed send |
+| transport failure | nothing; no waiting time is given | transport failure, no earlier than 500 ms after the failed send; the caller is told 500 ms |
+
+##### Example: a recorded frame and the end of the waiting time
+
+- **GIVEN** a waiting time of 50 ms, a send that failed with a transport failure, and a reader that has recorded an end-of-session frame with the error type 8 and has not finished
+- **WHEN** the waiting time is over
+- **THEN** the transfer fails with session ended, error type 8
 
 #### Scenario: An error that is not a transport error of the sender
 
