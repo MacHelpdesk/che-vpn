@@ -78,6 +78,8 @@ final class Serving: @unchecked Sendable {
     private let input = Pipe()
     private let output = Pipe()
     private let said: URL
+    /// The output was read to its end.
+    private let drained = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var rest = Data()
     private var replies = [Int: [String: Any]]()
@@ -98,11 +100,15 @@ final class Serving: @unchecked Sendable {
         process.standardError = try FileHandle(forWritingTo: said)
         // A server that has ended is an error of the write, not the end of the tests.
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-        output.fileHandleForReading.readabilityHandler = { [weak self] in
+        output.fileHandleForReading.readabilityHandler = { [weak self, drained] in
             // What came is read also when nobody waits for it any more.
             let data = $0.availableData
             // At the end of the output it would be called again and again.
-            if data.isEmpty { $0.readabilityHandler = nil }
+            guard !data.isEmpty else {
+                $0.readabilityHandler = nil
+                drained.signal()
+                return
+            }
             self?.take(data)
         }
         try process.run()
@@ -188,6 +194,8 @@ final class Serving: @unchecked Sendable {
     func finish() throws -> (status: Int32, err: String) {
         try input.fileHandleForWriting.close()
         process.waitForEnd(within: .seconds(10))
+        // The last lines can still be on their way when the program is gone.
+        #expect(drained.wait(timeout: .now() + 10) == .success)
         lock.withLock { #expect(stray == [] && rest.isEmpty) }
         return (process.terminationStatus, try String(contentsOf: said, encoding: .utf8))
     }
