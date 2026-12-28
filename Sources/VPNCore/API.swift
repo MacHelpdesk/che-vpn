@@ -84,6 +84,7 @@ extension Failure {
         case .sessionReplaced: "閘道結束了這次連線：同一個帳號在別處建立了新的連線。重新連線可能中斷另一邊，請先確認。"
         case .sessionEnded: "閘道結束了這次連線。請重新連線並登入。"
         case .scopeUnavailable: "這組連線只讓本人指定的位址走 VPN，但其中沒有任何位址能走這條 VPN（閘道沒有提供、排除了，或就是閘道自己的位址），或範圍設定讀不出來。沒有建立通道。請本人在終端機用 che-vpn scope <識別碼> 查看或修改。"
+        case .settingsChanged: "恢復連線時，閘道給的網路設定（路由、DNS 等）和原本不同，所以沒有套用，連線已結束。請重新連線並登入。"
         case .unrecognized: "這次失敗的原因是另一個版本的 Che VPN 記錄的，目前執行的版本認不得。如果剛升級，請重新啟動 AI 用戶端，讓它改用已安裝的版本；否則請重新連線。"
         }
     }

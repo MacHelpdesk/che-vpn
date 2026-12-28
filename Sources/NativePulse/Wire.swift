@@ -6,6 +6,8 @@ package enum PulseError: Error, Equatable, Sendable {
     case loginRequired, additionalAuthentication, deviceCheck, configuration, unsupported, transport
     /// Nothing the person limited the connection to is among the addresses the gateway gives.
     case outsideScope
+    /// The gateway took the session back, and gave settings that differ in more than the address.
+    case settingsChanged
     /// The gateway ended the session (Juniper frame 0x93), established or still being set up. Only the numeric error type is kept:
     /// the text the gateway sends with it is never stored.
     case sessionEnded(errorType: UInt32?)

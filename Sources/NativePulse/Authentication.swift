@@ -159,23 +159,26 @@ extension PulseSession {
 
 extension PulseSession {
     /// Only resume this session on its original, authenticated gateway.
-    /// A new challenge, an expired session or changed routes require explicit user action.
-    package func resume(matching plan: TunnelPlan) async throws -> PulseSession {
+    /// A new challenge, an expired session or changed settings require explicit user action. Only the address of
+    /// this computer may change: what the gateway gave now is returned with the session.
+    package func resume(matching plan: TunnelPlan) async throws -> (session: PulseSession, plan: TunnelPlan) {
         guard resumedGrant != nil, case .complete = authentication else { throw PulseError.loginRequired }
         return try await resume(matching: plan, transport: TLSChannel(gateway))
     }
 
-    func resume(matching plan: TunnelPlan, transport: any PulseStream) async throws -> PulseSession {
+    func resume(
+        matching plan: TunnelPlan, transport: any PulseStream
+    ) async throws -> (session: PulseSession, plan: TunnelPlan) {
         guard let grant = resumedGrant, case .complete = authentication else { throw PulseError.loginRequired }
         let replacement = PulseSession(gateway: gateway, stream: transport)
         do {
             _ = try await replacement.negotiate()
             try await replacement.startAuthentication()
             try await replacement.finishAuthentication(browserGrant: grant)
-            let renewed = try await replacement.receivePlan()
-            guard renewed == plan else { throw PulseError.configuration }
+            let renewed = try await replacement.receivePlan(resuming: true)
+            guard renewed.differsOnlyInAddress(from: plan) else { throw PulseError.settingsChanged }
             resumedGrant = nil
-            return replacement
+            return (replacement, renewed)
         } catch let error as PulseError where error == .denied || error == .additionalAuthentication {
             // This session was established. A gateway that refuses its stored grant, at the HTTP upgrade or
             // in EAP, or answers it with a fresh sign-in challenge, no longer honours the session: that is

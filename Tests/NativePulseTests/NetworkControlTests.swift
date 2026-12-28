@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import LocalChannel
 import Network
 import Testing
 
@@ -19,7 +20,7 @@ private final class RecordedLink: LinkBackend, @unchecked Sendable {
             list.append(value)
         }
     }
-    func address(_ plan: TunnelPlan) throws { try action("address") }
+    func address(_ plan: TunnelPlan) throws { try action("address " + plan.address.ipv4) }
     /// The prefix another interface holds.
     func add(_ prefix: String) throws -> Bool {
         if lock.withLock({ prefix == held }) { return false }
@@ -31,6 +32,7 @@ private final class RecordedLink: LinkBackend, @unchecked Sendable {
     func removeDNS() { try? action("clear DNS") }
 }
 
+private let addressed = "address 10.24.0.31"
 private let applied = ["add 10.24.0.0/17", "DNS"]
 private let withdrawn = ["clear DNS", "remove 10.24.0.0/17"]
 
@@ -38,10 +40,13 @@ private let withdrawn = ["clear DNS", "remove 10.24.0.0/17"]
 private final class Bench: @unchecked Sendable {
     let link = RecordedLink()
     let channel: Int32
+    /// What was applied at the set-up.
+    let settings: AppliedPlan
     private let far: Int32
     private let done = DispatchSemaphore(value: 0)
 
-    init() throws {
+    init(scope: [ClosedRange<UInt32>]? = nil) throws {
+        settings = try TunnelPlan.parse(configuration()).applied(to: scope)
         var pair: [Int32] = [-1, -1]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
         (channel, far) = (pair[0], pair[1])
@@ -50,7 +55,7 @@ private final class Bench: @unchecked Sendable {
             try #require(setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size)) == 0)
         }
         let lease = NetworkLease(link)
-        try lease.install(try TunnelPlan.parse(configuration()))
+        try lease.install(settings.plan)
         let box = UncheckedBox(lease)
         Thread.detachNewThread { [self] in
             NetworkControl.attend(far, lease: box.value)
@@ -78,7 +83,7 @@ private struct UncheckedBox<Value>: @unchecked Sendable {
 // spectra-scenario: connection-recovery / The tunnel is lost and comes back / what the privileged program does with the network settings
 // spec-example: connection-recovery / what the privileged program does with the network settings
 @Test func theNetworkIsGivenBackAndTakenAgainOnRequest() throws {
-    let first = ["address"] + applied
+    let first = [addressed] + applied
     let bench = try Bench()
     #expect(bench.link.events == first)
     #expect(NetworkControl.withdraw(bench.channel))
@@ -87,7 +92,7 @@ private struct UncheckedBox<Value>: @unchecked Sendable {
     #expect(NetworkControl.withdraw(bench.channel))
     #expect(bench.link.events == first + withdrawn)
     // The interface kept its address.
-    #expect(NetworkControl.restore(bench.channel))
+    #expect(NetworkControl.restore(bench.channel, bench.settings))
     #expect(bench.link.events == first + withdrawn + applied)
     #expect(bench.stop() == 68)
     #expect(bench.link.events == first + withdrawn + applied + withdrawn)
@@ -98,7 +103,7 @@ private struct UncheckedBox<Value>: @unchecked Sendable {
         let bench = try Bench()
         #expect(NetworkControl.withdraw(bench.channel))
         #expect(bench.stop(sending: byte) == 68)
-        #expect(bench.link.events == ["address"] + applied + withdrawn)
+        #expect(bench.link.events == [addressed] + applied + withdrawn)
     }
 }
 
@@ -106,18 +111,104 @@ private struct UncheckedBox<Value>: @unchecked Sendable {
     let bench = try Bench()
     #expect(NetworkControl.withdraw(bench.channel))
     bench.link.refuse("DNS")
-    #expect(!NetworkControl.restore(bench.channel))
+    #expect(!NetworkControl.restore(bench.channel, bench.settings))
     // The route that was added before the failure is gone again, and the program still answers the end.
-    #expect(bench.link.events == ["address"] + applied + withdrawn + ["add 10.24.0.0/17", "remove 10.24.0.0/17"])
+    #expect(bench.link.events == [addressed] + applied + withdrawn + ["add 10.24.0.0/17", "remove 10.24.0.0/17"])
     #expect(bench.stop() == 68)
 }
 
 @Test func aRestoreWithoutAWithdrawalAddsNothing() throws {
     let bench = try Bench()
-    #expect(!NetworkControl.restore(bench.channel))
-    #expect(bench.link.events == ["address"] + applied)
+    #expect(!NetworkControl.restore(bench.channel, bench.settings))
+    #expect(bench.link.events == [addressed] + applied)
     #expect(bench.stop() == 68)
-    #expect(bench.link.events == ["address"] + applied + withdrawn)
+    #expect(bench.link.events == [addressed] + applied + withdrawn)
+}
+
+// spectra-scenario: connection-recovery / The privileged program is asked to put the network back
+// spectra-scenario: connection-recovery / The privileged program is asked to put the network back / what it takes
+@Test func onlyAnotherAddressIsTakenWhenTheNetworkIsPutBack() throws {
+    let given = try TunnelPlan.parse(configuration())
+    var moved = given
+    moved.address += 2
+    var wider = moved
+    wider.include.append(AddressRange(start: 0xc000_0200, end: 0xc000_02ff))
+    let there = "address 10.24.0.33"
+    let rows: [(TunnelPlan, [String]?)] = [(given, applied), (moved, [there] + applied), (wider, nil)]
+    for (plan, done) in rows {
+        let bench = try Bench()
+        #expect(NetworkControl.withdraw(bench.channel))
+        let before = bench.link.events
+        #expect(NetworkControl.restore(bench.channel, AppliedPlan(plan: plan)) == (done != nil))
+        #expect(bench.link.events == before + (done ?? []))
+        #expect(bench.stop() == 68)
+        #expect(bench.link.events == before + (done.map { $0 + withdrawn } ?? []))
+    }
+
+    let limited = try Bench(scope: [0x0a18_0000...0x0a18_0000])
+    #expect(NetworkControl.withdraw(limited.channel))
+    var before = limited.link.events
+    #expect(!NetworkControl.restore(limited.channel, AppliedPlan(plan: given)))
+    #expect(limited.link.events == before)
+    #expect(NetworkControl.restore(limited.channel, try moved.applied(to: [0x0a18_0000...0x0a18_0000])))
+    #expect(limited.link.events == before + [there, "add 10.24.0.0/32"])
+    #expect(limited.stop() == 68)
+
+    // The request of the sign-in program, with something else than settings behind it.
+    let bench = try Bench()
+    #expect(NetworkControl.withdraw(bench.channel))
+    before = bench.link.events
+    var request = NetworkControl.restoration
+    try #require(send(bench.channel, &request, 1, 0) == 1)
+    let text = Data("{}".utf8)
+    try #require(text.withUnsafeBytes { cv_send_frame(bench.channel, $0.baseAddress, $0.count) } == 0)
+    var answer: UInt8 = 0
+    #expect(recv(bench.channel, &answer, 1, 0) == 1 && answer == 78)
+    #expect(bench.link.events == before)
+    #expect(bench.stop() == 68)
+}
+
+/// Nobody knows where the next request starts then.
+@Test func aRequestWithoutSettingsEndsWithTheNetworkWithdrawn() throws {
+    // A length of zero, one above the limit, and one with a zero byte behind it.
+    for frame in [[0, 0, 0, 0], [0, 0, 0x80, 1], [0, 0, 0, 1, 0]] as [[UInt8]] {
+        for withdrawal in [false, true] {
+            let bench = try Bench()
+            #expect(!withdrawal || NetworkControl.withdraw(bench.channel))
+            let request = [NetworkControl.restoration] + frame
+            try #require(send(bench.channel, request, request.count, 0) == request.count)
+            #expect(bench.stop(sending: nil) == 68, "\(frame)")
+            #expect(bench.link.events == [addressed] + applied + withdrawn, "\(frame)")
+        }
+    }
+}
+
+/// The second recovery is compared with the authorized settings as well, and starts from the address of the first.
+@Test func theNewAddressStaysUntilThereIsAnotherOne() throws {
+    let given = try TunnelPlan.parse(configuration())
+    var moved = given
+    moved.address += 2
+    let bench = try Bench()
+    var expected = [addressed] + applied
+    for (plan, address) in [(moved, "address 10.24.0.33"), (moved, nil), (given, addressed)] {
+        #expect(NetworkControl.withdraw(bench.channel))
+        #expect(NetworkControl.restore(bench.channel, AppliedPlan(plan: plan)))
+        expected += withdrawn + (address.map { [$0] } ?? []) + applied
+    }
+    #expect(bench.link.events == expected)
+    #expect(bench.stop() == 68)
+}
+
+@Test func anAddressTheInterfaceDoesNotTakeLeavesTheNetworkWithdrawn() throws {
+    var moved = try TunnelPlan.parse(configuration())
+    moved.address += 2
+    let bench = try Bench()
+    #expect(NetworkControl.withdraw(bench.channel))
+    let before = bench.link.events
+    bench.link.refuse("address 10.24.0.33")
+    #expect(!NetworkControl.restore(bench.channel, AppliedPlan(plan: moved)))
+    #expect(bench.link.events == before)
+    #expect(bench.stop() == 68)
 }
 
 // spectra-scenario: connection-recovery / The transport stops without a word
@@ -159,10 +250,10 @@ private struct UncheckedBox<Value>: @unchecked Sendable {
     let ours = ["add 192.0.2.0/24", "DNS", "clear DNS", "remove 192.0.2.0/24"]
     try lease.install(plan)
     lease.withdraw()
-    #expect(link.events == ["address"] + ours)
-    try lease.restore()
+    #expect(link.events == [addressed] + ours)
+    try lease.restore(plan)
     lease.clear()
-    #expect(link.events == ["address"] + ours + ours)
+    #expect(link.events == [addressed] + ours + ours)
 }
 
 /// The table of this computer: the loopback network is always there, on lo0 only.

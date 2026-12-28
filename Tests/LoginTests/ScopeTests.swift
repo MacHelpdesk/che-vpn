@@ -27,6 +27,10 @@ private final class Helper: @unchecked Sendable {
     }
     init(held: Set<String> = []) { taken = held }
     var events: [String] { lock.withLock { log } }
+    /// The addresses the interface was given.
+    var addresses: [String] { lock.withLock { given } }
+    private var given = [String]()
+    func set(_ address: UInt32) { lock.withLock { given.append(address.ipv4) } }
     var authorizations: Int { lock.withLock { asked } }
     func note(_ event: String) { lock.withLock { log.append(event) } }
     private let done = DispatchSemaphore(value: 0)
@@ -36,7 +40,7 @@ private final class Helper: @unchecked Sendable {
     private final class Link: LinkBackend {
         let helper: Helper
         init(_ helper: Helper) { self.helper = helper }
-        func address(_ plan: TunnelPlan) throws {}
+        func address(_ plan: TunnelPlan) throws { helper.set(plan.address) }
         func add(_ prefix: String) throws -> Bool {
             if helper.held.contains(prefix) { return false }
             helper.note("add " + prefix)
@@ -75,32 +79,42 @@ private final class Line: Carrier, @unchecked Sendable {
     private let helper: Helper
     private var losses: Int
     private(set) var compared = [TunnelPlan]()
+    /// The addresses the data was carried with.
+    private(set) var used = [String]()
+    /// The address the gateway gives at each recovery. The one from before when there is none left.
+    private var renewals: [UInt32]
     /// What happens while the data is carried, and while the session is resumed.
     private let carried: @Sendable () async throws -> Void
     private let resuming: @Sendable () -> Void
     init(
-        _ helper: Helper, losses: Int = 0, carried: @escaping @Sendable () async throws -> Void = {},
+        _ helper: Helper, losses: Int = 0, renewals: [UInt32] = [], carried: @escaping @Sendable () async throws -> Void = {},
         resuming: @escaping @Sendable () -> Void = {}
     ) {
         self.helper = helper
         self.losses = losses
+        self.renewals = renewals
         self.carried = carried
         self.resuming = resuming
     }
     func carry(device: Int32, channel: Int32, plan: TunnelPlan) async throws {
         helper.note("carry")
         let lost = lock.withLock {
+            used.append(plan.address.ipv4)
             losses -= 1
             return losses >= 0
         }
         if lost { throw PulseError.transport }
         try await carried()
     }
-    func resumed(matching plan: TunnelPlan) async throws -> Self {
+    func resumed(matching plan: TunnelPlan) async throws -> (session: Line, plan: TunnelPlan) {
         helper.note("resume")
-        lock.withLock { compared.append(plan) }
+        var next = plan
+        lock.withLock {
+            compared.append(plan)
+            if !renewals.isEmpty { next.address = renewals.removeFirst() }
+        }
         resuming()
-        return self
+        return (self, next)
     }
 }
 
@@ -192,6 +206,30 @@ private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0, held
         ])
     // What the gateway gave, not what was applied: it gives the same again.
     #expect(line.compared == [plan])
+}
+
+// spectra-scenario: connection-recovery / The session goes on with another address
+// spectra-scenario: connection-recovery / The session goes on with another address / two recoveries
+@Test func theConnectionGoesOnWithTheAddressOfTheLatestRecovery() async throws {
+    let plan = gateway([AddressRange(start: 0xc633_6400, end: 0xc633_64ff)])
+    for scope in [nil, ["198.51.100.7"]] {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let worker = try attached(store, scope: scope)
+        let helper = Helper()
+        let line = Line(helper, losses: 2, renewals: [plan.address + 2])
+        let event = await Tunnel.run(worker, session: line, plan: plan, authorize: helper.authorize)
+        let ended = await Task.detached { helper.ended() }.value
+        #expect(ended && event == .disconnected && helper.authorizations == 1)
+        #expect(line.used == ["10.24.0.31", "10.24.0.33", "10.24.0.33"])
+        #expect(helper.addresses == ["10.24.0.31", "10.24.0.33"])
+        // Compared with what the gateway gave last, not with what was applied.
+        var moved = plan
+        moved.address += 2
+        #expect(line.compared == [plan, moved])
+        let route = scope == nil ? "add 198.51.100.0/24" : "add 198.51.100.7/32"
+        #expect(helper.events.filter { $0.hasPrefix("add ") } == [route, route, route])
+    }
 }
 
 // spectra-scenario: connection-scope / The result is larger than what can be applied

@@ -121,6 +121,14 @@ package struct TunnelPlan: Codable, Equatable, Sendable {
         }
     }
 
+    /// A gateway may give another address when it takes a session back. Everything else decides which traffic goes
+    /// into the tunnel or how, and that is what the person allowed.
+    func differsOnlyInAddress(from other: Self) -> Bool {
+        var same = self
+        same.address = other.address
+        return same == other
+    }
+
     package func validate() throws {
         guard address.unicast, (576...9000).contains(mtu), mask.nonzeroBitCount == (~mask).leadingZeroBitCount,
             dns.count <= 8, domains.count <= 16, dns.allSatisfy(\.unicast),
@@ -195,7 +203,7 @@ package struct TunnelPlan: Codable, Equatable, Sendable {
 }
 
 /// What is applied to this computer. Its own type, because resuming a session compares what the gateway gives with
-/// what it gave before: that is the `TunnelPlan`, never this one.
+/// what it gave before: that is the `TunnelPlan`, never this one. Only the privileged program compares this one.
 package struct AppliedPlan: Encodable, Sendable {
     let plan: TunnelPlan
     package func encode(to encoder: any Encoder) throws {
@@ -254,7 +262,8 @@ extension PulseSession {
     /// A 0x93 frame means the gateway ended the session, on a first tunnel setup as on a resumption:
     /// its error type is read as it is while relaying. Whether the session had been established is the
     /// caller's knowledge, not this function's.
-    package func receivePlan() async throws -> TunnelPlan {
+    /// `resuming`: settings that are not accepted then are not the ones that were accepted before.
+    package func receivePlan(resuming: Bool = false) async throws -> TunnelPlan {
         guard case .complete = authentication else { throw PulseError.loginRequired }
         var plan: TunnelPlan?
         for _ in 0..<64 {
@@ -274,11 +283,13 @@ extension PulseSession {
                 }
                 return result
             case 1:
-                let kind = try packet.payload.number(16, as: UInt32.self)
-                // TLS is the transport. Do not enable optional UDP/ESP.
-                if kind == 0x2120_2400 { continue }
-                guard plan == nil else { throw PulseError.configuration }
-                plan = try TunnelPlan.parse(packet.payload)
+                do {
+                    let kind = try packet.payload.number(16, as: UInt32.self)
+                    // TLS is the transport. Do not enable optional UDP/ESP.
+                    if kind == 0x2120_2400 { continue }
+                    guard plan == nil else { throw PulseError.configuration }
+                    plan = try TunnelPlan.parse(packet.payload)
+                } catch { throw resuming ? PulseError.settingsChanged : error }
             case 0x93:
                 throw PulseError.sessionEnded(errorType: SessionEnd.errorType(packet.payload))
             case 0x96: continue

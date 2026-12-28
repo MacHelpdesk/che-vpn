@@ -1,10 +1,15 @@
 import Darwin
 import Foundation
-import NativePulse
+import LocalChannel
 import Testing
 
 @testable import CheVPNLogin
+@testable import NativePulse
 @testable import VPNCore
+
+extension TunnelPlan {
+    fileprivate static var sample: Self { TunnelPlan(address: 0x0a18_001f, mtu: 1400) }
+}
 
 /// The steps of a transfer, with what each relay and each attempt to resume does given in advance. The privileged
 /// program is a thread at the other end of the channel: what it is asked for is a step as well.
@@ -34,7 +39,11 @@ private final class Script: @unchecked Sendable {
             var byte: UInt8 = 0
             guard recv(far, &byte, 1, 0) == 1 else { return }
             let withdrawal = byte == UInt8(ascii: "W")
-            note(withdrawal ? "withdraw" : byte == UInt8(ascii: "R") ? "restore" : "unknown \(byte)")
+            note(withdrawal ? "withdraw" : byte == NetworkControl.restoration ? "restore" : "unknown \(byte)")
+            if !withdrawal {
+                var settings = [CChar](repeating: 0, count: 32769)
+                guard cv_receive_frame(far, &settings, settings.count) > 0 else { return }
+            }
             var answer = (withdrawal ? withdraws : restores) ? byte : 78
             _ = send(far, &answer, 1, 0)
         }
@@ -69,7 +78,9 @@ private final class Script: @unchecked Sendable {
                     self.note("resume after \(delay)")
                     if let error = self.lock.withLock({ self.resumptions.removeFirst() }) { throw error }
                     return link + 1
-                })
+                },
+                // What is applied is not looked at here: the other end answers for it.
+                restore: { _ in NetworkControl.restore(near, try TunnelPlan.sample.applied(to: nil)) })
             return nil
         } catch { return error }
     }
@@ -106,6 +117,17 @@ private final class Script: @unchecked Sendable {
         #expect(await script.run() as? PulseError == error)
         #expect(script.steps == ["connected", "relay 0"])
     }
+}
+
+/// Not tried again, and the network stays given back.
+@Test func otherSettingsAtARecoveryEndTheTransfer() async {
+    let script = Script(relays: [.transport], resumptions: [.settingsChanged])
+    let error = await script.run()
+    #expect(error as? PulseError == .settingsChanged)
+    #expect(script.steps == ["connected", "relay 0", "reconnecting", "withdraw", "resume after 2"])
+    #expect(
+        Tunnel.conclude(transferError: error, restored: true)
+            == .failed(.settingsChanged, gatewayErrorType: nil, established: true))
 }
 
 @Test func aNetworkThatCannotBeGivenBackOrTakenAgainEndsTheTransfer() async {

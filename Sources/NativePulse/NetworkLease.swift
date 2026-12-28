@@ -28,7 +28,7 @@ final class NetworkLease {
     }
 
     /// Points the routes and the DNS away from the tunnel while there is none that works. The interface keeps its
-    /// address, so that `restore` brings the same network back.
+    /// address until `restore` brings the network back.
     func withdraw() {
         if hasDNS {
             backend.removeDNS()
@@ -38,9 +38,17 @@ final class NetworkLease {
         installed.removeAll()
     }
 
-    func restore() throws {
-        guard let plan, installed.isEmpty, !hasDNS else { throw PulseError.configuration }
-        try apply(plan, plan.routePrefixes())
+    /// Only another address is taken: the rest is what the person authorized, whoever asks.
+    func restore(_ next: TunnelPlan) throws {
+        guard let plan, installed.isEmpty, !hasDNS, next.differsOnlyInAddress(from: plan) else {
+            throw PulseError.configuration
+        }
+        let prefixes = try next.routePrefixes()
+        if next.address != plan.address {
+            try backend.address(next)
+            self.plan = next
+        }
+        try apply(next, prefixes)
     }
 
     private func apply(_ plan: TunnelPlan, _ prefixes: [String]) throws {
@@ -173,10 +181,7 @@ package enum NetworkControl {
         var timeout = timeval(tv_sec: 15, tv_usec: 0)
         guard setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0
         else { return 1 }
-        var bytes = [CChar](repeating: 0, count: 32769)
-        let n = cv_receive_frame(channel, &bytes, bytes.count)
-        guard n > 0 else { return 1 }
-        let json = bytes.withUnsafeBytes { Data($0.prefix(Int(n))) }
+        guard let json = settings(channel) else { return 1 }
         do {
             let plan = try TunnelSettings.read(json)
             let (link, device) = try open()
@@ -192,9 +197,17 @@ package enum NetworkControl {
         }
     }
 
+    private static func settings(_ channel: Int32) -> Data? {
+        var bytes = [CChar](repeating: 0, count: 32769)
+        let n = cv_receive_frame(channel, &bytes, bytes.count)
+        return n > 0 ? bytes.withUnsafeBytes { Data($0.prefix(Int(n))) } : nil
+    }
+
     // One byte each way. A request the privileged program carried out is answered with the same byte.
     private static let withdrawal: UInt8 = 87
-    private static let restoration: UInt8 = 82
+    /// The settings follow it. It was 82 while none did: a program of that time takes this one for the end, and does
+    /// not put the old address back for a new one.
+    static let restoration: UInt8 = 65
     private static let refused: UInt8 = 78
     private static let cleared: UInt8 = 68
 
@@ -209,8 +222,14 @@ package enum NetworkControl {
                 lease.withdraw()
                 say(withdrawal, channel)
             case restoration:
+                // Without the settings nobody knows where the next request starts: that is the end, like any other.
+                guard let json = settings(channel) else {
+                    lease.clear()
+                    say(cleared, channel)
+                    return
+                }
                 do {
-                    try lease.restore()
+                    try lease.restore(TunnelSettings.read(json))
                     say(restoration, channel)
                 } catch { say(refused, channel) }
             default:
@@ -229,12 +248,21 @@ package enum NetworkControl {
     /// Asks the privileged program to point the routes and the DNS away from the tunnel. True once it has.
     package static func withdraw(_ channel: Int32) -> Bool { ask(withdrawal, channel) }
 
-    /// Asks the privileged program for the routes and the DNS of the plan it was given. True once they are there.
-    package static func restore(_ channel: Int32) -> Bool { ask(restoration, channel) }
+    /// Asks the privileged program for the routes and the DNS of these settings, and for their address. It takes them
+    /// only when they are the ones it was given, but for the address. True once they are there.
+    package static func restore(_ channel: Int32, _ plan: AppliedPlan) -> Bool {
+        guard let settings = try? JSONEncoder().encode(plan) else { return false }
+        return ask(restoration, channel, with: settings)
+    }
 
-    private static func ask(_ request: UInt8, _ channel: Int32) -> Bool {
+    private static func ask(_ request: UInt8, _ channel: Int32, with settings: Data? = nil) -> Bool {
         var byte = request
         guard send(channel, &byte, 1, 0) == 1 else { return false }
+        if let settings {
+            guard settings.withUnsafeBytes({ cv_send_frame(channel, $0.baseAddress, $0.count) }) == 0 else {
+                return false
+            }
+        }
         return answer(channel) == request
     }
 
