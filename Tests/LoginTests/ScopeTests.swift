@@ -490,11 +490,32 @@ private func vanishing() throws -> Int32 {
     return pair[0]
 }
 
-/// A gateway that does not answer.
-private struct Silence: PulseStream {
-    func read() async throws -> Data { throw PulseError.sessionEnded(errorType: 8) }
-    func send(_ data: Data) async throws { throw PulseError.sessionEnded(errorType: 8) }
-    func cancel() {}
+/// A tunnel program that is gone without an interface. The person asks to disconnect meanwhile.
+private func refusing(_ worker: Worker) throws -> Int32 {
+    var pair: [Int32] = [-1, -1]
+    guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { throw POSIXError(.EIO) }
+    let far = pair[1]
+    Thread.detachNewThread {
+        var buffer = [CChar](repeating: 0, count: 65536)
+        _ = cv_receive_frame(far, &buffer, buffer.count)
+        _ = try? worker.change(.disconnecting)
+        close(far)
+    }
+    return pair[0]
+}
+
+/// A gateway that agrees on the version and then ends the session.
+private actor Ending: PulseStream {
+    private var answers = [
+        Data("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: IF-T/TLS 1.0\r\n\r\n".utf8),
+        Data([0, 0, 0x55, 0x97, 0, 0, 0, 2, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 2]),
+    ]
+    func read() async throws -> Data {
+        if answers.isEmpty { throw PulseError.sessionEnded(errorType: 8) }
+        return answers.removeFirst()
+    }
+    func send(_ data: Data) async throws {}
+    nonisolated func cancel() {}
 }
 
 // spectra-scenario: session-termination / A failure is recorded with whether the session was established
@@ -519,19 +540,21 @@ private struct Silence: PulseStream {
     #expect(during.1.failure == .sessionReplaced && during.1.gatewayErrorType == 6 && during.1.established)
     // The connection is not there yet: nobody allowed the tunnel program.
     let before = try await outcome { worker in
-        await Tunnel.run(worker, session: Line(helper), plan: gateway()) { throw ended }
+        await Tunnel.run(worker, session: Line(helper), plan: gateway()) { throw Failure.notAuthorized }
     }
     #expect(before.0?.title == "Che VPN 無法完成連線")
-    #expect(before.0?.text == Failure.sessionReplaced.endedEarly)
-    #expect(before.1.failure == .sessionReplaced && before.1.gatewayErrorType == 6 && !before.1.established)
-    // Before the settings of the gateway are there.
+    #expect(before.1.failure == .notAuthorized && !before.1.established)
+    // The gateway ends the session before it gave its settings.
     let signIn = try await outcome { worker in
         let session = PulseSession(
-            gateway: try Gateway(origin: "https://vpn.example.org/", path: "/"), stream: Silence())
-        return await Tunnel.runSession(worker, session: session, grant: Data("grant".utf8))
+            gateway: try Gateway(origin: "https://vpn.example.org/", path: "/"), stream: Ending())
+        _ = try await session.negotiate()
+        await session.asked()
+        return await Tunnel.runSession(worker, session: session, grant: Data("DSID=grant".utf8))
     }
     #expect(signIn.0?.title == "Che VPN 無法完成連線")
-    #expect(signIn.1.state == .failed && signIn.1.failure == signIn.0?.failure && !signIn.1.established)
+    #expect(signIn.0?.text == Failure.sessionTimedOut.endedEarly)
+    #expect(signIn.1.failure == .sessionTimedOut && signIn.1.gatewayErrorType == 8 && !signIn.1.established)
     // The settings are not restored after the gateway ended the session: the tunnel program is gone.
     let cleanUp = try await outcome { worker in
         await Tunnel.run(
@@ -540,7 +563,7 @@ private struct Silence: PulseStream {
     }
     #expect(cleanUp.0?.title == "Che VPN 連線已結束" && cleanUp.0?.failure == .networkCleanup)
     #expect(cleanUp.1.failure == .networkCleanup && cleanUp.1.endedBy == .sessionTimedOut)
-    #expect(cleanUp.1.gatewayErrorType == 8)
+    #expect(cleanUp.1.gatewayErrorType == 8 && cleanUp.1.established)
     // The same, but the person stopped it before data was carried.
     let early = try await outcome { worker in
         await Tunnel.run(worker, session: Line(helper), plan: gateway()) {
@@ -551,11 +574,21 @@ private struct Silence: PulseStream {
         }
     }
     #expect(early.0?.title == "Che VPN 無法完成連線" && early.1.failure == .networkCleanup && early.1.endedBy == nil)
-    // The person asked to disconnect, and before that was seen something else ended it.
+    #expect(!early.1.established)
+    // The person asked to disconnect while the interface was being set up, and the tunnel program does not confirm it.
+    let unsure = try await outcome { worker in
+        await Tunnel.run(worker, session: Line(helper), plan: gateway()) {
+            try worker.change(.connecting, phase: .tunnel)
+            return try refusing(worker)
+        }
+    }
+    #expect(unsure.0?.title == "Che VPN 無法完成連線")
+    #expect(unsure.1.failure == .configurationFailed && !unsure.1.established)
+    // The person asked to disconnect, and then refused the authorization.
     let asking = try await outcome { worker in
         await Tunnel.run(worker, session: Line(helper), plan: gateway()) {
             try worker.change(.disconnecting)
-            throw ended
+            throw Failure.notAuthorized
         }
     }
     #expect(asking.0 == nil && asking.1.state == .disconnected && asking.1.failure == nil)
@@ -564,4 +597,44 @@ private struct Silence: PulseStream {
         await Tunnel.run(worker, session: Line(helper), plan: gateway()) { throw CancellationError() }
     }
     #expect(asked.0 == nil && asked.1.state == .disconnected && asked.1.failure == nil)
+}
+
+extension PulseSession {
+    /// The gateway has asked for the sign-in.
+    fileprivate func asked() { authentication = .waiting(2) }
+}
+
+/// The sign-in window looks at the state on its own: when that cannot be read, it has to know whether the connection had
+/// been there.
+@MainActor
+@Test func aStateFileThatCannotBeReadEndsWhatHadBeenThere() async throws {
+    _ = NSApplication.shared
+    for connected in [true, false] {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let id = try store.add("https://vpn.example.org/").id
+        try store.remember(id, enabled: false)
+        let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+        let file = store.directory.appendingPathComponent("state.json")
+        var shown = [String]()
+        var ends = 0
+        let controller = LoginController(
+            worker, installed: { true },
+            open: { _ in
+                // Not on the main thread. The window looks every 0.7 seconds meanwhile, and nothing else does.
+                if connected { try worker.change(.connected) }
+                Thread.sleep(forTimeInterval: 1)
+                try Data("{".utf8).write(to: file)
+                Thread.sleep(forTimeInterval: 1.5)
+                throw PulseError.denied
+            },
+            show: {
+                shown.append($0.messageText)
+                return .alertFirstButtonReturn
+            }, quit: { ends += 1 })
+        controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        let end = ContinuousClock.now.advanced(by: .seconds(10))
+        while ends == 0, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(ends == 1 && shown.last == (connected ? "Che VPN 連線已結束" : "Che VPN 無法完成連線"))
+    }
 }

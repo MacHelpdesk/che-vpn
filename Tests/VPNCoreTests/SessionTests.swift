@@ -259,3 +259,10 @@ import Testing
         }
     }
 }
+
+// spectra-scenario: session-termination / The failure dialog is shown / messages of failures that come before and after
+@Test func aMessageDoesNotSayWhetherTheConnectionHadBeenThere() {
+    for failure in [Failure.pulseNegotiation, .gatewayRedirect, .protocolMismatch, .networkCleanup] {
+        for word in ["尚未", "沒有建立", "連線已結束"] { #expect(!failure.message.contains(word), "\(failure)") }
+    }
+}

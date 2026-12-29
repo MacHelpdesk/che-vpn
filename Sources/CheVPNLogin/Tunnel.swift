@@ -35,23 +35,19 @@ enum FailureAlert {
                 for: failure, errorType: kept.errorType, transport: transport, endedBy: kept.endedBy))
     }
 
-    /// Records how the tunnel ended. Returns what the dialog shows, or nil when there is nothing to say. When the
-    /// person asked to disconnect before the connection was there, what else stopped it does not matter any more;
-    /// network settings that were not restored still do.
+    /// Records how the tunnel ended. Returns what the dialog shows, or nil when there is nothing to say.
     static func record(_ event: TunnelEvent, _ worker: Worker) -> FailureReport? {
-        var event = event
-        if case .failed(let failure, _, false, _) = event, failure != .networkCleanup,
-            (try? worker.currentState()) == .disconnecting
-        {
-            event = .disconnected
-        }
-        guard let report = report(event, transport: worker.entry.transport) else {
+        guard case .failed(_, _, let established, _) = event,
+            let report = report(event, transport: worker.entry.transport)
+        else {
             _ = try? worker.change(.disconnected)
             return nil
         }
-        _ = try? worker.change(
-            .failed, failure: report.failure, gatewayErrorType: report.gatewayErrorType, endedBy: report.endedBy)
-        return report
+        // A state file that cannot be written is no reason to say nothing.
+        let reported = try? worker.fail(
+            report.failure, gatewayErrorType: report.gatewayErrorType, endedBy: report.endedBy,
+            established: established)
+        return reported == false ? nil : report
     }
 
     static func diagnostic(
