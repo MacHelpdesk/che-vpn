@@ -195,14 +195,8 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         web.uiDelegate = self
         webView = web
 
-        let panel = NSWindow(
-            contentRect: NSRect(origin: .zero, size: LoginWindow.size(on: NSScreen.main?.visibleFrame.size ?? .zero)),
-            styleMask: [.titled, .resizable, .closable, .miniaturizable],
-            backing: .buffered, defer: false)
-        panel.title = "Che VPN"
-        panel.isReleasedWhenClosed = false
+        let panel = LoginWindow.make(on: NSScreen.main?.visibleFrame.size ?? .zero)
         panel.delegate = self
-        panel.contentMinSize = LoginWindow.smallest
         guard let root = panel.contentView else {
             finish(.failed(.signInFailed, established: false))
             return
@@ -218,9 +212,6 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         button.target = self
         button.action = #selector(stopRequest)
         button.bezelStyle = .rounded
-        button.setContentCompressionResistancePriority(.required, for: .horizontal)
-        hint.textColor = .secondaryLabelColor
-        hint.font = .systemFont(ofSize: 12)
         keyButton.bezelStyle = .rounded
         keyButton.target = self
         keyButton.action = #selector(fillFromKeychain)
@@ -230,8 +221,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         keyButton.toolTip = "先確認網站，再由你決定是否填入。程式不會送出表單。"
         let head = NSStackView(views: [icon, location, spinner, keyButton])
         head.spacing = 9
-        let foot = NSStackView(views: [hint, button])
-        foot.spacing = 15
+        let foot = LoginWindow.foot(hint: hint, button: button)
         for view in [head, web, foot] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)

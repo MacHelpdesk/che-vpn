@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// The size of the sign-in window and what it says about the page it shows.
 enum LoginWindow {
@@ -13,8 +13,41 @@ enum LoginWindow {
             height: max(smallest.height, min(880, screen.height - 68)))
     }
 
+    /// The window when it opens. `isReleasedWhenClosed` is off: the program holds it.
+    @MainActor
+    static func make(on screen: NSSize) -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size(on: screen)),
+            styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false)
+        window.title = "Che VPN"
+        window.isReleasedWhenClosed = false
+        window.contentMinSize = smallest
+        return window
+    }
+
+    /// What the page is. It stays below the page while the line under it changes.
+    static let about = "這是 VPN 入口的網站登入，登入後由 Che VPN 建立通道，不需要另外開 Pulse Secure。"
+
+    /// The row below the page.
+    @MainActor
+    static func foot(hint: NSTextField, button: NSButton) -> NSStackView {
+        let about = NSTextField(wrappingLabelWithString: Self.about)
+        for label in [about, hint] {
+            label.textColor = .secondaryLabelColor
+            label.font = .systemFont(ofSize: 12)
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let words = NSStackView(views: [about, hint])
+        words.orientation = .vertical
+        words.alignment = .leading
+        words.spacing = 2
+        let foot = NSStackView(views: [words, button])
+        foot.spacing = 15
+        return foot
+    }
+
     static func note(remember: Bool) -> String {
-        "這是 VPN 入口的網站登入，登入後由 Che VPN 建立通道，不需要另外開 Pulse Secure。"
-            + (remember ? "已啟用記住登入。" : "本次使用私密視窗。") + "請在網站完成驗證，不要把密碼或驗證碼傳給 AI。"
+        (remember ? "已啟用記住登入。" : "本次使用私密視窗。") + "請在網站完成驗證，不要把密碼或驗證碼傳給 AI。"
     }
 }
