@@ -64,6 +64,8 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var session: PulseSession?
     private var setup: Task<Void, Never>?
     private var ending = false
+    /// The question whether to cancel is on the screen.
+    private var asking = false
     private var lastState: VPNState?
     /// The connection had been there.
     private(set) var connected = false
@@ -122,7 +124,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             prompt.addButton(withTitle: "取消連線").keyEquivalent = "\u{1b}"
             let response = show(prompt)
             guard !ending, response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else {
-                finish(.disconnected)
+                finish(.failed(.loginCancelled, established: false))
                 return
             }
             let remember = response == .alertSecondButtonReturn
@@ -345,15 +347,31 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             accessibilityDescription: menuStatus.title)
     }
 
-    @objc private func stopRequest() {
+    @objc func stopRequest() {
+        guard !ending else { return }
+        if !connecting && !confirmsCancelling() { return }
+        // The sign-in can have ended, or have been finished, while the question was there.
         guard !ending else { return }
         if connecting {
             button.isEnabled = false
             hint.stringValue = "正在結束連線，若系統仍在詢問授權，請按取消。"
             _ = try? worker.change(.disconnecting)
         } else {
-            finish(.disconnected)
+            finish(.failed(.loginCancelled, established: false))
         }
+    }
+
+    /// The window comes to the front by itself, so a click that was meant for something else can land on it.
+    private func confirmsCancelling() -> Bool {
+        guard !asking else { return false }
+        asking = true
+        defer { asking = false }
+        let question = NSAlert()
+        question.messageText = "要取消這次登入嗎？"
+        question.informativeText = "取消後不會連上 VPN。要再連線時，需要重新開始登入。"
+        question.addButton(withTitle: "繼續登入")
+        question.addButton(withTitle: "取消登入")
+        return show(question) == .alertSecondButtonReturn
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -367,7 +385,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             stopRequest()
             return .terminateCancel
         }
-        _ = try? worker.change(.disconnected)
+        _ = FailureAlert.record(.failed(.loginCancelled, established: false), worker)
         return .terminateNow
     }
 
@@ -381,7 +399,8 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         webView?.configuration.websiteDataStore.httpCookieStore.remove(self)
         webView?.stopLoading()
         window?.orderOut(nil)
-        if let report = FailureAlert.record(result, worker) {
+        // The person knows that they have cancelled.
+        if let report = FailureAlert.record(result, worker), report.failure != .loginCancelled {
             let alert = NSAlert()
             alert.messageText = report.title
             alert.informativeText = report.text + "\n\n診斷代碼  " + report.diagnostic
