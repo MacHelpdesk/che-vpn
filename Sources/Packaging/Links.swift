@@ -73,6 +73,19 @@ package enum Installation {
     }
     package static var home: String { tidy(ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()) }
 
+    /// Removes copies that an interrupted installation left. Only ones that no running installation can still need.
+    static func removeLeftovers(_ base: String, before limit: Date = Date(timeIntervalSinceNow: -3600)) {
+        let files = FileManager.default
+        for name in (try? files.contentsOfDirectory(atPath: base)) ?? [] {
+            let path = base + "/" + name
+            guard name.hasPrefix(".che-vpn-"), UUID(uuidString: String(name.dropFirst(".che-vpn-".count))) != nil,
+                let held = try? files.attributesOfItem(atPath: path), held[.type] as? FileAttributeType == .typeDirectory,
+                let date = held[.creationDate] as? Date, date < limit
+            else { continue }
+            try? files.removeItem(atPath: path)
+        }
+    }
+
     @discardableResult
     package static func install(
         _ root: URL, home: String = Installation.home, check: (URL) throws -> Void = BundleCheck.run
@@ -87,10 +100,11 @@ package enum Installation {
         let command = home + "/.local/bin/che-vpn"
         let ofVersion = { (held: String) in Links.isBuild(Links.name(held)) && Links.same(held, base + "/" + Links.name(held)) }
         let ofCommand = { (held: String) in Links.same(held, active + "/che-vpn") }
-        // Both before anything is changed: else the new version would be active without its command.
+        // Both before anything is changed.
         try Links.ask(active, permitted: ofVersion)
         try Links.ask(command, permitted: ofCommand)
         try files.createDirectory(atPath: base, withIntermediateDirectories: true)
+        removeLeftovers(base)
         try files.createDirectory(atPath: home + "/.local/bin", withIntermediateDirectories: true)
         if files.fileExists(atPath: destination) { try check(URL(fileURLWithPath: destination)) } else {
             // Complete and checked before it gets the name of a version: a copy that was interrupted never has one.
@@ -100,8 +114,10 @@ package enum Installation {
             try check(URL(fileURLWithPath: pending))
             guard rename(pending, destination) == 0 else { throw Refusal("無法放到 \(destination)") }
         }
-        try Links.put(active, to: destination, permitted: ofVersion)
+        // As the launcher does: the link of the command leads through the other one and changes nothing by itself. When
+        // it cannot be made, the version in use stays.
         try Links.put(command, to: active + "/che-vpn", permitted: ofCommand)
+        try Links.put(active, to: destination, permitted: ofVersion)
         return command
     }
 }

@@ -250,7 +250,9 @@ func theHomeDirectoryIsWrittenAsTheLauncherReadsIt(given: String, written: Strin
 
 // spectra-scenario: packaging / An installation is refused on the way
 // spectra-scenario: packaging / An installation is refused on the way / what a refused installation leaves
-@Test(arguments: ["the place of the command holds a file", "the copy does not pass the check"])
+@Test(arguments: [
+    "the place of the command holds a file", "the copy does not pass the check", "nothing can be written where the command goes",
+])
 func aRefusedInstallationChangesNothing(reason: String) throws {
     let scratch = try Scratch()
     let files = FileManager.default
@@ -259,23 +261,42 @@ func aRefusedInstallationChangesNothing(reason: String) throws {
     let active = home + "/.local/libexec/che-vpn"
     try files.createSymbolicLink(atPath: active, withDestinationPath: old.path)
     let command = try scratch.directory(".local/bin").appendingPathComponent("che-vpn")
-    if reason.contains("command") {
+    let shut = reason.contains("written")
+    if reason.contains("file") {
         try Data("mine".utf8).write(to: command)
-    } else {
+    } else if !shut {
         try files.createSymbolicLink(atPath: command.path, withDestinationPath: active + "/che-vpn")
     }
+    let folder = command.deletingLastPathComponent().path
+    if shut { try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder) }
+    defer { try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder) }
     let root = try scratch.directory("build/che-vpn-build-2222222222222222")
     try Data("x".utf8).write(to: root.appendingPathComponent("che-vpn"))
     let before = try files.subpathsOfDirectory(atPath: home + "/.local").sorted()
-    #expect(throws: Refusal.self) {
+    #expect(throws: (any Error).self) {
         try Installation.install(root, home: home) { copy in
             // Not under the name of a version yet.
-            #expect(!Links.isBuild(copy.lastPathComponent) && reason.contains("check"))
-            throw Refusal("the check")
+            #expect(!Links.isBuild(copy.lastPathComponent) && !reason.contains("file"))
+            if !shut { throw Refusal("the check") }
         }
     }
-    #expect(try files.subpathsOfDirectory(atPath: home + "/.local").sorted() == before)
+    // Only the copy of the new version can be there more. Nothing leads to it.
+    #expect(
+        try files.subpathsOfDirectory(atPath: home + "/.local").filter { !$0.contains(root.lastPathComponent) }.sorted() == before)
     #expect(try files.destinationOfSymbolicLink(atPath: active) == old.path)
+}
+
+/// An installation that was ended by force leaves its copy. A later one removes it, and nothing else.
+@Test func theCopyOfAnInterruptedInstallationIsRemovedLater() throws {
+    let scratch = try Scratch()
+    let old = ".che-vpn-" + UUID().uuidString.lowercased()
+    for name in [old, ".che-vpn-download.1.abc", ".che-vpn-mine", "che-vpn-build-1111111111111111"] { _ = try scratch.directory(name) }
+    Installation.removeLeftovers(scratch.url.path)
+    #expect(scratch.remains(old))
+    Installation.removeLeftovers(scratch.url.path, before: Date(timeIntervalSinceNow: 60))
+    #expect(
+        try FileManager.default.contentsOfDirectory(atPath: scratch.url.path).sorted()
+            == [".che-vpn-download.1.abc", ".che-vpn-mine", "che-vpn-build-1111111111111111"])
 }
 
 // spectra-scenario: packaging / Something is in the place of a link
@@ -386,6 +407,7 @@ func aLinkIsReplacedOnlyWhenItBelongsToAnInstallation(place: String, before: Str
 }
 
 private let archives: [([String], Bool)] = [
+    (["che-vpn", ""], false),
     (["che-vpn", "Che VPN.app/", "Che VPN.app/Contents/Info.plist", "Che VPN.app/Contents/_CodeSignature/CodeResources"], true),
     (["che-vpn"], true),
     ([], false),
