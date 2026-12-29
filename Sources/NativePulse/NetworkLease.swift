@@ -245,7 +245,7 @@ package enum NetworkControl {
     }
 
     /// How long the privileged program has for the set-up and for every later request. Each route takes a program of the
-    /// system, for the one as for the other: what could be set up can be withdrawn.
+    /// system, for the one as for the other, so they get the same time.
     package static let patience: Duration = .seconds(60)
 
     /// Asks the privileged program to point the routes and the DNS away from the tunnel. True once it has.
