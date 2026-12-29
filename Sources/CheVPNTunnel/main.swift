@@ -37,17 +37,17 @@ switch Array(CommandLine.arguments.dropFirst()) {
 case ["--prepare-pulse"]: exit(await prepare())
 case ["--check"]: print(TunnelSettings.answer)
 default:
-    guard CommandLine.arguments.count == 4, getuid() == 0, geteuid() == 0,
-        let uid = UInt32(CommandLine.arguments[1]), uid > 0,
-        let pid = Int32(CommandLine.arguments[2]), pid > 0
-    else { exit(64) }
-    umask(0o077)
-    signal(SIGPIPE, SIG_IGN)
-    var limit = rlimit(rlim_cur: 0, rlim_max: 0)
-    guard setrlimit(RLIMIT_CORE, &limit) == 0 else { exit(1) }
-    let channel = cv_dial(CommandLine.arguments[3], uid, pid)
-    guard channel >= 0 else { exit(1) }
-    let code = NetworkControl.serve(channel)
-    close(channel)
-    exit(code)
+    exit(
+        TunnelProgram.run(
+            Array(CommandLine.arguments.dropFirst()), asRoot: getuid() == 0 && geteuid() == 0,
+            prepare: {
+                umask(0o077)
+                signal(SIGPIPE, SIG_IGN)
+                var limit = rlimit(rlim_cur: 0, rlim_max: 0)
+                return setrlimit(RLIMIT_CORE, &limit) == 0
+            }, dial: { cv_dial($0, $1, $2) },
+            serve: { channel in
+                defer { close(channel) }
+                return NetworkControl.serve(channel)
+            }))
 }

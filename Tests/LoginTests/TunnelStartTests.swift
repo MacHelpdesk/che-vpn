@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import LocalChannel
+import NativePulse
 import Testing
 
 @testable import CheVPNLogin
@@ -55,10 +56,13 @@ private final class Meeting {
 
     /// The failure of the wait, or nil when a program was accepted.
     func result(
-        program: String = Meeting.program, patience: Duration = .milliseconds(200), ended: () -> Int32?
+        program: String = Meeting.program, patience: Duration = .milliseconds(200),
+        record: (StartRecord) -> Void = { _ in }, ended: () -> Int32?
     ) -> Failure? {
         do {
-            close(try Tunnel.acceptHelper(listener, owner: getuid(), program: program, patience: patience, ended: ended))
+            close(
+                try Tunnel.acceptHelper(
+                    listener, owner: getuid(), program: program, patience: patience, record: record, ended: ended))
             return nil
         } catch { return error as? Failure ?? .unrecognized }
     }
@@ -66,6 +70,7 @@ private final class Meeting {
 
 // spectra-scenario: tunnel-start / The person answers the authorization dialog
 // spectra-scenario: tunnel-start / The person answers the authorization dialog / how the wait for the tunnel program ends
+// spectra-scenario: tunnel-start / The tunnel program did not arrive / what the sign-in program writes
 
 /// No clock: the program that asks is asked about for the second time since the knock only by a wait that did not
 /// accept in between. Then the tunnel program leaves, as the real one does when it gets no configuration.
@@ -104,7 +109,9 @@ private final class Meeting {
 }
 
 @Test func aTunnelProgramThatNeverConnectsIsATimeout() throws {
-    #expect(try Meeting().result { 0 } == .timeout)
+    var written = [StartRecord]()
+    #expect(try Meeting().result(record: { written.append($0) }) { 0 } == .timeout)
+    #expect(written == [.missing])
 }
 
 @Test func aTunnelProgramThatHasLeftIsATimeout() throws {
@@ -112,14 +119,18 @@ private final class Meeting {
     try meeting.arrive()
     meeting.waitForKnock()
     meeting.leave()
-    #expect(meeting.result { 0 } == .timeout)
+    var written = [StartRecord]()
+    #expect(meeting.result(record: { written.append($0) }) { 0 } == .timeout)
+    #expect(written == [.notAccepted, .missing])
 }
 
 @Test func anotherProgramInItsPlaceIsRefused() throws {
     let meeting = try Meeting()
     try meeting.arrive()
     meeting.waitForKnock()
-    #expect(meeting.result(program: "/bin/sh") { 0 } == .timeout)
+    var written = [StartRecord]()
+    #expect(meeting.result(program: "/bin/sh", record: { written.append($0) }) { 0 } == .timeout)
+    #expect(written == [.notAccepted, .missing])
 }
 
 @Test func theWaitGoesOnAfterAnotherProgramWasRefused() throws {
@@ -128,17 +139,22 @@ private final class Meeting {
     try #require(other >= 0)
     defer { close(other) }
     var asked = 0
-    let failure = meeting.result(patience: .seconds(60)) {
+    var written = [StartRecord]()
+    let failure = meeting.result(patience: .seconds(60), record: { written.append($0) }) {
         asked += 1
         if asked == 2 { #expect(throws: Never.self) { try meeting.arrive() } }
         return 0
     }
     #expect(failure == nil)
     #expect(asked >= 2)
+    #expect(written == [.notAccepted, .accepted])
 }
 
 @Test func aRefusedAuthorizationIsReportedAsThat() throws {
-    #expect(try Meeting().result { 1 } == .notAuthorized)
+    // The person did not allow it, so nothing was to arrive.
+    var written = [StartRecord]()
+    #expect(try Meeting().result(record: { written.append($0) }) { 1 } == .notAuthorized)
+    #expect(written.isEmpty)
 }
 
 // spectra-scenario: tunnel-start / The failure is shown
