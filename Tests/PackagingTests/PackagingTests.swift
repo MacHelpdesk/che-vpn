@@ -247,6 +247,36 @@ func theHomeDirectoryIsWrittenAsTheLauncherReadsIt(given: String, written: Strin
             == expected + "/.local/libexec/che-vpn/che-vpn")
 }
 
+// spectra-scenario: packaging / An installation is refused on the way
+// spectra-scenario: packaging / An installation is refused on the way / what a refused installation leaves
+@Test(arguments: ["the place of the command holds a file", "the copy does not pass the check"])
+func aRefusedInstallationChangesNothing(reason: String) throws {
+    let scratch = try Scratch()
+    let files = FileManager.default
+    let old = try scratch.directory(".local/libexec/che-vpn-build-1111111111111111")
+    let home = scratch.url.path
+    let active = home + "/.local/libexec/che-vpn"
+    try files.createSymbolicLink(atPath: active, withDestinationPath: old.path)
+    let command = try scratch.directory(".local/bin").appendingPathComponent("che-vpn")
+    if reason.contains("command") {
+        try Data("mine".utf8).write(to: command)
+    } else {
+        try files.createSymbolicLink(atPath: command.path, withDestinationPath: active + "/che-vpn")
+    }
+    let root = try scratch.directory("build/che-vpn-build-2222222222222222")
+    try Data("x".utf8).write(to: root.appendingPathComponent("che-vpn"))
+    let before = try files.subpathsOfDirectory(atPath: home + "/.local").sorted()
+    #expect(throws: Refusal.self) {
+        try Installation.install(root, home: home) { copy in
+            // Not under the name of a version yet.
+            #expect(!Links.isBuild(copy.lastPathComponent) && reason.contains("check"))
+            throw Refusal("the check")
+        }
+    }
+    #expect(try files.subpathsOfDirectory(atPath: home + "/.local").sorted() == before)
+    #expect(try files.destinationOfSymbolicLink(atPath: active) == old.path)
+}
+
 // spectra-scenario: packaging / Something is in the place of a link
 // spectra-scenario: packaging / Something is in the place of a link / links that are replaced
 // spec-example: packaging / links that are replaced
@@ -374,6 +404,12 @@ private let archives: [([String], Bool)] = [
 @Test(arguments: archives)
 func onlyTheNamesTheLauncherAcceptsAreInARelease(names: [String], accepted: Bool) {
     #expect(Release.accepted(names: names) == accepted)
+}
+
+/// The lines of zipinfo as the launcher reads them: an empty one is a name, and one it does not accept.
+@Test func anEmptyNameIsAName() {
+    #expect(Release.lines("che-vpn\nChe VPN.app/\n") == ["che-vpn", "Che VPN.app/"])
+    #expect(!Release.accepted(names: Release.lines("che-vpn\n\n")) && !Release.accepted(names: Release.lines("")))
 }
 
 // spectra-scenario: packaging / The check uses the words of the launcher / what the launcher asks of a release
@@ -839,4 +875,12 @@ func theValuesOfTheMaintainerReachTheProgramAsTheyAre(value: String) throws {
     #expect(try sign("--products", built.path, "--identity", "--products") == found)
     // And the other way round: the programs are looked for in a directory with the name of an option.
     #expect(try sign("--products", "--identity", "--identity", "-").contains("/--identity/che-vpn"))
+}
+
+/// The permissions of a link say nothing about the program behind it.
+@Test func aLinkIsNoProgramOfTheLayout() throws {
+    let scratch = try Scratch()
+    let root = try scratch.directory("package")
+    try FileManager.default.createSymbolicLink(atPath: root.path + "/che-vpn", withDestinationPath: "/usr/bin/true")
+    #expect(throws: Refusal("版面檢查沒有通過：缺少執行檔 che-vpn")) { try BundleCheck.run(root) }
 }
