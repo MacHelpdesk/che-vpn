@@ -351,12 +351,30 @@ private func planted(_ store: Store, _ key: String, _ value: String) throws -> E
     try temporaryStore { store in
         let item = try planted(store, "state", "fromANewerVersion")
         let running = try Lease(store.directory.appendingPathComponent("worker.lock"), wait: false)
+        let borrow = Loan.identifier()
+        try store.update {
+            var loan = Loan(opened: true)
+            loan.ids.append(borrow)
+            $0.session?.loan = loan
+        }
         try withExtendedLifetime(running) {
             for intent in [Intent.connect, .reconnect, .disconnect] {
                 #expect(throws: VPNError.unavailable) { try store.request(intent, id: item.id) }
             }
+            #expect(throws: VPNError.unavailable) { try store.giveBack(borrow) }
         }
         #expect(try store.read().session?.stateCode == "fromANewerVersion")
+        #expect(try store.read().session?.loan?.ids == [borrow])
+    }
+}
+
+// spectra-scenario: stored-state / The program of an unknown state is gone
+@Test func anUnknownStateWithoutItsProgramIsAFailure() throws {
+    try temporaryStore { store in
+        let item = try planted(store, "state", "fromANewerVersion")
+        let status = try store.status(item.id)
+        #expect(status.state == .failed && status.failure == .workerStopped)
+        #expect(try store.request(.reconnect, id: item.id).decision == .start)
     }
 }
 
