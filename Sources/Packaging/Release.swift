@@ -169,7 +169,9 @@ package enum Release {
 
     /// Signs with the Developer ID and writes the archive that is sent to the notary service. Nothing leaves this
     /// Mac here, apart from the time stamp codesign asks Apple for.
-    package static func sign(project: URL, products: URL, identity: String, team: String = team) throws -> URL {
+    package static func sign(
+        project: URL, products: URL, identity: String, team: String = team, check: (URL) throws -> Void = BundleCheck.run
+    ) throws -> URL {
         let files = FileManager.default
         // Before anything is signed: a time stamp is not asked for programs that cannot be released.
         for program in ["che-vpn", "che-vpn-login", "che-vpn-tunnel"] {
@@ -189,7 +191,7 @@ package enum Release {
         let root = own.appendingPathComponent("package")
         try files.createDirectory(at: own, withIntermediateDirectories: true)
         try Layout.assemble(project: project, products: products, into: root, signing: .developerID(identity))
-        try BundleCheck.run(root)
+        try check(root)
         // "-" signs for this Mac only, to try this step without the certificate. Such a layout is no release, and
         // both steps that follow refuse it.
         if identity != "-" { try verifySigned(root, team: team) }

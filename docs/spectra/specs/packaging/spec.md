@@ -289,8 +289,8 @@ No executable check: making an archive that passes needs the certificate and the
 
 #### Scenario: A step of a release is killed
 
-- **WHEN** the last step is run again after one that did not end by itself
-- **THEN** it works in another directory, and the layout that was signed is as it was
+- **WHEN** the first or the last step is run after one that did not end by itself
+- **THEN** it works in another directory; the first step puts the signed layout in its place only when it has passed the check, and the last one leaves that layout as it was
 
 #### Scenario: The last step ends
 
