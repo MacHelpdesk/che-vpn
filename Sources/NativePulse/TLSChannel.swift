@@ -1,10 +1,13 @@
 import Foundation
 import Network
 import Security
+import Synchronization
 
 /// Network.framework handles certificate chains, host-name verification, SNI and TLS.
 final class TLSChannel: PulseStream, @unchecked Sendable {
     let connection: NWConnection
+    /// Why the connection was given up before it was there.
+    private let refusal = Mutex<PulseError?>(nil)
 
     init(_ gateway: Gateway) throws {
         let tls = NWProtocolTLS.Options()
@@ -13,6 +16,14 @@ final class TLSChannel: PulseStream, @unchecked Sendable {
         let params = NWParameters(tls: tls, tcp: Self.tcpOptions())
         guard let port = NWEndpoint.Port(rawValue: gateway.port) else { throw PulseError.invalidEndpoint }
         connection = NWConnection(host: NWEndpoint.Host(gateway.host), port: port, using: params)
+        // A connection to a host name does not end when the certificate is not accepted: the system waits for another
+        // network, and what was sent gets no answer. Other reasons to wait can pass, and have the time limit of the
+        // caller.
+        connection.stateUpdateHandler = { [weak self] state in
+            guard case .waiting(let error) = state, Self.classify(error) == .certificate, let self else { return }
+            self.refusal.withLock { $0 = .certificate }
+            self.connection.cancel()
+        }
         connection.start(queue: DispatchQueue(label: "org.psychquant.che-vpn.tls"))
     }
 
@@ -53,8 +64,17 @@ final class TLSChannel: PulseStream, @unchecked Sendable {
     func cancel() { connection.cancel() }
     deinit { connection.cancel() }
 
+    private func failure(_ error: NWError) -> PulseError { refusal.withLock { $0 } ?? Self.classify(error) }
+
+    private static let certificateErrors: Set<OSStatus> = [
+        errSSLXCertChainInvalid, errSSLBadCert, errSSLUnknownRootCert, errSSLNoRootCert, errSSLCertExpired,
+        errSSLCertNotYetValid, errSSLHostNameMismatch,
+    ]
+
     static func classify(_ error: NWError) -> PulseError {
-        if case .tls = error { return .certificate }
+        // Other errors of the handshake are not about the certificate: the other side closed the connection, is not able
+        // to answer, or does not speak TLS (measured, docs/compatibility.md).
+        if case .tls(let status) = error, certificateErrors.contains(status) { return .certificate }
         if case .posix(.ETIMEDOUT) = error { return .timeout }
         return .transport
     }
@@ -67,7 +87,7 @@ final class TLSChannel: PulseStream, @unchecked Sendable {
                     content: data,
                     completion: .contentProcessed { error in
                         if let error {
-                            continuation.resume(throwing: Self.classify(error))
+                            continuation.resume(throwing: self.failure(error))
                         } else {
                             continuation.resume()
                         }
@@ -86,7 +106,7 @@ final class TLSChannel: PulseStream, @unchecked Sendable {
                     if let bytes = content, !bytes.isEmpty {
                         continuation.resume(returning: bytes)
                     } else if let error {
-                        continuation.resume(throwing: Self.classify(error))
+                        continuation.resume(throwing: self.failure(error))
                     } else {
                         continuation.resume(throwing: PulseError.disconnected)
                     }

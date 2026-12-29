@@ -371,7 +371,7 @@ enum Tunnel {
                 }
             },
             resume: { link in
-                try await whileActive(worker, seconds: 25) { try await link.session.resumed(matching: link.plan) }
+                try await attempt(worker) { try await link.session.resumed(matching: link.plan) }
             },
             restore: { link in NetworkControl.restore(channel, try link.plan.applied(to: scope)) })
     }
@@ -406,16 +406,37 @@ enum Tunnel {
                 if start.duration(to: now()) >= .seconds(120) { attempts = 0 }
                 guard try change(.reconnecting) else { throw CancellationError() }
                 guard NetworkControl.withdraw(channel) else { throw Failure.configurationFailed }
+                var last = PulseError.transport
                 while true {
-                    guard attempts < 3 else { throw PulseError.transport }
+                    guard attempts < 3 else { throw last }
                     try await pause([2, 5, 15][attempts])
                     attempts += 1
                     do {
                         active = try await resume(active)
                         break
-                    } catch let failure as PulseError where lostTransport(failure) { continue }
+                    } catch let failure as PulseError where lostTransport(failure) {
+                        last = .transport
+                    } catch PulseError.certificate {
+                        // The sign-in page of a wireless network can answer in place of the gateway. Nothing was sent.
+                        last = .certificate
+                    }
                 }
                 guard try restore(active) else { throw Failure.configurationFailed }
+            }
+        }
+    }
+
+    /// One attempt to resume the session. One that meets a certificate that is not accepted takes as long as one that gets
+    /// no answer, but for a second: the person can be signing in at the page of a wireless network, and the next attempt
+    /// then finds the gateway.
+    static func attempt<T: Sendable>(
+        _ worker: Worker, seconds: Int = 25, _ resume: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try await whileActive(worker, seconds: seconds) {
+            let end = ContinuousClock.now + .seconds(seconds - 1)
+            do { return try await resume() } catch PulseError.certificate {
+                try await Task.sleep(until: end, clock: .continuous)
+                throw PulseError.certificate
             }
         }
     }

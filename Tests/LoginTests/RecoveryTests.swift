@@ -125,6 +125,55 @@ private final class Script: @unchecked Sendable {
         ])
 }
 
+// spectra-scenario: connection-recovery / An attempt meets a certificate that is not accepted / attempts with a certificate
+@Test func aCertificateThatIsNotAcceptedUsesUpOneAttempt() async {
+    // The sign-in page of a wireless network answers in place of the gateway until the person has signed in there.
+    let passing = Script(relays: [.transport, nil], resumptions: [.certificate, nil])
+    #expect(await passing.run() == nil)
+    #expect(passing.steps.suffix(3) == ["restore", "connected", "relay 1"])
+    for (attempts, end) in [
+        ([PulseError.certificate, .certificate, .certificate], PulseError.certificate),
+        ([.timeout, .transport, .certificate], .certificate), ([.certificate, .certificate, .timeout], .transport),
+    ] {
+        let script = Script(relays: [.transport], resumptions: attempts)
+        #expect(await script.run() as? PulseError == end, "\(attempts)")
+        #expect(script.steps.last == "resume after 15", "\(attempts)")
+    }
+    // Not the loss itself: nothing was tried yet.
+    let first = Script(relays: [.certificate])
+    #expect(await first.run() as? PulseError == .certificate)
+}
+
+// spectra-scenario: connection-recovery / An attempt meets a certificate that is not accepted / how long an attempt takes
+@Test func anAttemptThatMeetsACertificateTakesAsLongAsOneWithoutAnAnswer() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = Store(directory: root)
+    let id = try store.add("https://vpn.example.org").id
+    let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+    func ending(_ seconds: Int, _ resume: @escaping @Sendable () async throws -> Int) async -> (PulseError?, Duration) {
+        let start = ContinuousClock.now
+        do {
+            _ = try await Tunnel.attempt(worker, seconds: seconds, resume)
+            return (nil, start.duration(to: .now))
+        } catch { return (error as? PulseError, start.duration(to: .now)) }
+    }
+    // A Mac that stalls for the second between the two times reports the limit. Then once more.
+    var refused = await ending(3) { throw PulseError.certificate }
+    for _ in 0..<2 where refused.0 == .timeout { refused = await ending(3) { throw PulseError.certificate } }
+    #expect(refused.0 == .certificate && refused.1 >= .seconds(2), "\(refused)")
+    let silent = await ending(1) {
+        try await Task.sleep(for: .seconds(60))
+        return 1
+    }
+    #expect(silent.0 == .timeout && silent.1 < .seconds(30), "\(silent)")
+    // Anything else is not held up.
+    let lost = await ending(60) { throw PulseError.transport }
+    #expect(lost.0 == .transport && lost.1 < .seconds(30), "\(lost)")
+    let back = await ending(60) { 1 }
+    #expect(back.0 == nil && back.1 < .seconds(30), "\(back)")
+}
+
 // spectra-scenario: connection-recovery / The computer has no network when the tunnel is lost
 @Test func everyAttemptWaitsForANetwork() async {
     let script = Script(relays: [.transport, nil], resumptions: [.timeout, .transport, nil])
