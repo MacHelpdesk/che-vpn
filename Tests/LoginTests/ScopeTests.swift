@@ -218,7 +218,7 @@ private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0, held
         let worker = try attached(store, scope: scope)
         let helper = Helper()
         let line = Line(helper, losses: 2, renewals: [plan.address + 2])
-        let event = await Tunnel.run(worker, session: line, plan: plan, authorize: helper.authorize)
+        let event = await Tunnel.run(worker, session: line, plan: plan, online: {}, authorize: helper.authorize)
         let ended = await Task.detached { helper.ended() }.value
         #expect(ended && event == .disconnected && helper.authorizations == 1)
         #expect(line.used == ["10.24.0.31", "10.24.0.33", "10.24.0.33"])
@@ -295,7 +295,7 @@ private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0, held
         let helper = Helper(held: first)
         let line = Line(helper, losses: later == nil ? 0 : 1, resuming: { helper.held = later ?? [] })
         let event = await Tunnel.run(
-            worker, session: line, plan: scope == nil ? whole : gateway(), authorize: helper.authorize)
+            worker, session: line, plan: scope == nil ? whole : gateway(), online: {}, authorize: helper.authorize)
         let ended = await Task.detached { helper.ended() }.value
         #expect(ended && event == end)
         let halves = helper.events.split(separator: "resume", omittingEmptySubsequences: false)
@@ -643,4 +643,24 @@ extension PulseSession {
         while ends == 0, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
         #expect(ends == 1 && shown.last == (connected ? "Che VPN 連線已結束" : "Che VPN 無法完成連線"))
     }
+}
+
+// spectra-scenario: connection-recovery / The computer has no network when the tunnel is lost
+/// Through the real steps: the wait before an attempt is one that the person can end, and it is made twice.
+@Test func aConnectionWithoutANetworkCanBeEnded() async throws {
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let worker = try attached(store, scope: nil)
+    let helper = Helper()
+    let asked = OSAllocatedUnfairLock(initialState: 0)
+    let event = await Tunnel.run(
+        worker, session: Line(helper, carried: { throw PulseError.transport }), plan: gateway(),
+        online: {
+            // There is one, then it is gone while the attempt is waited for.
+            guard asked.withLock({ $0 += 1; return $0 }) == 2 else { return }
+            try worker.change(.disconnecting)
+            try await Task.sleep(for: .seconds(60))
+        }, authorize: helper.authorize)
+    let ended = await Task.detached { helper.ended() }.value
+    #expect(ended && event == .disconnected && asked.withLock { $0 } == 2)
 }
