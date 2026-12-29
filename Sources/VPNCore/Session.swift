@@ -437,6 +437,8 @@ extension Store {
                     let index = value.endpoints.firstIndex(where: { $0.id == session.id })
                 else { throw Gone() }
                 let state = try snapshot(value, now: now)[index].state
+                // Whether the connection has to end cannot be told, and the borrow is the only record of that.
+                guard state != .unknown else { throw VPNError.unavailable }
                 let left = loan.without(borrow)
                 value.session?.loan = left
                 let stops = left == nil && loan.opened && Self.inUse(state)
