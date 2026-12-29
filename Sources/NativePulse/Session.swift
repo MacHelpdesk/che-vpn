@@ -100,7 +100,8 @@ package actor PulseSession {
 
     /// The answer to a step before the settings are asked for. The gateway can end the session in place of it: a session
     /// that is taken up again at every step, a new one once the sign-in was handed over (`signedIn`). Before that there
-    /// is no session to end, and such a frame is an answer like any other that does not belong there.
+    /// is no session to end, and such a frame is an answer like any other that does not belong there. One that came
+    /// while the person signed in is read only after that, and counts as one that came later.
     func answer(signedIn: Bool = false) async throws -> Frame {
         let frame = try await nextFrame()
         if replaces || signedIn, frame.vendor == Frame.juniper, frame.type == 0x93 {

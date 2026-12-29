@@ -300,8 +300,13 @@ private func stateFile(
     #expect(try !Lease.isHeld(lock))
     #expect(try await answers() == [.failed])
     #expect(try store.status(id).failure == .workerStopped)
-    // Asking has taken nothing.
-    _ = try Lease(lock, wait: false)
+    // The program gets its lock at every moment, also while the others ask.
+    let read = try store.read()
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        for _ in 0..<8 { group.addTask { for _ in 0..<2000 { _ = try store.snapshot(read) } } }
+        group.addTask { for _ in 0..<2000 { try Lease(lock, wait: false).release() } }
+        try await group.waitForAll()
+    }
 }
 
 /// A state file in which `key` of the session, or of the first connection, has the text `value`.
