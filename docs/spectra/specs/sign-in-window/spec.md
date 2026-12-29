@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change 'idd-44-the-sign-in-window'. Update Purpose after archive.
+How the sign-in window shows the web page of the VPN entry, and what it says about it.
 
 ## Requirements
 
