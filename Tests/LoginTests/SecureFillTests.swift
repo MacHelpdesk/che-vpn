@@ -118,6 +118,14 @@ struct WebLoginTests {
             // Subscribing to a newsletter also asks for an address, and has no password.
             ("<form method='post'><input type='email' name='email'></form>", .unclear),
             ("<form method='post'><input type='password' name='password'></form>", .unclear),
+            // A password field that is not for the password of an account: signing up, or a code.
+            ("<form method='post'>\(account)<input type='password' name='password' autocomplete='new-password'></form>", .unclear),
+            ("<form method='post'>\(account)<input type='password' name='otp'></form>", .unclear),
+            ("<form method='post'>\(account)<input type='password' name='password' placeholder='Password or passcode'></form>", .unclear),
+            // Fields that belong to no form.
+            ("\(account)\(password)", .formless), ("<form method='post'><input name='q'></form>\(password)", .formless),
+            // Two forms that ask for an account only.
+            ("<form method='post'>\(account)</form><form method='post'>\(account)</form>", .several),
         ]
         for (index, row) in rows.enumerated() {
             let web = try await page(row.0)
@@ -138,6 +146,39 @@ struct WebLoginTests {
         let messages = FillObstacle.allCases.map { FillError.unsupportedForm($0).message }
         #expect(Set(messages).count == messages.count && messages.allSatisfy { $0.contains("請") })
         #expect(FillError.unsupportedForm(.nothing).message.contains("驗證方式"))
+    }
+
+    // spectra-scenario: keychain-fill / The person asks for the login to be filled in / other forms beside the login
+    @Test func anotherFormDoesNotHideTheLogin() async throws {
+        let others = [
+            // Forgotten password, signing up, a code, a newsletter, and forms that lead elsewhere.
+            "<form method='post'><label>帳號 <input name='forgot'></label></form>",
+            "<form method='post'><input name='username'><input type='password' name='password' autocomplete='new-password'></form>",
+            "<form method='post'><input name='account'><input type='password' name='otp'></form>",
+            "<form method='post'><input type='email' name='email'></form>",
+            "<form method='get' action='http://['><input name='account'></form>",
+            "<form method='post' action='http://['><input name='account'></form>",
+            "<form method='post' action='https://other.example.org/'><input name='account'></form>",
+        ]
+        for other in others {
+            for html in [example + other, other + example] {
+                let web = try await page(html)
+                let filled = try await SecureFill.perform(
+                    web, confirm: { _, fields in fields == .both }, read: { _ in ["username": "fictional-user", "password": "synthetic"] })
+                #expect(filled == .both, "\(other)")
+                // Nothing in the other form.
+                let count = try await web.evaluateJavaScript(
+                    "Array.from(document.querySelectorAll('input')).filter(x=>x.value).map(x=>x.id).sort().join()")
+                #expect(count as? String == "pw,who", "\(other)")
+            }
+        }
+        // A field that is not to be filled in is left alone, and does not count as a second account.
+        let web = try await page(
+            "<form method='post'><input name='username' id='who'><input name='email' id='mail' autocomplete='off'><input type='password' name='password' id='pw'></form>")
+        try await SecureFill.perform(
+            web, confirm: { $1 == .both }, read: { _ in ["username": "fictional-user", "password": "synthetic"] })
+        #expect(try await web.evaluateJavaScript("document.getElementById('mail').value") as? String == "")
+        #expect(try await web.evaluateJavaScript("document.getElementById('who').value") as? String == "fictional-user")
     }
 
     // spectra-scenario: keychain-fill / The person asks for the login to be filled in / a page that asks for the password later

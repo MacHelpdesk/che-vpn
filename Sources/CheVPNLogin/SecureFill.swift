@@ -15,6 +15,8 @@ enum FillObstacle: String, CaseIterable {
     case declined
     /// The password field is not empty.
     case filled
+    /// The fields belong to no form, so that nothing says where they are sent.
+    case formless
     /// There is a form, but its fields do not say well enough what they are.
     case unclear
 
@@ -25,6 +27,7 @@ enum FillObstacle: String, CaseIterable {
         case .destination: "這個登入表單不是用安全的方式送回目前的網站，所以沒有填入。請先確認網站，再自行輸入。"
         case .declined: "這個網站要求不要自動填入。請在網站上自行輸入。"
         case .filled: "密碼欄已經有內容，沒有更動。要從鑰匙圈填入時，請先清空密碼欄再按一次。"
+        case .formless: "這一頁的帳號或密碼欄不在表單裡，無法確認會送到哪裡。請在網站上自行輸入。"
         case .unclear: "無法確認這一頁的欄位是登入用的帳號或密碼。請在網站上自行輸入。"
         }
     }
@@ -102,21 +105,24 @@ enum SecureFill {
         ].join(' ').toLowerCase();
         const reserved = /otp|one.time|one_time|token|verification|verify|passcode|2fa|mfa|captcha|challenge|new-password|confirm|secondary|pin\b|code\b|驗證碼|認證碼|動態|一次性|備份碼|簡訊|第二步/;
         const named = x => /username|user[_-]?id|login|account|netid|ldap|帳[號戶]|使用者/.test(description(x));
+        const account = x => ['text','email'].includes(x.type) && !reserved.test(description(x)) && (named(x) || /email/.test(description(x)));
+        const address = x => { try { return new URL(x,document.baseURI); } catch { return null; } };
         // The login of a form, a word that says why it cannot be filled in, or nothing when it is not a login.
         const examine = form => {
             const controls = Array.from(form.elements);
-            const inputs=controls.filter(x=>x instanceof HTMLInputElement && visible(x) && !reserved.test(description(x)));
+            const inputs = controls.filter(x=>x instanceof HTMLInputElement && visible(x));
+            // Every password field that can be seen counts, one for a code or a new password as well.
             const passwords = inputs.filter(x=>x.type==='password');
-            const users = inputs.filter(x=>['text','email'].includes(x.type) && (named(x) || /email/.test(description(x))));
-            if (!users.length && !passwords.length) return null;
-            const action = new URL(form.action,document.baseURI);
-            if (form.method.toLowerCase()!=='post' || action.origin !== site || action.username || action.password ||
+            const accounts = inputs.filter(account), users = accounts.filter(x=>x.autocomplete!=='off');
+            if (!accounts.length && passwords.every(x=>reserved.test(description(x)))) return null;
+            const action = address(form.action);
+            if (form.method.toLowerCase()!=='post' || !action || action.origin !== site || action.username || action.password ||
                 (form.target && form.target!=='_self') ||
-                controls.some(b=>b.hasAttribute('formaction') && new URL(b.formAction,document.baseURI).origin!==site)) return 'destination';
-            // Every password field that can be seen counts here, one for a code as well.
-            if (users.length>1 || controls.filter(x=>x instanceof HTMLInputElement && x.type==='password' && visible(x)).length>1) return 'several';
+                controls.some(b=>b.hasAttribute('formaction') && address(b.formAction)?.origin!==site)) return 'destination';
+            if (users.length>1 || passwords.length>1) return 'several';
             const user=users[0], pass=passwords[0];
-            if (form.autocomplete==='off' || [user,pass].some(x=>x && x.autocomplete==='off')) return 'declined';
+            if (form.autocomplete==='off' || (pass && pass.autocomplete==='off') || (!user && accounts.length)) return 'declined';
+            if (pass && reserved.test(description(pass))) return 'unclear';
             if (pass && !/password|passwd|pwd|密碼/.test(description(pass))) return 'unclear';
             // Without a password the field has to say more than that it takes an address.
             if (!pass && user.autocomplete!=='username' && !named(user)) return 'unclear';
@@ -125,11 +131,16 @@ enum SecureFill {
             return {form,user,pass,action:action.href};
         };
         const found=Array.from(document.forms,examine).filter(x=>x);
-        const choices=found.filter(x=>typeof x==='object');
+        const logins=found.filter(x=>typeof x==='object');
+        // A form with a password is the login. One that asks for an account only counts when there is none, because
+        // that can also be the form for a forgotten password.
+        const choices=logins.some(x=>x.pass) ? logins.filter(x=>x.pass) : logins;
         if (choices.length!==1) {
             if (phase!=='prepare') return 'stop';
             if (choices.length>1) return 'several';
-            return ['filled','declined','destination','several','unclear'].find(x=>found.includes(x)) || 'nothing';
+            const loose=Array.from(document.querySelectorAll('input')).some(x=>!x.form && visible(x) &&
+                (account(x) || (x.type==='password' && !reserved.test(description(x)))));
+            return ['filled','declined','destination','several','unclear'].find(x=>found.includes(x)) || (loose ? 'formless' : 'nothing');
         }
         const chosen=choices[0], kind=chosen.user && chosen.pass?'both':(chosen.user?'username':'password');
         if (phase==='prepare') {
