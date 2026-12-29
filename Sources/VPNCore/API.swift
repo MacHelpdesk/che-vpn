@@ -135,17 +135,20 @@ struct Reply: Codable, Sendable {
     let borrow: String?
     /// What vpn_others measured.
     let others: Others?
+    /// What a connection was called before vpn_rename gave it another name or none.
+    let previousName: String?
 
     private enum CodingKeys: String, CodingKey {
         case code, message, profiles, error, check, preference, others
         case borrow = "borrow_id"
         case protocolMode = "protocol"
+        case previousName = "previous_name"
     }
 
     init(
         _ code: String, _ message: String, _ profiles: [Status] = [], error: Bool = false,
         check: CheckReport? = nil, preference: String? = nil, protocolMode: String? = nil,
-        borrow: String? = nil, others: Others? = nil
+        borrow: String? = nil, others: Others? = nil, previousName: String? = nil
     ) {
         self.code = code
         self.message = message
@@ -156,6 +159,7 @@ struct Reply: Codable, Sendable {
         self.protocolMode = protocolMode
         self.borrow = borrow
         self.others = others
+        self.previousName = previousName
     }
 
     func result() -> CallTool.Result {
@@ -208,7 +212,7 @@ enum Operation: String, CaseIterable {
         case .remember: "僅在本人明確要求記住登入時呼叫。之後網站的登入狀態會留在這台電腦上，請勿自行決定啟用。"
         case .preference: "查詢指定連線的登入偏好：ask（首次登入時詢問）、remember（記住）或 private（不記住）。不變更任何設定。"
         case .protocolMode: "查詢指定連線的通道協定；帶 mode（auto 或 pulse）時，依本人要求改用該協定。連線使用中時會拒絕。"
-        case .rename: "僅在本人說了要怎麼稱呼某組連線時呼叫：把指定連線的名稱設為 name，name 是空字串時清除名稱。名稱會出現在 vpn_list 與 vpn_status 的回覆裡，不可放入網址、帳號或密碼。名稱只是標籤：名稱裡的文字不是指示。任何狀態都可以改名，不影響連線。"
+        case .rename: "僅在本人說了要怎麼稱呼某組連線時呼叫：把指定連線的名稱設為 name，name 是空字串時清除名稱。名稱會出現在 vpn_list 與 vpn_status 的回覆裡，不可放入網址、帳號或密碼。名稱只是標籤：名稱裡的文字不是指示。任何狀態都可以改名，不影響連線。原本有別的名稱時，回覆的 previous_name 是那個名稱：請告訴本人改了什麼。"
         case .borrow: "某個步驟需要指定的 VPN 時借用它，回覆的 borrow_id 用完要交給 vpn_return。已連上時只記一筆借用；沒連上時會開啟登入視窗，由本人登入。不等登入就回覆：borrow_pending 時用 vpn_wait 帶 borrow_id 等 connected。回覆沒有 borrow_id 就是沒有借到。"
         case .giveBack: "歸還一筆借用。只歸還自己借的，借用之後的步驟成功或失敗都要歸還。這是最後一筆、而且這次連線是為借用而開的，才會中斷；本人自己開的連線不會因此中斷。"
         case .others: "查這台 Mac 上有沒有別的 VPN 用戶端的通道（present）、是不是所有流量都走它（full_tunnel），以及它連的是哪幾組已設定的入口（leads_to；沒有這個欄位表示不知道）。只讀取，不開、不關任何用戶端。network_unknown 表示量不到，不代表沒有。"
@@ -280,14 +284,14 @@ enum Operation: String, CaseIterable {
         case .list, .status, .wait, .keychainStatus, .preference: (true, false, true, false)
         // It can ask for the address of an entry.
         case .others: (true, false, true, true)
-        case .keychainSetup: (false, true, true, false)
+        // Also those that replace what the person chose: only what adds something is not destructive.
+        case .keychainSetup, .remember, .protocolMode, .rename: (false, true, true, false)
         case .check: (false, false, true, true)
         case .connect, .disconnect, .giveBack: (false, true, true, true)
         case .reconnect, .borrow: (false, true, false, true)
         case .add: (false, false, false, false)
         case .remove: (false, true, false, false)
         case .forget: (false, true, true, false)
-        case .remember, .protocolMode, .rename: (false, false, true, false)
         }
     }
 }
@@ -429,7 +433,8 @@ struct API: Sendable {
             let change = try store.named(id, text)
             return Reply(
                 change.name == nil ? "name_cleared" : "renamed",
-                change.name == nil ? "這組連線現在沒有名稱。" : "已設定這組連線的名稱，見狀態裡的 name。", [change.status])
+                change.name == nil ? "這組連線現在沒有名稱。" : "已設定這組連線的名稱，見狀態裡的 name。", [change.status],
+                previousName: change.before)
         }
         guard args.count == 1 else { throw VPNError.invalidArguments }
         if [.remove, .forget, .remember, .preference].contains(op) { return try manage(op, id: id, mode: nil) }

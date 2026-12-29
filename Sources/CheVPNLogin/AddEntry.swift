@@ -12,6 +12,9 @@ enum AddDialog {
         start.advanced(by: .seconds(120))
     }
 
+    /// Whether the dialog has to close. The time itself counts as over.
+    nonisolated static func isOver(_ deadline: ContinuousClock.Instant, now: ContinuousClock.Instant = .now) -> Bool { now >= deadline }
+
     /// What the dialog says before it asks again: every rule of the validation.
     static var refusal: String { "剛才的網址無法使用。" + Endpoint.rules + "\n\n" }
 
@@ -39,12 +42,13 @@ enum AddDialog {
         return (alert, fields.address, fields.name)
     }
 
-    /// The two fields of the dialog, the address above the name, in the view the dialog shows.
+    /// The two fields of the dialog, the address above the name, each below its label, in the view the dialog shows.
+    /// A placeholder goes away when something is typed: the label still says which field it is.
     /// `first` is the field that takes the keyboard when the window opens.
     static func fields(address: String, name: String) -> (
         view: NSView, address: NSTextField, name: NSTextField, first: NSTextField
     ) {
-        let field = NSTextField(frame: NSRect(x: 0, y: 32, width: 380, height: 24))
+        let field = NSTextField(frame: NSRect(x: 0, y: 54, width: 380, height: 24))
         field.placeholderString = "https://"
         field.stringValue = address
         let nameField = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
@@ -52,9 +56,15 @@ enum AddDialog {
         nameField.stringValue = name
         field.nextKeyView = nameField
         nameField.nextKeyView = field
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 56))
-        view.addSubview(field)
-        view.addSubview(nameField)
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 98))
+        for (field, title) in [(field, "登入網址"), (nameField, "名稱（選填，會顯示給 AI）")] {
+            let label = NSTextField(labelWithString: title)
+            label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            label.frame = NSRect(x: 0, y: field.frame.maxY + 3, width: 380, height: 16)
+            field.setAccessibilityTitleUIElement(label)
+            view.addSubview(label)
+            view.addSubview(field)
+        }
         return (view, field, nameField, field)
     }
 
@@ -94,7 +104,7 @@ enum AddDialog {
         // Looked at every second, not set once for the rest of the time: a timer stands still while the
         // computer sleeps, and the clock of the deadline does not.
         let timer = Timer(timeInterval: 1, repeats: true) { _ in
-            if ContinuousClock.now >= deadline { MainActor.assumeIsolated { NSApp.abortModal() } }
+            if isOver(deadline) { MainActor.assumeIsolated { NSApp.abortModal() } }
         }
         RunLoop.main.add(timer, forMode: .common)
         NSApp.activate()
@@ -112,12 +122,12 @@ enum AddDialog {
         var address = ""
         var name = ""
         while true {
-            guard ContinuousClock.now < deadline else { return .timedOut }
+            guard !isOver(deadline) else { return .timedOut }
             // What `shownNext` decided when the dialog asks again.
             let made = dialog(refused: refused, address: address, name: name)
             let response = present(made)
             // The person can submit in the second before the timer looks: the time is looked at again.
-            if response == .abort || ContinuousClock.now >= deadline { return .timedOut }
+            if response == .abort || isOver(deadline) { return .timedOut }
             guard response == .alertFirstButtonReturn else { return .cancelled }
             let typed = (address: made.address.stringValue, name: made.name.stringValue)
             guard let result = try? AddEntry.submit(typed.address, name: typed.name, store: store) else { return .failed }

@@ -13,7 +13,7 @@ enum VPNError: String, Error, Sendable {
 package enum ProfileName {
     /// What `stored` accepts, for the person whose name was refused. Change both together.
     package static let rules =
-        "名稱去掉頭尾空白後要有 1 到 40 個字元，而且最多 80 個 Unicode 碼位（不能靠疊加符號變長）；不能以疊加符號開頭，空格後面也不能直接接疊加符號；少數再次正規化時會改變的組合也不行。空白只能用一般空格或全形空格。不能有換行、控制字元、私用區的字元或看不見的字元（以零寬連接符號、變體選擇符號或膚色修飾符號組成的表情符號因此也不行）。不能含有 ://、/（分數斜線與除號斜線也算）、\\、@ 或雙引號，不能有連續兩個冒號，也不能含有連線的識別碼（vpn_ 加十六個十六進位字元）。文字、數字或連字號之間不能有點或冒號：這擋的是網址、主機名稱與 IP 位址常見的寫法，用全形字、小型或直排的點與冒號、括號裡的數字或字母，或在符號後面加疊加符號來寫也一樣；v1.2 這種寫法，以及相容寫法裡含有點或斜線的字（例如 ½、℅、㏂）也會被擋。不能與另一組連線的名稱相同：只差在大小寫、全形半形或相容寫法（例如 Ⅱ 與 II、² 與 2）的名稱算相同。名稱會顯示給 AI，請勿放入網址、帳號或密碼。"
+        "名稱去掉頭尾空白後要有 1 到 40 個字元，而且最多 80 個 Unicode 碼位（不能靠疊加符號變長）；不能以疊加符號開頭，空格後面也不能直接接疊加符號；少數再次正規化時會改變的組合也不行。空白只能用一般空格或全形空格。不能有換行、控制字元、私用區的字元或看不見的字元（以零寬連接符號、變體選擇符號或膚色修飾符號組成的表情符號因此也不行）。不能含有 ://、/（分數斜線與除號斜線也算）、\\、@ 或雙引號，不能有連續兩個冒號，也不能含有連線的識別碼（vpn_ 加十六個十六進位字元）。文字、數字或連字號之間不能有點或冒號（冒號後面是漢字或假名時可以）：這擋的是網址、主機名稱與 IP 位址常見的寫法，用全形字、小型或直排的點與冒號、括號裡的數字或字母，或在符號後面加疊加符號來寫也一樣；v1.2 這種寫法，以及相容寫法裡含有點或斜線的字（例如 ½、℅、㏂）也會被擋。不能與另一組連線的名稱相同：只差在大小寫、全形半形或相容寫法（例如 Ⅱ 與 II、² 與 2）的名稱算相同，用西里爾字母、希臘字母或片假名寫成看起來一樣的常見字也算。名稱會顯示給 AI，請勿放入網址、帳號或密碼。"
 
     /// The form in which a name is stored, or nil for a text that means "no name". Throws for a text the rules
     /// refuse. Whether another connection has the name is decided where the other connections are known.
@@ -26,8 +26,8 @@ package enum ProfileName {
         let trimmed = String(String.UnicodeScalarView(all[first..<last]))
         if trimmed.isEmpty { return nil }
         // Before the text is normalized: normalizing a long run of combining marks takes time that grows with the
-        // square of its length, and the dialog normalizes while it holds the lock of the settings. A name of 80
-        // code points is at most 320 bytes, so nothing the rules accept is refused here.
+        // square of its length, and the dialog normalizes while it holds the lock of the settings. A name has at
+        // most 80 code points afterwards, and one of them is at most 9 bytes when it is written in parts.
         guard trimmed.utf8.count <= 1024 else { throw VPNError.invalidName }
         let name = trimmed.precomposedStringWithCanonicalMapping
         if name.isEmpty { return nil }
@@ -82,8 +82,14 @@ package enum ProfileName {
             let form = Array(String(scalar).precomposedStringWithCompatibilityMapping.unicodeScalars)
             return form.count == 1 && [".", "\u{3002}", ":"].contains(form[0])
         }
+        // `臺大：圖書館` is how Chinese and Japanese are written, and no address has such a character after a colon: a port
+        // is a number.
+        func named(_ index: Int, _ reading: [Unicode.Scalar]) -> Bool {
+            String(reading[index]).precomposedStringWithCompatibilityMapping == ":"
+                && (reading[index + 1].properties.isIdeographic || (0x3041...0x30FF).contains(reading[index + 1].value))
+        }
         for reading in [skeleton, scalars.filter({ !mark($0) })] {
-            for index in reading.indices.dropFirst().dropLast() where sign(reading[index]) {
+            for index in reading.indices.dropFirst().dropLast() where sign(reading[index]) && !named(index, reading) {
                 if word(reading[index - 1]) && word(reading[index + 1]) { throw VPNError.invalidName }
             }
         }
@@ -101,7 +107,7 @@ package enum ProfileName {
 
     /// Refuses what nobody sees: control characters, line and paragraph separators, direction controls, zero-width
     /// characters, variation selectors, emoji modifiers, every other code point a renderer leaves out, the blank Braille
-    /// pattern, the object replacement character (drawn as a blank on macOS),
+    /// pattern, the object replacement character (drawn as a blank on macOS), the null notehead (a blank in a font for music),
     /// unpaired surrogates, private-use and unassigned code points; and every space but the plain and the wide one.
     private static func allowed(_ scalar: Unicode.Scalar) -> Bool {
         let properties = scalar.properties
@@ -111,15 +117,34 @@ package enum ProfileName {
         default:
             return !properties.isDefaultIgnorableCodePoint && !properties.isVariationSelector
                 && !properties.isEmojiModifier && scalar != "\u{2800}" && scalar != "\u{FFFC}"
+                && scalar != "\u{1D159}"
         }
     }
 
-    /// Two names are the same name: equal without regard to case, to wide or narrow forms and to compatibility forms.
+    /// Letters that look like one of another script, the common ones only: Cyrillic and Greek beside Latin, and
+    /// katakana beside ideographs. Unicode lists many more, and two letters of one script (`I` and `l`) can look the
+    /// same as well.
+    private static let twins: [Unicode.Scalar: Unicode.Scalar] = {
+        let pairs = [
+            ("АВСЕЅІЈКМНОРТУХԚԜ", "ABCESIJKMHOPTYXQW"), ("асԁеѕіјорԛухԝһӏ", "acdesijopqyxwhl"),
+            ("ΑΒΕΖΗΙΚΜΝΟΡΤΥΧ", "ABEZHIKMNOPTYX"), ("αονρυικ", "aovpuik"), ("ロエカタトハニー", "口工力夕卜八二一"),
+        ]
+        return Dictionary(uniqueKeysWithValues: pairs.flatMap { zip($0.0.unicodeScalars, $0.1.unicodeScalars) })
+    }()
+
+    /// Two names are the same name: equal without regard to case, to wide or narrow forms and to compatibility forms,
+    /// or equal once each letter of `twins` is the one it looks like. Looked at twice, because a letter can look like
+    /// one of another script in upper case only: then case would count.
     static func same(_ a: String, _ b: String) -> Bool {
         func key(_ text: String) -> String {
-            text.precomposedStringWithCompatibilityMapping.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
+            text.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
         }
-        return key(a) == key(b)
+        func seen(_ text: String) -> String {
+            String(String.UnicodeScalarView(text.decomposedStringWithCompatibilityMapping.unicodeScalars.map { twins[$0] ?? $0 }))
+                .precomposedStringWithCanonicalMapping
+        }
+        return key(a.precomposedStringWithCompatibilityMapping) == key(b.precomposedStringWithCompatibilityMapping)
+            || key(seen(a)) == key(seen(b))
     }
 
     /// The name as a reply may carry it: nothing for a stored text that is not in the stored form, because another
@@ -426,13 +451,15 @@ package struct Store: Sendable {
 
     /// The same, with the status of the connection as this change wrote it: a status read afterwards could already
     /// be another one.
-    func named(_ id: String, _ text: String) throws -> (name: String?, status: Status) {
+    /// `before` is the name the connection showed until then, when that was another one.
+    func named(_ id: String, _ text: String) throws -> (name: String?, before: String?, status: Status) {
         let name = try ProfileName.stored(text)
         return try update { value in
             guard let index = value.endpoints.firstIndex(where: { $0.id == id }) else { throw VPNError.notFound }
             if let name { try ProfileName.free(name, in: value.endpoints, except: index) }
+            let before = ProfileName.shown(value.endpoints[index].name)
             value.endpoints[index].name = name
-            return (name, try snapshot(value)[index])
+            return (name, before == name ? nil : before, try snapshot(value)[index])
         }
     }
 

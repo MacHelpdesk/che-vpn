@@ -64,6 +64,14 @@ private let many = String(repeating: "名", count: 40)
         ("https://vpn.example.org", nil, nil), ("lab/3F", nil, nil), ("lab\\3F", nil, nil), ("user@lab", nil, nil),
         ("lab\n3F", nil, nil), ("lab\u{202E}3F", nil, nil), ("lab\u{200B}3F", nil, nil), ("lab\u{7}", nil, nil),
         ("ntu", "NTU", nil),
+        // Letters of another script that look the same, only beside a name that has them.
+        ("L\u{430}b", "Lab", nil), ("Lab", "L\u{430}b", nil), ("L\u{430}b", nil, "L\u{430}b"), ("\u{39D}\u{3A4}U", "NTU", nil),
+        ("\u{412}\u{430}\u{440}", "\u{432}\u{430}\u{440}", nil), ("\u{30A8}學院", "工學院", nil), ("\u{FF74}學院", "工學院", nil),
+        ("\u{41B}\u{430}\u{431}", "Lab", "\u{41B}\u{430}\u{431}"),
+        // A colon before Chinese or Japanese text; not before a number or a Latin letter.
+        ("臺大：圖書館", nil, "臺大：圖書館"), ("NTU:圖書館", nil, "NTU:圖書館"), ("臺大：メイン", nil, "臺大：メイン"),
+        ("臺大：8443", nil, nil), ("臺大：vpn", nil, nil), ("臺大。圖書館", nil, nil), ("臺大::圖書館", nil, nil),
+        ("Lab\u{1D159}", nil, nil),
     ]
     for (index, row) in rows.enumerated() {
         let (store, folder) = scratch()
@@ -100,20 +108,47 @@ private let many = String(repeating: "名", count: 40)
     let third = try store.add("https://third.example.org/")
     #expect(throws: VPNError.invalidName) { try store.setName(third.id, to: "lab") }
     // The text of the rules names every rule a person can break.
-    for part in ["40", "80", "換行", "://", "@", "連續兩個冒號", "識別碼", "雙引號", "大小寫", "全形半形", "相容寫法", "網址、帳號或密碼"] { #expect(ProfileName.rules.contains(part), "\(part)") }
+    for part in ["40", "80", "換行", "://", "@", "連續兩個冒號", "識別碼", "雙引號", "大小寫", "全形半形", "相容寫法", "看起來一樣", "網址、帳號或密碼"] { #expect(ProfileName.rules.contains(part), "\(part)") }
     #expect(VPNError.invalidName.message.contains(ProfileName.rules))
+}
+
+// spectra-scenario: stored-state / Two names look the same
+// spectra-scenario: stored-state / Two names look the same / letters that look the same
+@Test func aLetterOfAnotherScriptDoesNotMakeAnotherName() {
+    // Written as numbers: here nobody could see which letter it is.
+    for (others, letters) in [
+        ("\u{410}\u{412}\u{421}\u{415}\u{405}\u{406}\u{408}\u{41A}\u{41C}\u{41D}\u{41E}\u{420}\u{422}\u{423}\u{425}\u{51A}\u{51C}", "ABCESIJKMHOPTYXQW"),
+        ("\u{430}\u{441}\u{501}\u{435}\u{455}\u{456}\u{458}\u{43E}\u{440}\u{51B}\u{443}\u{445}\u{51D}\u{4BB}\u{4CF}", "acdesijopqyxwhl"),
+        ("\u{391}\u{392}\u{395}\u{396}\u{397}\u{399}\u{39A}\u{39C}\u{39D}\u{39F}\u{3A1}\u{3A4}\u{3A5}\u{3A7}", "ABEZHIKMNOPTYX"),
+        ("\u{3B1}\u{3BF}\u{3BD}\u{3C1}\u{3C5}\u{3B9}\u{3BA}", "aovpuik"),
+        ("\u{30ED}\u{30A8}\u{30AB}\u{30BF}\u{30C8}\u{30CF}\u{30CB}\u{30FC}", "口工力夕卜八二一"),
+    ] {
+        #expect(others.unicodeScalars.count == letters.unicodeScalars.count)
+        for (one, two) in zip(others.unicodeScalars, letters.unicodeScalars) {
+            #expect(one != two && ProfileName.same("x\(one)", "x\(two)"), "\(two)")
+        }
+        #expect(ProfileName.same(others, letters))
+    }
+    // Case does not count among the letters of the other script either, and other letters stay different.
+    #expect(ProfileName.same("\u{412}\u{410}\u{420}", "\u{432}\u{430}\u{440}"))
+    #expect(!ProfileName.same("\u{41B}\u{430}\u{431}", "Lab") && !ProfileName.same("\u{30AA}", "\u{624D}"))
 }
 
 // spectra-scenario: stored-state / A text is written in a way the rules do not stop
 // spectra-scenario: stored-state / A text is written in a way the rules do not stop / what the rules do not stop
 // spec-example: stored-state / what the rules do not stop
 @Test func theRulesDoNotStopEveryWayOfWritingAnAddress() throws {
-    for offered in ["vpn . example . org", "localhost", "vpn\u{589}example"] {
+    for offered in ["vpn . example . org", "localhost", "vpn\u{589}example", "localhost:埠"] {
         let (store, folder) = scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
         let item = try store.add("https://vpn.example.org/portal")
         #expect(try points(store.setName(item.id, to: offered)) == points(offered), "\(offered)")
     }
+    // Two names can still look alike: only the letters of the list are compared.
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    _ = try store.setName(store.add("https://vpn.example.org/portal").id, to: "Lab I")
+    #expect(try store.setName(store.add("https://other.example.org/").id, to: "Lab l") == "Lab l")
     // The text for the person does not promise more than that.
     #expect(ProfileName.rules.contains("常見的寫法") && !ProfileName.rules.contains("都不行"))
 }
@@ -246,6 +281,7 @@ private let many = String(repeating: "名", count: 40)
         case .removesTheOther:
             #expect(try store.setName(b.id, to: "Lab") == "Lab")
             try store.remove(b.id)
+            #expect(try store.read().endpoints.map(\.id) == [a.id])
             #expect(try names(store) == ["臺大"])
         case .requests:
             _ = try store.request(.connect, id: a.id)
@@ -258,6 +294,7 @@ private let many = String(repeating: "名", count: 40)
 // spectra-scenario: mcp-tools / A client renames a connection
 // spectra-scenario: mcp-tools / A client renames a connection / replies of vpn_rename
 // spec-example: mcp-tools / replies of vpn_rename
+// spectra-scenario: mcp-tools / A client renames a connection / the name before in the reply of vpn_rename
 @Test func theRenameToolSetsOrClearsTheName() async throws {
     enum Before { case plain, connected, failed, otherIsNTU }
     // The state before, the name before, the argument, the reply code, error, the name afterwards.
@@ -265,6 +302,7 @@ private let many = String(repeating: "名", count: 40)
         (.plain, nil, "臺大", "renamed", false, "臺大"), (.connected, "臺大", "NTU", "renamed", false, "NTU"),
         (.failed, "臺大", "", "name_cleared", false, nil), (.plain, nil, "", "name_cleared", false, nil),
         (.plain, nil, "vpn.example.org", "invalidName", true, nil), (.otherIsNTU, nil, "ntu", "invalidName", true, nil),
+        (.plain, "臺大", "vpn.example.org", "invalidName", true, "臺大"), (.plain, "臺大", "臺大", "renamed", false, "臺大"),
     ]
     for (index, row) in rows.enumerated() {
         let (store, folder) = scratch()
@@ -302,6 +340,9 @@ private let many = String(repeating: "名", count: 40)
             #expect(statuses(result).first?["id"] == .string(item.id), "row \(index + 1)")
             #expect(statuses(result).first?["name"] == row.5.map(Value.string), "row \(index + 1)")
         }
+        // What the connection was called before, when that is another name now.
+        let was = row.4 || row.1 == row.5 ? nil : row.1
+        #expect(fields(result)["previous_name"] == was.map(Value.string), "row \(index + 1)")
     }
     // No connection has this identifier: nothing is changed.
     let (store, folder) = scratch()
@@ -347,8 +388,8 @@ private let many = String(repeating: "名", count: 40)
     let found = tool.annotations
     #expect(
         [found.readOnlyHint, found.destructiveHint, found.idempotentHint, found.openWorldHint]
-            == [false, false, true, false])
-    for word in ["本人", "網址", "帳號", "密碼"] { #expect((tool.description ?? "").contains(word), "\(word)") }
+            == [false, true, true, false])
+    for word in ["本人", "網址", "帳號", "密碼", "previous_name"] { #expect((tool.description ?? "").contains(word), "\(word)") }
 }
 
 // spectra-scenario: mcp-tools / A connection is renamed while it is in use
@@ -358,6 +399,9 @@ private let many = String(repeating: "名", count: 40)
     let (store, folder) = scratch()
     defer { try? FileManager.default.removeItem(at: folder) }
     let item = try store.add("https://vpn.example.org/portal")
+    // Neither of the two is what a new connection has.
+    try store.setProtocol(item.id, to: .pulse)
+    try store.remember(item.id, enabled: true)
     let run = UUID()
     try store.update {
         $0.session = Session(id: item.id, run: run, created: Date(), state: .connected, phase: .online)
@@ -369,7 +413,10 @@ private let many = String(repeating: "名", count: 40)
     let result = await API(store: store, launch: { _ in }).call(
         "vpn_rename", ["profile_id": .string(item.id), "name": "臺大"])
     #expect(code(result) == "renamed")
-    #expect(statuses(result).first?["state"] == "connected" && statuses(result).first?["name"] == "臺大")
+    let status = try #require(statuses(result).first)
+    #expect(status["state"] == "connected" && status["name"] == "臺大")
+    #expect(status["phase"] == "online" && status["transport"] == "pulse")
+    #expect(try store.read().endpoints.map(\.rememberLogin) == [true])
     #expect(try encoder.encode(store.read().session) == before)
     #expect(try store.read().session?.run == run)
 }
