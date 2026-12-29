@@ -736,9 +736,12 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             delivers(archive) + accepts
                 // Only when the program really waits for the lock.
                 + "set -T; trap '[ \"$BASH_COMMAND\" != \"HOLDER=\\$!\" ] || { "
-                + "for i in $(seq 100); do ! ps -o comm= -p $! | grep -q lockf || break; sleep 0.05; done; sleep 0.2; "
+                + "for i in $(seq 200); do ! ps -o comm= -p $! | grep lockf >/dev/null || break; sleep 0.05; done; "
+                // Another program has the lock: one that is still there after a second can only be waiting for it.
+                + "sleep 1; ps -o comm= -p $! | grep lockf >/dev/null && touch \"$HOME/asks\"; "
                 + "echo $! > \"$HOME/reached\"; kill -TERM $$; }' DEBUG; ")
         #expect(result.status != 0 && result.output.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: home.url.appendingPathComponent("asks").path))
         let waiting = try String(contentsOf: home.url.appendingPathComponent("reached"), encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         #expect(try tool("/bin/ps", "-p", try #require(Int32(waiting).map(String.init))) != 0)
@@ -1222,6 +1225,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         "while it waits for the lock", "while it holds the lock and a program it started hangs",
         "while it holds the lock and a program that only names its directory runs",
         "while a program it started changes the link",
+        // What looks for that program is a shell of its own, and gets no function of the person either.
+        "while a program it started changes the link, and the person has a function in place of pgrep",
     ])
     func aKilledLauncherDoesNotKeepTheLock(_ when: String) throws {
         let home = try Home()
@@ -1252,7 +1257,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             // Not the output for the server, which this test reads to its end.
             stubs += "links_are_ours() { [ -z \"$HOLDER\" ] || { touch \"$HOME/hung\"; /bin/sleep \(marker) 3>&-; }; }; "
         }
-        let killed = try home.run(stubs) { process in
+        let environment = when.contains("pgrep") ? ["BASH_FUNC_pgrep%%": "() { return 1; }"] : [:]
+        let killed = try home.run(stubs, environment: environment) { process in
             for _ in 0..<1500 {
                 let waiting = when.contains("waits") && (try? tool("/usr/bin/pgrep", "-f", "lockf -s -k -t 60 \(lock.path)")) == 0
                 if waiting || FileManager.default.fileExists(atPath: home.url.appendingPathComponent("hung").path) { break }
