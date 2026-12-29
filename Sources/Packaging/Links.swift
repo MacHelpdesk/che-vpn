@@ -107,7 +107,7 @@ package enum Installation {
         removeLeftovers(base)
         try files.createDirectory(atPath: home + "/.local/bin", withIntermediateDirectories: true)
         if files.fileExists(atPath: destination) { try check(URL(fileURLWithPath: destination)) } else {
-            // Complete and checked before it gets the name of a version: a copy that was interrupted never has one.
+            // Complete and checked before it comes to the place of a version: a copy that was interrupted never does.
             let pending = base + "/.che-vpn-" + UUID().uuidString.lowercased()
             defer { try? files.removeItem(atPath: pending) }
             // A new directory around the copy: the copy itself has the date of what was copied, and removeLeftovers of

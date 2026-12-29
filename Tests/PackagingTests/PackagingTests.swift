@@ -275,7 +275,7 @@ func aRefusedInstallationChangesNothing(reason: String) throws {
     let before = try files.subpathsOfDirectory(atPath: home + "/.local").sorted()
     #expect(throws: (any Error).self) {
         try Installation.install(root, home: home) { copy in
-            // Not under the name of a version yet.
+            // Not in the place of a version yet.
             #expect(copy.path != home + "/.local/libexec/" + root.lastPathComponent && !reason.contains("file"))
             if !shut { throw Refusal("the check") }
         }
