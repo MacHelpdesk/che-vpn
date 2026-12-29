@@ -27,7 +27,7 @@ package enum ProfileName {
         if trimmed.isEmpty { return nil }
         // Before the text is normalized: normalizing a long run of combining marks takes time that grows with the
         // square of its length, and the dialog normalizes while it holds the lock of the settings. A name has at
-        // most 80 code points afterwards, and one of them is at most 9 bytes when it is written in parts.
+        // most 80 code points afterwards, and one of them is at most 12 bytes when it is written in parts.
         guard trimmed.utf8.count <= 1024 else { throw VPNError.invalidName }
         let name = trimmed.precomposedStringWithCanonicalMapping
         if name.isEmpty { return nil }
@@ -85,8 +85,11 @@ package enum ProfileName {
         // `臺大：圖書館` is how Chinese and Japanese are written, and no address has such a character after a colon: a port
         // is a number.
         func named(_ index: Int, _ reading: [Unicode.Scalar]) -> Bool {
-            String(reading[index]).precomposedStringWithCompatibilityMapping == ":"
-                && (reading[index + 1].properties.isIdeographic || (0x3041...0x30FF).contains(reading[index + 1].value))
+            // In their compatibility forms: half-width kana, and an ideograph in parentheses.
+            let next = String(reading[index + 1]).precomposedStringWithCompatibilityMapping.unicodeScalars
+            return String(reading[index]).precomposedStringWithCompatibilityMapping == ":"
+                && next.contains { $0.properties.isIdeographic || (0x3041...0x30FF).contains($0.value) }
+                && !next.contains { $0.isASCII && plain($0) }
         }
         for reading in [skeleton, scalars.filter({ !mark($0) })] {
             for index in reading.indices.dropFirst().dropLast() where sign(reading[index]) && !named(index, reading) {
@@ -122,12 +125,12 @@ package enum ProfileName {
     }
 
     /// Letters that look like one of another script, the common ones only: Cyrillic and Greek beside Latin, and
-    /// katakana beside ideographs. Unicode lists many more, and two letters of one script (`I` and `l`) can look the
+    /// katakana beside ideographs and hiragana. Unicode lists many more, and two letters of one script (`I` and `l`) can look the
     /// same as well.
     private static let twins: [Unicode.Scalar: Unicode.Scalar] = {
         let pairs = [
             ("АВСЕЅІЈКМНОРТУХԚԜ", "ABCESIJKMHOPTYXQW"), ("асԁеѕіјорԛухԝһӏ", "acdesijopqyxwhl"),
-            ("ΑΒΕΖΗΙΚΜΝΟΡΤΥΧ", "ABEZHIKMNOPTYX"), ("αονρυικ", "aovpuik"), ("ロエカタトハニー", "口工力夕卜八二一"),
+            ("ΑΒΕΖΗΙΚΜΝΟΡΤΥΧ", "ABEZHIKMNOPTYX"), ("αονρυικ", "aovpuik"), ("ロエカタトハニー", "口工力夕卜八二一"), ("へ", "ヘ"),
         ]
         return Dictionary(uniqueKeysWithValues: pairs.flatMap { zip($0.0.unicodeScalars, $0.1.unicodeScalars) })
     }()
