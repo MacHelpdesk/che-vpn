@@ -45,8 +45,8 @@ private final class Bench: @unchecked Sendable {
     private let far: Int32
     private let done = DispatchSemaphore(value: 0)
 
-    init(scope: [ClosedRange<UInt32>]? = nil) throws {
-        settings = try TunnelPlan.parse(configuration()).applied(to: scope)
+    init(scope: [ClosedRange<UInt32>]? = nil, given: TunnelPlan? = nil) throws {
+        settings = try (given ?? TunnelPlan.parse(configuration())).applied(to: scope)
         var pair: [Int32] = [-1, -1]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
         (channel, far) = (pair[0], pair[1])
@@ -164,6 +164,40 @@ private struct UncheckedBox<Value>: @unchecked Sendable {
     #expect(NetworkControl.restore(limited.channel, try moved.applied(to: [0x0a18_0000...0x0a18_0000])))
     #expect(limited.link.events == before + [there, "add 10.24.0.0/32"])
     #expect(limited.stop() == 68)
+
+    // The gateway at another address, inside the scope before or after: the scope stays, and the routes go around it.
+    let (one, two): (UInt32, UInt32) = (0x0a18_0001, 0x0a18_0002)
+    for (scope, before, after) in [
+        (0x0a18_0000...0x0a18_0003, one, two), (0x0a18_0000...0x0a18_0003, one, nil),
+        (0x0a18_0000...0x0a18_0003, nil, two), (one...two, one, two),
+    ] as [(ClosedRange<UInt32>, UInt32?, UInt32?)] {
+        var first = given
+        first.peer = before
+        var second = given
+        second.peer = after
+        let bench = try Bench(scope: [scope], given: first)
+        #expect(NetworkControl.withdraw(bench.channel))
+        let events = bench.link.events
+        #expect(NetworkControl.restore(bench.channel, try second.applied(to: [scope])), "\(scope)")
+        // Every address of the scope but the one of the gateway, and no other.
+        let expected = scope.filter { $0 != after }.map(\.ipv4)
+        var reached = [String]()
+        for event in bench.link.events.dropFirst(events.count) {
+            let parts = event.dropFirst("add ".count).split(separator: "/")
+            let low = try #require(IPv4Address(String(parts[0]))).rawValue.reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+            let size = try UInt32(1) << (32 - #require(UInt32(parts[1])))
+            reached += (low..<low + size).map(\.ipv4)
+        }
+        #expect(reached.sorted() == expected.sorted(), "\(scope)")
+        // The next recovery is compared with these.
+        let back = try first.applied(to: [scope])
+        #expect(NetworkControl.withdraw(bench.channel))
+        #expect(NetworkControl.restore(bench.channel, back))
+        // Another scope is refused.
+        #expect(NetworkControl.withdraw(bench.channel))
+        #expect(!NetworkControl.restore(bench.channel, try second.applied(to: [0x0a18_0000...0x0a18_0007])))
+        #expect(bench.stop() == 68)
+    }
 
     // The request of the sign-in program, with something else than settings behind it.
     let bench = try Bench()

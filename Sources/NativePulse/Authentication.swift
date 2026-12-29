@@ -162,7 +162,7 @@ extension PulseSession {
 extension PulseSession {
     /// Only resume this session on its original, authenticated gateway.
     /// A new challenge, an expired session or changed settings require explicit user action. Only the address of
-    /// this computer may change: what the gateway gave now is returned with the session.
+    /// this computer and the one of the gateway may change: what holds now is returned with the session.
     package func resume(matching plan: TunnelPlan) async throws -> (session: PulseSession, plan: TunnelPlan) {
         guard resumedGrant != nil, case .complete = authentication else { throw PulseError.loginRequired }
         return try await resume(matching: plan, transport: TLSChannel(gateway))

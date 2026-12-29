@@ -239,9 +239,12 @@ extension TunnelPlan {
         // Entries that overlap must not count twice: the number of ranges is limited.
         let wanted = Self.joined(scope.map { AddressRange(start: $0.lowerBound, end: $0.upperBound).span })
         var narrow = self
-        // The exclusions of the gateway are taken out here already.
+        // The exclusions of the gateway are taken out here already. Its own address is not: it stays in `peer`, because
+        // it can be another one after a recovery, and the ranges have to be the same then. `routed` takes it out.
         narrow.exclude = []
-        narrow.include = routed().flatMap { range in
+        var whole = self
+        whole.peer = nil
+        narrow.include = whole.routed().flatMap { range in
             wanted.compactMap { entry in
                 let part = range.clamped(to: entry)
                 return part.isEmpty
@@ -249,7 +252,7 @@ extension TunnelPlan {
             }
         }
         // Without this, an empty list would be read as "no ranges given", and that means all traffic.
-        guard !narrow.include.isEmpty else { throw PulseError.outsideScope }
+        guard !narrow.include.isEmpty, !narrow.routed().isEmpty else { throw PulseError.outsideScope }
         // Names are looked up as without the VPN. The servers of the gateway may not even be in the scope.
         narrow.dns = []
         narrow.domains = []

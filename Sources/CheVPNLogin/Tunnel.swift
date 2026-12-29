@@ -70,8 +70,8 @@ enum FailureAlert {
 /// What a tunnel runs on: a session that carries the traffic, and that is resumed after its transport was lost.
 protocol Carrier: Sendable {
     func carry(device: Int32, channel: Int32, plan: TunnelPlan) async throws
-    /// `plan` is what the gateway gave last. It has to give the same again, but for the address. What it gives now is
-    /// returned with the session.
+    /// `plan` is what the gateway gave last. It has to give the same again, but for the address of this computer
+    /// and its own. What holds now is returned with the session.
     func resumed(matching plan: TunnelPlan) async throws -> (session: Self, plan: TunnelPlan)
 }
 

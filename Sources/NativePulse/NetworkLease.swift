@@ -248,7 +248,7 @@ package enum NetworkControl {
     package static func withdraw(_ channel: Int32) -> Bool { ask(withdrawal, channel) }
 
     /// Asks the privileged program for the routes and the DNS of these settings, and for their address. It takes them
-    /// only when they are the ones it was given, but for the address. True once they are there.
+    /// only when they are the ones it was given, but for that address and the one of the gateway. True once they are there.
     package static func restore(_ channel: Int32, _ plan: AppliedPlan) -> Bool {
         guard let settings = try? JSONEncoder().encode(plan) else { return false }
         return ask(restoration, channel, with: settings)
