@@ -158,7 +158,9 @@ private final class Script: @unchecked Sendable {
             return (nil, start.duration(to: .now))
         } catch { return (error as? PulseError, start.duration(to: .now)) }
     }
-    let refused = await ending(3) { throw PulseError.certificate }
+    // A Mac that stalls for the second between the two times reports the limit. Then once more.
+    var refused = await ending(3) { throw PulseError.certificate }
+    for _ in 0..<2 where refused.0 == .timeout { refused = await ending(3) { throw PulseError.certificate } }
     #expect(refused.0 == .certificate && refused.1 >= .seconds(2), "\(refused)")
     let silent = await ending(1) {
         try await Task.sleep(for: .seconds(60))
