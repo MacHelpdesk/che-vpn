@@ -249,7 +249,7 @@ CHE_VPN_PRODUCTS=.build/package swift test --filter ServeTests
 
 最後一行對 `.build/package` 裡打包好的 `che-vpn` 再跑一次 MCP 與終端機指令的測試。測試使用合成資料、暫時的家目錄與本機通訊，不讀你的連線設定，不會登入 VPN 或取用真實密碼。詳見 [安全與儲存設計](docs/security.md)。
 
-先中斷現有連線。若要保留程式但停用 AI 操作，Codex 執行 `codex mcp remove che-vpn`；Claude Code 執行 `claude plugin disable che-vpn@mac-helpdesk` 停用，或 `claude plugin uninstall che-vpn@mac-helpdesk` 移除，再重新啟動（用 `--plugin-dir` 載入的，啟動時不加它）。兩者都會留下程式與設定。移除前可先用 `che-vpn remove ID` 清除各組設定，並在「鑰匙圈存取」處理不再需要的項目。程式位於 `~/.local/libexec/che-vpn-build-*`，由 `~/.local/libexec/che-vpn` 及 `~/.local/bin/che-vpn` 連結。Claude Code 的 plugin 另外留下空的鎖檔 `~/.local/libexec/.che-vpn-install.lock`；下載被強制中斷時，還可能留下 `~/.local/libexec/.che-vpn-download.*`。只刪除這些專屬項目。
+先中斷現有連線。若要保留程式但停用 AI 操作，Codex 執行 `codex mcp remove che-vpn`；Claude Code 執行 `claude plugin disable che-vpn@mac-helpdesk` 停用，或 `claude plugin uninstall che-vpn@mac-helpdesk` 移除，再重新啟動（用 `--plugin-dir` 載入的，啟動時不加它）。兩者都會留下程式與設定。移除前可先用 `che-vpn remove ID` 清除各組設定，並在「鑰匙圈存取」處理不再需要的項目。程式位於 `~/.local/libexec/che-vpn-build-*`，由 `~/.local/libexec/che-vpn` 及 `~/.local/bin/che-vpn` 連結。Claude Code 的 plugin 另外留下空的鎖檔 `~/.local/libexec/.che-vpn-install.lock`；下載被強制中斷時，還可能留下 `~/.local/libexec/.che-vpn-download.*`；`make install` 被強制中斷時，可能留下 `~/.local/libexec/.che-vpn-` 加一串識別碼的資料夾，一小時後再安裝時會清掉。只刪除這些專屬項目。
 
 ## 發版（維護者）
 
