@@ -188,10 +188,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         let config = WKWebViewConfiguration()
         config.websiteDataStore =
             remember ? WKWebsiteDataStore(forIdentifier: worker.entry.key) : .nonPersistent()
-        hint.stringValue =
-            remember
-            ? "已啟用記住登入。請在網站完成驗證，不要把密碼或驗證碼傳給 AI。"
-            : "本次使用私密視窗。請在網站完成驗證，不要把密碼或驗證碼傳給 AI。"
+        hint.stringValue = LoginWindow.note(remember: remember)
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
@@ -199,13 +196,13 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         webView = web
 
         let panel = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 760, height: 730),
+            contentRect: NSRect(origin: .zero, size: LoginWindow.size(on: NSScreen.main?.visibleFrame.size ?? .zero)),
             styleMask: [.titled, .resizable, .closable, .miniaturizable],
             backing: .buffered, defer: false)
         panel.title = "Che VPN"
         panel.isReleasedWhenClosed = false
         panel.delegate = self
-        panel.contentMinSize = NSSize(width: 480, height: 440)
+        panel.contentMinSize = LoginWindow.smallest
         guard let root = panel.contentView else {
             finish(.failed(.signInFailed, established: false))
             return
