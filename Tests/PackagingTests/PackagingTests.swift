@@ -297,7 +297,7 @@ func aRefusedInstallationChangesNothing(reason: String) throws {
     let source = try scratch.directory("source/che-vpn-build-2222222222222222")
     try FileManager.default.setAttributes([.creationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: source.path)
     try Installation.install(source, home: scratch.url.appendingPathComponent("home").path) { copy in
-        Installation.removeLeftovers(scratch.url.path + "/home/.local/libexec")
+        Installation.removeLeftovers(scratch.url.appendingPathComponent("home/.local/libexec").path)
         #expect(FileManager.default.fileExists(atPath: copy.path))
     }
     for name in ["source", "home"] { try FileManager.default.removeItem(at: scratch.url.appendingPathComponent(name)) }
