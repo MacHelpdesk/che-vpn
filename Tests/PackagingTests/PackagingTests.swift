@@ -672,18 +672,29 @@ func withoutTheNoticesNothingIsPackaged(flaw: String) throws {
 // spectra-scenario: packaging / The notarization cannot be looked up yet
 // spectra-scenario: packaging / The notarization cannot be looked up yet / how long the last step waits
 // spec-example: packaging / how long the last step waits
-@Test(arguments: [(0, 0, true), (6, 6, true), (30, 30, true), (31, 30, false)])
-func theLastStepWaitsForTheTicket(missing: Int, waits: Int, passes: Bool) throws {
-    var (asked, slept, said) = (0, [TimeInterval](), [String]())
-    let root = URL(fileURLWithPath: "/nowhere")
+@Test(arguments: [(0, 0, 0, true), (6, 0, 6, true), (30, 0, 30, true), (99, 0, 30, false), (99, 90, 7, false)])
+func theLastStepWaitsForTheTicket(missing: Int, seconds: Int, waits: Int, passes: Bool) throws {
+    let scratch = try Scratch()
+    let project = try project(scratch)
+    // The whole step, with the real programs. Only the publisher, Apple and the time are stood in for.
+    let root = scratch.url.appendingPathComponent("package")
+    try Layout.assemble(project: project, products: built, into: root, signing: .local)
+    var (asked, time, steps) = (0, TimeInterval(1000), [String]())
+    func lookup(_: URL) throws {
+        asked += 1
+        time += TimeInterval(seconds)
+        if asked <= missing { throw Refusal("codesign: not notarized") }
+    }
+    var clock = Release.Clock()
+    clock.now = { time }
+    clock.sleep = {
+        time += $0
+        steps.append("\($0)")
+    }
+    clock.say = { steps.append($0.contains("codesign: not notarized") && $0.contains("15 分鐘") ? "told" : $0) }
     func run() throws {
-        try Release.awaitNotarized(
-            root,
-            check: {
-                #expect($0 == root)
-                asked += 1
-                if asked <= missing { throw Refusal("codesign: not notarized") }
-            }, sleep: { slept.append($0) }, say: { said.append($0) })
+        _ = try Release.finish(
+            project: project, work: scratch.url, staple: { _ in }, signed: { _ in }, notarized: lookup, clock: clock)
     }
     if passes { try run() } else {
         #expect { try run() } throws: {
@@ -691,9 +702,24 @@ func theLastStepWaitsForTheTicket(missing: Int, waits: Int, passes: Bool) throws
             return text.hasPrefix("等了 15 分鐘") && text.hasSuffix("codesign: not notarized")
         }
     }
-    #expect(slept == Array(repeating: 30, count: waits) && asked == waits + 1)
-    // Said once, before the first wait.
-    #expect(said.count == (missing == 0 ? 0 : 1))
+    // Told once, before the first wait.
+    #expect(steps == (waits == 0 ? [] : ["told"]) + Array(repeating: "30.0", count: waits) && asked == waits + 1)
+    #expect(scratch.remains("project/.build/dist/" + Release.name(try Release.version(root))) == passes)
+}
+
+// spectra-scenario: packaging / A published archive is checked while the notarization cannot be looked up
+@Test func aPublishedArchiveIsNotWaitedFor() throws {
+    let scratch = try Scratch()
+    let archive = scratch.url.appendingPathComponent("a.zip")
+    try Release.pack(try markedLayout(scratch), to: archive)
+    var asked = 0
+    #expect(throws: Refusal("not notarized")) {
+        try Release.verify(archive: archive, version: "9.8.7", signed: { _ in }) { _ in
+            asked += 1
+            throw Refusal("not notarized")
+        }
+    }
+    #expect(asked == 1)
 }
 
 // spec-example: packaging / what is in the directory of the releases
@@ -713,10 +739,10 @@ func theLastStepWaitsForTheTicket(missing: Int, waits: Int, passes: Bool) throws
     let others = ["che-vpn-0.0.1-macos.zip", "che-vpn-0.0.1-macos.zip.sha256"]
     for other in others { try Data("another version".utf8).write(to: output.appendingPathComponent(other)) }
     var checked = Data()
-    let made = try Release.finish(project: project, work: scratch.url, staple: { _ in }) { file, version in
+    let made = try Release.finish(project: project, work: scratch.url, staple: { _ in }, check: { file, version in
         try Release.verify(archive: file, version: version, signed: { _ in }, notarized: { _ in })
         checked = try Data(contentsOf: file)
-    }
+    })
     #expect(made.lastPathComponent == name)
     #expect(try !checked.isEmpty && Data(contentsOf: output.appendingPathComponent(name)) == checked)
     let digest = try Tool.run("/usr/bin/shasum", ["-a", "256", made.path]).text.prefix(64)
