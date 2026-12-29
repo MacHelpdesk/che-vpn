@@ -40,7 +40,27 @@ private func project(_ scratch: Scratch) throws -> URL {
     for item in ["Resources/CheVPN.icns", "LICENSE"] {
         try files.copyItem(at: repository.appendingPathComponent(item), to: project.appendingPathComponent(item))
     }
+    try pinned(project, ["Alpha": ["LICENSE": "The licence of Alpha"]])
     return project
+}
+
+/// Pins packages with these files, and puts their sources where SwiftPM does.
+private func pinned(_ project: URL, _ packages: [String: [String: String]]) throws {
+    let revision = String(repeating: "a", count: 40)
+    var pins: [[String: Any]] = []
+    for (name, files) in packages {
+        pins.append([
+            "identity": name.lowercased(), "location": "https://example.org/someone/\(name).git",
+            "state": ["revision": revision, "version": "1.2.3"],
+        ])
+        for (file, text) in files.merging([".git/HEAD": revision + "\n"], uniquingKeysWith: { $1 }) {
+            let target = project.appendingPathComponent(".build/checkouts/\(name)/\(file)")
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: target)
+        }
+    }
+    try JSONSerialization.data(withJSONObject: ["pins": pins, "version": 3])
+        .write(to: project.appendingPathComponent("Package.resolved"))
 }
 
 /// A layout whose three programs only leave the file `ran` behind when they are run. Signed like a release, but for this
@@ -115,7 +135,7 @@ private func signature(_ item: URL) throws -> String {
     #expect(artifact.lastPathComponent == "che-vpn-build-" + (try Layout.digest(artifact)))
     let build = project.appendingPathComponent(".build")
     #expect(try files.destinationOfSymbolicLink(atPath: build.path + "/package") == artifact.path)
-    #expect(Set(try files.contentsOfDirectory(atPath: build.path)) == ["package", artifact.lastPathComponent])
+    #expect(Set(try files.contentsOfDirectory(atPath: build.path)) == ["checkouts", "package", artifact.lastPathComponent])
     let app = "Che VPN.app/Contents/"
     let parts = try files.subpathsOfDirectory(atPath: artifact.path).filter {
         var directory: ObjCBool = false
@@ -124,11 +144,15 @@ private func signature(_ item: URL) throws -> String {
     #expect(
         Set(parts) == [
             "che-vpn", app + "Info.plist", app + "MacOS/che-vpn-login", app + "MacOS/che-vpn-tunnel",
-            app + "Resources/CheVPN.icns", app + "Resources/LICENSE", app + "_CodeSignature/CodeResources",
+            app + "Resources/CheVPN.icns", app + "Resources/LICENSE", app + "Resources/THIRD-PARTY-NOTICES.txt",
+            app + "_CodeSignature/CodeResources",
         ])
     #expect(
         try Data(contentsOf: artifact.appendingPathComponent(app + "Resources/LICENSE"))
             == Data(contentsOf: repository.appendingPathComponent("LICENSE")))
+    #expect(
+        try String(contentsOf: artifact.appendingPathComponent(app + "Resources/THIRD-PARTY-NOTICES.txt"), encoding: .utf8)
+            == Notices.text(project: project))
     // Each under its own name, for this Mac only.
     for (item, name) in [
         ("che-vpn", Identity.cli), ("Che VPN.app", Identity.login), (app + "MacOS/che-vpn-tunnel", Identity.tunnel),
@@ -184,7 +208,7 @@ private func signature(_ item: URL) throws -> String {
     } throws: {
         ($0 as? Refusal)?.description.hasPrefix("版面檢查沒有通過：") == true
     }
-    #expect(try FileManager.default.contentsOfDirectory(atPath: project.path + "/.build").isEmpty)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: project.path + "/.build") == ["checkouts"])
 }
 
 /// Installs a directory with one file. Returns what the link of the version holds afterwards.
@@ -584,6 +608,63 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
         }
     }
     #expect(try contents() == before)
+}
+
+// spectra-scenario: packaging / The notices are written
+// spectra-scenario: packaging / The notices are written / what the notices hold
+@Test func theNoticesHoldTheTextsOfEveryPackage() throws {
+    let scratch = try Scratch()
+    let project = try scratch.directory("project")
+    try pinned(
+        project,
+        [
+            "Beta": ["Sources/C/LICENSE": "inner", "LICENSE.txt": "The licence of Beta", "NOTICE.txt": "Names of Beta", "README": "no"],
+            "Alpha": ["Licence-MIT": "The licence of Alpha", "Sources/licenses.swift": "no", ".hidden/LICENSE": "no"],
+        ])
+    let own = try scratch.directory("project/Resources/notices/beta")
+    try Data("What Beta does not say".utf8).write(to: own.appendingPathComponent("part.txt"))
+    let text = try Notices.text(project: project)
+    // After the title and what the file is about.
+    let parts = text.components(separatedBy: "\n\n").dropFirst(2)
+    let line = String(repeating: "=", count: 78)
+    #expect(
+        Array(parts) == [
+            "\(line)\nalpha 1.2.3\nhttps://example.org/someone/Alpha.git", "--- Licence-MIT", "The licence of Alpha",
+            "\(line)\nbeta 1.2.3\nhttps://example.org/someone/Beta.git", "--- LICENSE.txt", "The licence of Beta",
+            "--- NOTICE.txt", "Names of Beta", "--- Sources/C/LICENSE", "inner", "--- part.txt", "What Beta does not say\n",
+        ])
+}
+
+// spectra-scenario: packaging / The notices cannot be written
+// spectra-scenario: packaging / The notices cannot be written / what stops the packaging
+@Test(arguments: ["no pins", "no sources", "another version", "no licence", "a text of a package that is gone"])
+func withoutTheNoticesNothingIsPackaged(flaw: String) throws {
+    let scratch = try Scratch()
+    let project = try project(scratch)
+    let package = project.appendingPathComponent(".build/checkouts/Alpha")
+    switch flaw {
+    case "no pins": try FileManager.default.removeItem(at: project.appendingPathComponent("Package.resolved"))
+    case "no sources": try FileManager.default.removeItem(at: package)
+    case "another version": try Data("bbbb\n".utf8).write(to: package.appendingPathComponent(".git/HEAD"))
+    case "no licence": try FileManager.default.removeItem(at: package.appendingPathComponent("LICENSE"))
+    default: _ = try scratch.directory("project/Resources/notices/beta")
+    }
+    #expect(throws: Refusal.self) {
+        try Layout.assemble(
+            project: project, products: built, into: scratch.url.appendingPathComponent("package"), signing: .local)
+    }
+    #expect(throws: Refusal.self) { try Notices.text(project: project) }
+}
+
+/// The packages this build has used: each is named, with the part of one that comes without its licence.
+@Test func theNoticesOfThisBuildAreComplete() throws {
+    let text = try Notices.text(project: repository)
+    for name in ["che-mcp-kit-swift", "swift-sdk", "swift-log", "swift-system", "yams"] {
+        #expect(text.contains("\n\(name) "), "\(name)")
+    }
+    for part in ["Copyright (c) 2016 JP Simard", "Kirill Simonov", "The SwiftLog Project", "Apache License"] {
+        #expect(text.contains(part), "\(part)")
+    }
 }
 
 // spectra-scenario: packaging / The notarization cannot be looked up yet

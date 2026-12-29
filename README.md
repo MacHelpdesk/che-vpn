@@ -238,9 +238,11 @@ CHE_VPN_PRODUCTS=.build/package swift test --filter ServeTests
 
 ## 發版（維護者）
 
-發布檔是一個壓縮檔 `che-vpn-<版本>-macos.zip`，最上層只有 `che-vpn` 與 `Che VPN.app`。三個程式都是 arm64 加 x86_64 的通用執行檔，各自以自己的識別名稱用 Developer ID 簽章並開啟強化執行環境，整包送 Apple 公證，公證票證附在 `Che VPN.app` 上，授權條款在 `Che VPN.app/Contents/Resources/LICENSE`。
+發布檔是一個壓縮檔 `che-vpn-<版本>-macos.zip`，最上層只有 `che-vpn` 與 `Che VPN.app`。三個程式都是 arm64 加 x86_64 的通用執行檔，各自以自己的識別名稱用 Developer ID 簽章並開啟強化執行環境，整包送 Apple 公證，公證票證附在 `Che VPN.app` 上，授權條款在 `Che VPN.app/Contents/Resources/LICENSE`，用到的套件的授權條款與聲明在旁邊的 `THIRD-PARTY-NOTICES.txt`。
 
-plugin 的啟動程式檢查壓縮檔裡的檔名、版本、簽章與公證，有一項不符就不安裝。它不另外檢查的有：程式是不是兩種架構都有、有沒有開啟強化執行環境、有沒有附授權條款，以及票證有沒有附在 App 上（它只問有沒有公證；附了票證的 App 不必連線就查得到，`che-vpn` 是獨立的執行檔，附不了票證，一定要連線查）。這些由下面的步驟負責：不是通用執行檔時第一步就停下；強化執行環境在第一步簽章時開啟，授權條款也在第一步放入；票證附不上時第三步就停下。
+第三方聲明每次打包時重新產生，內容取自 `Package.resolved` 鎖定的每一個套件；套件的原始碼不是鎖定的那一版、或裡面找不到授權條款時，打包會停下。套件裡若收了別人的程式卻沒有附授權（目前只有 Yams 裡的 libyaml），把那一份放在 `Resources/notices/<套件>/`；新增或升級套件時要自己看有沒有這種情況，程式看不出來。
+
+plugin 的啟動程式檢查壓縮檔裡的檔名、版本、簽章與公證，有一項不符就不安裝。它不另外檢查的有：程式是不是兩種架構都有、有沒有開啟強化執行環境、有沒有附授權條款與第三方聲明，以及票證有沒有附在 App 上（它只問有沒有公證；附了票證的 App 不必連線就查得到，`che-vpn` 是獨立的執行檔，附不了票證，一定要連線查）。這些由下面的步驟負責：不是通用執行檔時第一步就停下；強化執行環境在第一步簽章時開啟，授權條款與第三方聲明也在第一步放入；票證附不上時第三步就停下。
 
 需要鑰匙圈裡的 Developer ID Application 憑證，以及用 `xcrun notarytool store-credentials` 存好的公證設定。分三步，依序執行，不要在同一個目錄同時跑兩步。三步都會連到 Apple（時間戳、公證、票證），只有第二步會把程式上傳：
 
