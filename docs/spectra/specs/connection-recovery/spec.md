@@ -94,9 +94,9 @@ The transport of a session SHALL have a drop time of 15 seconds for data that wa
 
 When a session is resumed, Che VPN SHALL compare the settings the gateway gives with those it gave last. The address it gives to this Mac may differ. The gateway itself may be reached at another address, and over IPv6 in place of IPv4 or the other way round, when its certificate is valid for the same host name. Everything else SHALL be the same: the ranges that go through the tunnel and those that do not, the DNS servers, the search domains, the mask and the MTU. The routes SHALL be computed with the IPv4 address at which the gateway is reached now, which stays outside the tunnel. Nothing of the tunnel depends on an IPv6 address of the gateway.
 
-With another address the session SHALL go on without a new sign-in and without a new authorization. The interface SHALL have the new address before the routes and the DNS are applied, data SHALL be transferred with the new address only, and the next recovery SHALL be compared with the new settings. The scope of a limited connection SHALL stay as it was.
+With another address the session SHALL go on without a new sign-in and without a new authorization. The interface SHALL have the new address before the routes and the DNS are applied, data SHALL be transferred with the new address only, and the next recovery SHALL be compared with the new settings. The scope of a limited connection SHALL stay as it was, also when it holds the address of the gateway before or now: that one address is left out. When the address of the gateway is all that the scope holds, the connection SHALL end with `scopeUnavailable`, as at the first set-up.
 
-When anything else differs, no settings SHALL be applied and the connection SHALL end with the failure `settingsChanged`, without another attempt. Settings that Che VPN does not accept or cannot read SHALL count as different. An answer that holds no settings, or that is not complete, is not a change of the settings, also when settings that differ came before: it SHALL end the connection with the failure it has at the first set-up. The text of the failure SHALL say that the gateway gave other network settings and ask the person to connect again, and its next action SHALL be `retry`.
+When anything else differs, no settings SHALL be applied and the connection SHALL end with the failure `settingsChanged`, without another attempt. Settings that Che VPN does not accept or cannot read SHALL count as different. An answer that holds no settings, or that ends with something unknown after settings that could be read, is not a change of the settings, also when those settings differ: it SHALL end the connection with the failure it has at the first set-up. The text of the failure SHALL say that the gateway gave other network settings and ask the person to connect again, and its next action SHALL be `retry`.
 
 #### Scenario: The gateway gives its settings again
 
@@ -157,6 +157,7 @@ When the address differs, it SHALL put the new address on the interface first an
 | the authorized ones | routes, DNS | done |
 | another address | address, routes, DNS | done |
 | another address of the gateway | routes around that one, DNS | done |
+| another address of the gateway, in the scope of a limited connection | the addresses of the scope without that one | done |
 | another address and another range | nothing | refused |
 | not limited, when the authorized ones are limited | nothing | refused |
 | not settings at all | nothing | refused |
