@@ -11,12 +11,8 @@ enum FillObstacle: String, CaseIterable {
     case several
     /// The form is not sent to this site with POST.
     case destination
-    /// The site asks not to fill the form or the field in.
-    case declined
     /// The password field is not empty.
     case filled
-    /// The fields belong to no form, so that nothing says where they are sent.
-    case formless
     /// There is a form, but its fields do not say well enough what they are.
     case unclear
 
@@ -25,9 +21,7 @@ enum FillObstacle: String, CaseIterable {
         case .nothing: "這一頁看不到帳號或密碼欄。請先選擇使用密碼的驗證方式，或在網站上自行輸入。"
         case .several: "這一頁有不只一個登入表單，或有不只一個帳號或密碼欄，無法確認要填哪一個。請在網站上自行輸入。"
         case .destination: "這個登入表單不是用安全的方式送回目前的網站，所以沒有填入。請先確認網站，再自行輸入。"
-        case .declined: "這個網站要求不要自動填入。請在網站上自行輸入。"
         case .filled: "密碼欄已經有內容，沒有更動。要從鑰匙圈填入時，請先清空密碼欄再按一次。"
-        case .formless: "這一頁的帳號或密碼欄不在表單裡，無法確認會送到哪裡。請在網站上自行輸入。"
         case .unclear: "無法確認這一頁的欄位是登入用的帳號或密碼。請在網站上自行輸入。"
         }
     }
@@ -68,6 +62,8 @@ enum LoginFields: String, Sendable {
 
 struct FillSite: Equatable {
     let origin: String
+    /// False when the fields belong to no form: a program of the page sends them, and nothing says where.
+    var statesDestination = true
     init(_ url: URL) throws {
         guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
             let name = url.host?.lowercased(), name.count <= 253,
@@ -113,39 +109,44 @@ enum SecureFill {
             const inputs = controls.filter(x=>x instanceof HTMLInputElement && visible(x));
             // Every password field that can be seen counts, one for a code or a new password as well.
             const passwords = inputs.filter(x=>x.type==='password');
-            const accounts = inputs.filter(account), users = accounts.filter(x=>x.autocomplete!=='off');
-            if (!accounts.length && passwords.every(x=>reserved.test(description(x)))) return null;
+            let users = inputs.filter(account);
+            if (!users.length && passwords.every(x=>reserved.test(description(x)))) return null;
+            // `autocomplete="off"` is about what a browser does by itself, and here the person asks. It still tells the
+            // account from another field beside it.
+            if (users.length>1) users = users.filter(x=>x.autocomplete!=='off');
             const action = address(form.action);
-            if (form.method.toLowerCase()!=='post' || !action || action.origin !== site || action.username || action.password ||
+            if (!form.loose && (form.method.toLowerCase()!=='post' || !action || action.origin !== site || action.username || action.password ||
                 (form.target && form.target!=='_self') ||
-                controls.some(b=>b.hasAttribute('formaction') && address(b.formAction)?.origin!==site)) return 'destination';
+                controls.some(b=>b.hasAttribute('formaction') && address(b.formAction)?.origin!==site))) return 'destination';
             if (users.length>1 || passwords.length>1) return 'several';
             const user=users[0], pass=passwords[0];
-            if (form.autocomplete==='off' || (pass && pass.autocomplete==='off') || (!user && accounts.length)) return 'declined';
+            if (!user && !pass) return 'several';
             if (pass && reserved.test(description(pass))) return 'unclear';
             if (pass && !/password|passwd|pwd|密碼/.test(description(pass))) return 'unclear';
             // Without a password the field has to say more than that it takes an address.
             if (!pass && user.autocomplete!=='username' && !named(user)) return 'unclear';
             if (!user && pass.autocomplete!=='current-password') return 'unclear';
             if (pass && pass.value) return 'filled';
-            return {form,user,pass,action:action.href};
+            return {form:form.loose?null:form,user,pass,action:form.loose?'':action.href};
         };
-        const found=Array.from(document.forms,examine).filter(x=>x);
+        // Fields that belong to no form count as one login: some pages send them with a program of their own.
+        const all=Array.from(document.querySelectorAll('input'));
+        const loose={loose:true,elements:all.filter(x=>!x.form)};
+        const found=[...Array.from(document.forms),loose].map(examine).filter(x=>x);
         const logins=found.filter(x=>typeof x==='object');
-        // A form with a password is the login. One that asks for an account only counts when there is none, because
-        // that can also be the form for a forgotten password.
-        const choices=logins.some(x=>x.pass) ? logins.filter(x=>x.pass) : logins;
+        // A form with a password is the login. One that asks for an account only counts when no password field can be
+        // seen on the whole page, because it can also be the form for a forgotten password.
+        const asked=all.some(x=>x.type==='password' && visible(x));
+        const choices=asked ? logins.filter(x=>x.pass) : logins;
         if (choices.length!==1) {
             if (phase!=='prepare') return 'stop';
             if (choices.length>1) return 'several';
-            const loose=Array.from(document.querySelectorAll('input')).some(x=>!x.form && visible(x) &&
-                (account(x) || (x.type==='password' && !reserved.test(description(x)))));
-            return ['filled','declined','destination','several','unclear'].find(x=>found.includes(x)) || (loose ? 'formless' : 'nothing');
+            return ['filled','destination','several','unclear'].find(x=>found.includes(x)) || (logins.length ? 'unclear' : 'nothing');
         }
         const chosen=choices[0], kind=chosen.user && chosen.pass?'both':(chosen.user?'username':'password');
         if (phase==='prepare') {
             globalThis.cheVPNPending = { ...chosen, scope:nonce, href:location.href, kind };
-            return kind;
+            return chosen.form ? kind : kind+' loose';
         }
         const before = globalThis.cheVPNPending;
         if (!before || before.scope!==nonce || before.href!==location.href || before.kind!==kind ||
@@ -166,7 +167,7 @@ enum SecureFill {
     @discardableResult
     static func perform(_ web: WKWebView, confirm: Approval, read: Read) async throws -> LoginFields {
         guard let url = web.url, web.hasOnlySecureContent, !web.isLoading else { throw FillError.unsafeSite }
-        let origin = try FillSite(url)
+        var origin = try FillSite(url)
         let nonce = UUID().uuidString
         func step(_ phase: String, values: [String: String] = [:]) async throws -> String {
             guard web.url == url, !web.isLoading, web.hasOnlySecureContent else { throw FillError.pageChanged }
@@ -176,7 +177,11 @@ enum SecureFill {
                 in: nil, contentWorld: .defaultClient)
             return response as? String ?? "stop"
         }
-        let answer = try await step("prepare")
+        var answer = try await step("prepare")
+        if answer.hasSuffix(" loose") {
+            origin.statesDestination = false
+            answer.removeLast(" loose".count)
+        }
         guard let kind = LoginFields(rawValue: answer) else {
             throw FillObstacle(rawValue: answer).map(FillError.unsupportedForm) ?? .unsafeSite
         }
