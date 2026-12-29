@@ -271,3 +271,35 @@ private func stateFile(
         #expect(fields.keys.contains("gateway_error_type") == false)
     }
 }
+
+// spectra-scenario: stored-state / Two requests ask at the same time whether the sign-in program runs
+// spectra-scenario: stored-state / Two requests ask at the same time whether the sign-in program runs / who holds the lock
+@Test func askingWhetherTheSignInProgramRunsDoesNotAnswerItself() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = Store(directory: folder)
+    let id = try store.add("https://one.example.org").id
+    let run = try #require(try store.request(.connect, id: id).launch)
+    var worker: Worker? = try store.attach(run)
+    let lock = folder.appendingPathComponent("worker.lock")
+    func answers() async throws -> Set<VPNState> {
+        // Not through `status`: reading the file takes turns, and the question comes after it.
+        let read = try store.read()
+        return try await withThrowingTaskGroup(of: Set<VPNState>.self) { group in
+            for _ in 0..<8 {
+                group.addTask { Set(try (0..<2000).map { _ in try store.snapshot(read)[0].state }) }
+            }
+            return try await group.reduce(into: Set()) { $0.formUnion($1) }
+        }
+    }
+    #expect(try Lease.isHeld(lock))
+    #expect(try await answers() == [.authenticationRequired])
+    // The program is gone without a word.
+    worker = nil
+    #expect(worker == nil)
+    #expect(try !Lease.isHeld(lock))
+    #expect(try await answers() == [.failed])
+    #expect(try store.status(id).failure == .workerStopped)
+    // Asking has taken nothing.
+    _ = try Lease(lock, wait: false)
+}
