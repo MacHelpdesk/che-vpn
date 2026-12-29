@@ -226,6 +226,7 @@ private func installed(_ scratch: Scratch, home: String, at place: String) throw
 // spec-example: packaging / the home directory in the links
 @Test(arguments: [
     ("H", "H"), ("/H", "/H"), ("//H", "H"), ("H/", "H"), ("H//./a", "H/a"), ("H/a/../b", "H/a/../b"),
+    ("H/./\u{301}a", "H/\u{301}a"),
     ("", nil), ("H without its first slash", nil), (".", nil), ("/", nil), ("//", nil),
 ] as [(String, String?)])
 func theHomeDirectoryIsWrittenAsTheLauncherReadsIt(given: String, written: String?) throws {
@@ -233,6 +234,7 @@ func theHomeDirectoryIsWrittenAsTheLauncherReadsIt(given: String, written: Strin
     let place = scratch.url.resolvingSymlinksInPath().path
     _ = try scratch.directory("a")
     _ = try scratch.directory("b")
+    _ = try scratch.directory("\u{301}a")
     let relative = given == "H without its first slash"
     let home = relative ? String(place.dropFirst()) : given.replacingOccurrences(of: "H", with: place)
     guard let written else {
@@ -276,6 +278,14 @@ func aRefusedInstallationChangesNothing(reason: String) throws {
     }
     #expect(try files.subpathsOfDirectory(atPath: home + "/.local").sorted() == before)
     #expect(try files.destinationOfSymbolicLink(atPath: active) == old.path)
+}
+
+/// To Swift a slash and an accent after it are one character. To the launcher, and to the system, they are two.
+@Test func aSlashBeforeAnAccentIsASlash() {
+    let path = "/home/\u{301}a/\u{301}b/"
+    #expect(Array(Links.name(path).utf8) == Array("\u{301}b".utf8))
+    #expect(Array(Links.parent(path).utf8) == Array("/home/\u{301}a".utf8))
+    #expect(Array(Installation.tidy("//home/./\u{301}a//").utf8) == Array("//home/\u{301}a".utf8))
 }
 
 // spectra-scenario: packaging / Something is in the place of a link
@@ -585,11 +595,27 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
     // What is sent is what was checked, whatever happens to the archive in the shared directory meanwhile.
     let shared = scratch.url.appendingPathComponent("submission.zip")
     let good = try Data(contentsOf: shared)
+    func number(_ file: URL) throws -> UInt64 {
+        try #require(try FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? UInt64)
+    }
+    /// The files the steps have for themselves at this moment.
+    func copies() throws -> [UInt64] {
+        let place = FileManager.default.temporaryDirectory
+        return try FileManager.default.contentsOfDirectory(atPath: place.path).filter { $0.hasPrefix("che-vpn-archive-") }
+            .map { place.appendingPathComponent($0 + "/submission.zip") }.compactMap { try? number($0) }
+    }
+    var checked: [UInt64] = []
     try Release.notarize(
-        work: scratch.url, profile: "none", signed: { _ in try Data("another one".utf8).write(to: shared) },
+        work: scratch.url, profile: "none",
+        signed: { _ in
+            checked = try copies()
+            try Data("another one".utf8).write(to: shared)
+        },
         submit: { sent, _ in
             let bytes = try Data(contentsOf: sent)
             #expect(bytes == good)
+            // The file itself, not another one with the same bytes.
+            #expect(checked.contains(try number(sent)))
             return Tool.Output(status: 0, out: Data("status: Accepted\n".utf8), error: Data())
         })
 }
@@ -889,4 +915,23 @@ func theValuesOfTheMaintainerReachTheProgramAsTheyAre(value: String) throws {
     let root = try scratch.directory("package")
     try FileManager.default.createSymbolicLink(atPath: root.path + "/che-vpn", withDestinationPath: "/usr/bin/true")
     #expect(throws: Refusal("版面檢查沒有通過：缺少執行檔 che-vpn")) { try BundleCheck.run(root) }
+}
+
+// spectra-scenario: packaging / A step of a release is killed
+/// What a tool that a killed step left running can still write to is not what the next one works on.
+@Test func everyStepOfAReleaseWorksInADirectoryOfItsOwn() throws {
+    let scratch = try Scratch()
+    let files = FileManager.default
+    let project = try project(scratch)
+    let work = try scratch.directory("project/.build/release-work")
+    try Layout.assemble(project: project, products: built, into: work.appendingPathComponent("package"), signing: .local)
+    var places = [String]()
+    for _ in 0..<2 {
+        #expect(throws: Refusal("the check")) {
+            try Release.finish(
+                project: project, work: work, staple: { places.append($0.path) }, check: { _, _ in throw Refusal("the check") })
+        }
+    }
+    #expect(Set(places).count == 2 && !places.contains(Layout.application(work.appendingPathComponent("package")).path))
+    #expect(try files.contentsOfDirectory(atPath: work.path) == ["package"])
 }

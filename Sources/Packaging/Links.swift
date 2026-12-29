@@ -7,23 +7,25 @@ package enum Links {
     /// at the start is relative to the link, and so another place. Compared byte by byte, as the launcher does: to Swift
     /// an accented letter is equal to the letter with the accent after it.
     package static func same(_ a: String, _ b: String) -> Bool {
-        let slash = UInt8(ascii: "/")
         guard a.utf8.first == slash, b.utf8.first == slash else { return a.utf8.elementsEqual(b.utf8) }
         return a.utf8.drop { $0 == slash }.elementsEqual(b.utf8.drop { $0 == slash })
     }
 
+    /// Taken apart byte by byte, as the launcher does: to Swift a slash and an accent after it are one character, and
+    /// so no slash.
+    static let slash = UInt8(ascii: "/")
     static func trimmed(_ path: String) -> Substring {
         var rest = Substring(path)
-        while rest.count > 1, rest.hasSuffix("/") { rest = rest.dropLast() }
+        while rest.utf8.count > 1, rest.utf8.last == slash { rest = rest[..<rest.utf8.index(before: rest.endIndex)] }
         return rest
     }
     package static func name(_ path: String) -> String {
         let rest = trimmed(path)
-        return String(rest[(rest.lastIndex(of: "/").map { rest.index(after: $0) } ?? rest.startIndex)...])
+        return String(rest[(rest.utf8.lastIndex(of: slash).map { rest.utf8.index(after: $0) } ?? rest.startIndex)...])
     }
     package static func parent(_ path: String) -> String {
         let rest = trimmed(path)
-        guard let slash = rest.lastIndex(of: "/") else { return "." }
+        guard let slash = rest.utf8.lastIndex(of: slash) else { return "." }
         let head = trimmed(String(rest[..<slash]))
         return head.isEmpty ? "/" : String(head)
     }
@@ -66,8 +68,9 @@ package enum Installation {
     /// The home directory as it is written into the links. Empty parts and "." are dropped, ".." stays, and exactly
     /// two slashes at the start stay two: the launcher of the plugin reads the links with the same rule.
     package static func tidy(_ path: String) -> String {
-        let parts = path.split(separator: "/").filter { $0 != "." }
-        let lead = path.hasPrefix("//") && !path.hasPrefix("///") ? "//" : path.hasPrefix("/") ? "/" : ""
+        let parts = path.utf8.split(separator: Links.slash).map { String(decoding: $0, as: UTF8.self) }.filter { $0 != "." }
+        let slashes = path.utf8.prefix { $0 == Links.slash }.count
+        let lead = slashes == 0 ? "" : slashes == 2 ? "//" : "/"
         let joined = lead + parts.joined(separator: "/")
         return joined.isEmpty ? "." : joined
     }
@@ -80,7 +83,7 @@ package enum Installation {
         let files = FileManager.default
         let home = tidy(home)
         // As the launcher does. An empty or relative one would make links that lead from where they are.
-        guard home.hasPrefix("/"), home.contains(where: { $0 != "/" }) else { throw Refusal("沒有設定家目錄。") }
+        guard home.utf8.first == Links.slash, home.utf8.contains(where: { $0 != Links.slash }) else { throw Refusal("沒有設定家目錄。") }
         let base = home + "/.local/libexec"
         let destination = base + "/" + root.lastPathComponent
         let active = base + "/che-vpn"
