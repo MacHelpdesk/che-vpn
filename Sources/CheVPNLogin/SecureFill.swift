@@ -108,8 +108,11 @@ enum SecureFill {
         const own = (form,name) => read(HTMLFormElement,form,name);
         // A button can send its form to another place, or into the address. `elements` leaves out those with an image.
         const buttons=Array.from(document.querySelectorAll('button,input[type=submit],input[type=image]'));
-        const diverts = b => (b.hasAttribute('formaction') && address(b.formAction)?.origin!==site) ||
-            (b.hasAttribute('formmethod') && b.formMethod!=='post') || (b.hasAttribute('formtarget') && !['','_self'].includes(b.formTarget));
+        // The page is the top one here: `_top` and `_parent` are this window.
+        const here = x => ['','_self','_top','_parent'].includes(x.toLowerCase());
+        const diverts = b => ['submit','image'].includes(b.type) && b.formMethod!=='dialog' &&
+            ((b.hasAttribute('formaction') && address(b.formAction)?.origin!==site) ||
+            (b.hasAttribute('formmethod') && b.formMethod!=='post') || (b.hasAttribute('formtarget') && !here(b.formTarget)));
         // Fields that belong to no form count as one login: some pages send them with a program of their own.
         const all=Array.from(document.querySelectorAll('input')), loose={elements:all.filter(x=>!x.form)};
         // The login of a form, a word that says why it cannot be filled in, or nothing when it is not a login.
@@ -125,7 +128,7 @@ enum SecureFill {
             if (users.length>1) users = users.filter(x=>x.autocomplete!=='off');
             const action = whole ? null : address(own(form,'action'));
             if (!whole && (own(form,'method')!=='post' || !action || action.origin !== site || action.username || action.password ||
-                !['','_self'].includes(own(form,'target')) ||
+                !here(own(form,'target')) ||
                 buttons.some(b=>b.form===form && diverts(b)))) return 'destination';
             if (users.length>1 || passwords.length>1) return 'several';
             const user=users[0], pass=passwords[0];

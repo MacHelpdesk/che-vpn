@@ -256,6 +256,20 @@ struct WebLoginTests {
         #expect(filled == .both)
     }
 
+    // spectra-scenario: keychain-fill / The person asks for the login to be filled in / buttons that send the login nowhere else
+    @Test func aHarmlessButtonDoesNotKeepTheLoginFromBeingFilledIn() async throws {
+        for button in [
+            "<button formmethod='dialog'>Cancel</button>", "<button type='button' formmethod='get'>Show</button>",
+            "<button type='button' formaction='https://other.example.org/'>Help</button>", "<button formtarget='_top'>go</button>",
+            "<button formtarget='_SELF' formmethod='POST' formaction=''>go</button>",
+        ] {
+            let web = try await page(example.replacingOccurrences(of: "<button>Test</button>", with: button))
+            let filled = try await SecureFill.perform(
+                web, confirm: { _, fields in fields == .both }, read: { _ in ["username": "fictional-user", "password": "synthetic"] })
+            #expect(filled == .both, "\(button)")
+        }
+    }
+
     // spectra-scenario: keychain-fill / The person asks for the login to be filled in / the button is pressed again
     @Test func aSecondPressDoesNotFillInAnotherForm() async throws {
         let web = try await page(example + "<form method='post' action='/forgot'><label>帳號 <input name='forgot' id='forgot'></label></form>")
