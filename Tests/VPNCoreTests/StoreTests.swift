@@ -300,8 +300,13 @@ private func stateFile(
     #expect(try !Lease.isHeld(lock))
     #expect(try await answers() == [.failed])
     #expect(try store.status(id).failure == .workerStopped)
-    // Asking has taken nothing.
-    _ = try Lease(lock, wait: false)
+    // The program gets its lock at every moment, also while the others ask.
+    let read = try store.read()
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        for _ in 0..<8 { group.addTask { for _ in 0..<2000 { _ = try store.snapshot(read) } } }
+        group.addTask { for _ in 0..<2000 { try Lease(lock, wait: false).release() } }
+        try await group.waitForAll()
+    }
 }
 
 /// A state file in which `key` of the session, or of the first connection, has the text `value`.
@@ -351,12 +356,30 @@ private func planted(_ store: Store, _ key: String, _ value: String) throws -> E
     try temporaryStore { store in
         let item = try planted(store, "state", "fromANewerVersion")
         let running = try Lease(store.directory.appendingPathComponent("worker.lock"), wait: false)
+        let borrow = Loan.identifier()
+        try store.update {
+            var loan = Loan(opened: true)
+            loan.ids.append(borrow)
+            $0.session?.loan = loan
+        }
         try withExtendedLifetime(running) {
             for intent in [Intent.connect, .reconnect, .disconnect] {
                 #expect(throws: VPNError.unavailable) { try store.request(intent, id: item.id) }
             }
+            #expect(throws: VPNError.unavailable) { try store.giveBack(borrow) }
         }
         #expect(try store.read().session?.stateCode == "fromANewerVersion")
+        #expect(try store.read().session?.loan?.ids == [borrow])
+    }
+}
+
+// spectra-scenario: stored-state / The program of an unknown state is gone
+@Test func anUnknownStateWithoutItsProgramIsAFailure() throws {
+    try temporaryStore { store in
+        let item = try planted(store, "state", "fromANewerVersion")
+        let status = try store.status(item.id)
+        #expect(status.state == .failed && status.failure == .workerStopped)
+        #expect(try store.request(.reconnect, id: item.id).decision == .start)
     }
 }
 
