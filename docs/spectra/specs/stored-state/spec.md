@@ -68,7 +68,7 @@ When this version writes the state file back for any reason that keeps the store
 ---
 ### Requirement: A connection can carry a name that follows one set of rules
 
-A stored connection SHALL have an optional name. A name SHALL be accepted only when all rules of this requirement hold, whichever way it is set (the tool `vpn_rename`, the terminal command `rename`, the add dialog), and the accepted name SHALL be stored trimmed of leading and trailing white space and in Unicode normalization form C. White space is what Unicode gives the property White_Space; U+200B is not white space and is refused as an invisible code point. The text is trimmed first, whatever its length: a text of only white space clears the name, and white space around a name does not count. A trimmed text of more than 1024 bytes in UTF-8 SHALL be refused before it is normalized: normalizing a long run of combining marks takes time that grows with the square of its length. This refuses nothing the other rules accept: a code point of a name has at most 9 bytes when it is written in parts, so 80 of them have at most 720.
+A stored connection SHALL have an optional name. A name SHALL be accepted only when all rules of this requirement hold, whichever way it is set (the tool `vpn_rename`, the terminal command `rename`, the add dialog), and the accepted name SHALL be stored trimmed of leading and trailing white space and in Unicode normalization form C. White space is what Unicode gives the property White_Space; U+200B is not white space and is refused as an invisible code point. The text is trimmed first, whatever its length: a text of only white space clears the name, and white space around a name does not count. A trimmed text of more than 1024 bytes in UTF-8 SHALL be refused before it is normalized: normalizing a long run of combining marks takes time that grows with the square of its length. This refuses nothing the other rules accept: a code point of a name has at most 12 bytes when it is written in parts, so 80 of them have at most 960.
 
 No executable check: that the refusal of a trimmed text of more than 1024 bytes happens before the normalization. The result is the same with or without that order, since such a text has more than 80 code points; only the time differs, and a test of time would depend on the machine.
 
@@ -82,7 +82,7 @@ The rules are applied to the stored form (trimmed, normalization form C). The ru
 - The only spaces of the stored form are U+0020 and U+3000.
 - The skeleton does not contain `://`, `@`, `\`, `"`, or a slash (`/`, U+2044 or U+2215).
 - The skeleton does not contain the form of an identifier of a connection, `vpn_` followed by sixteen hexadecimal digits, in upper or lower case: a name that reads as an identifier could be passed on as one. It is looked for code point by code point, like every other rule: a code point that joins the following letter into one character as a person sees it does not hide the identifier.
-- Neither reading has a dot or a colon that stands between two characters out of the letters, the digits and `-`, and the skeleton does not contain `::`. A dot is `.`, U+3002 and every code point whose compatibility form is one of the two (wide, small, vertical, U+2024); a colon is `:` and every code point whose compatibility form is `:`. Letters and digits are those of every script: a code point that is alphabetic or has a numeric type, and a code point whose compatibility form holds one, such as a letter in parentheses. A colon is allowed when the character after it is an ideograph or kana: that is how Chinese and Japanese are written, and a port is a number. This refuses a host name, an international host name, an IPv4 and an IPv6 address and a text such as `v1.2` as they are commonly written and pasted, also in the middle of other text, with wide characters, and with digits or letters in parentheses.
+- Neither reading has a dot or a colon that stands between two characters out of the letters, the digits and `-`, and the skeleton does not contain `::`. A dot is `.`, U+3002 and every code point whose compatibility form is one of the two (wide, small, vertical, U+2024); a colon is `:` and every code point whose compatibility form is `:`. Letters and digits are those of every script: a code point that is alphabetic or has a numeric type, and a code point whose compatibility form holds one, such as a letter in parentheses. A colon is allowed when the compatibility form of the character after it holds an ideograph or kana and no ASCII letter or digit: that is how Chinese and Japanese are written, and a port is a number. This refuses a host name, an international host name, an IPv4 and an IPv6 address and a text such as `v1.2` as they are commonly written and pasted, also in the middle of other text, with wide characters, and with digits or letters in parentheses.
 - No other connection of the same state file has, as the name it shows, the same name. Two names are the same when they are equal after normalization form KC and folding of case and of wide and narrow forms; `Lab Ⅱ` and `Lab II`, and `Lab²` and `Lab2`, are therefore the same name. They are also the same when that holds after each letter of the Example of letters that look the same is replaced by the one it looks like. That list holds common letters only: two names can still look alike, and no text of this project SHALL say otherwise. Setting the name a connection already has SHALL be accepted, also when another connection shows the same name because another program wrote it.
 
 These rules stop an address as it is commonly written; they do not stop every way of writing one. A space or another sign beside a dot, a punctuation mark of another script used as a dot, a colon or a slash, and a host name of a single label all pass, and the Example below names such texts. No text of this project SHALL say that every host name or every address is refused.
@@ -170,6 +170,9 @@ A name SHALL NOT identify a connection in any command or tool: connections are a
 | U+30A8, `學院` | `工學院` on another connection | refused | nothing stored |
 | `臺大：圖書館` | none | accepted | `臺大：圖書館` |
 | `NTU:圖書館` | none | accepted | `NTU:圖書館` |
+| `臺大：`, U+FF92, U+FF72, U+FF9D (half-width kana) | none | accepted | as offered |
+| `臺大：`, U+3231, `中` (an ideograph in parentheses) | none | accepted | as offered |
+| `臺大：`, U+32C0 (its compatibility form is `1月`) | none | refused | nothing stored |
 | `臺大：8443` | none | refused | nothing stored |
 | `臺大：vpn` | none | refused | nothing stored |
 | `臺大。圖書館` | none | refused | nothing stored |
@@ -190,6 +193,7 @@ A name SHALL NOT identify a connection in any command or tool: connections are a
 | U+0391 U+0392 U+0395 U+0396 U+0397 U+0399 U+039A U+039C U+039D U+039F U+03A1 U+03A4 U+03A5 U+03A7 (Greek) | `ABEZHIKMNOPTYX` |
 | U+03B1 U+03BF U+03BD U+03C1 U+03C5 U+03B9 U+03BA (Greek) | `aovpuik` |
 | U+30ED U+30A8 U+30AB U+30BF U+30C8 U+30CF U+30CB U+30FC (katakana) | `口工力夕卜八二一` |
+| U+3078 (hiragana) | U+30D8 (katakana) |
 
 #### Scenario: The name of a connection is cleared
 

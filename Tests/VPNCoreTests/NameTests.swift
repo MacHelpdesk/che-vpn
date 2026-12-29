@@ -70,6 +70,8 @@ private let many = String(repeating: "名", count: 40)
         ("\u{41B}\u{430}\u{431}", "Lab", "\u{41B}\u{430}\u{431}"),
         // A colon before Chinese or Japanese text; not before a number or a Latin letter.
         ("臺大：圖書館", nil, "臺大：圖書館"), ("NTU:圖書館", nil, "NTU:圖書館"), ("臺大：メイン", nil, "臺大：メイン"),
+        ("臺大：\u{FF92}\u{FF72}\u{FF9D}", nil, "臺大：\u{FF92}\u{FF72}\u{FF9D}"), ("臺大：\u{3231}中", nil, "臺大：\u{3231}中"),
+        ("臺大：\u{32C0}", nil, nil), (String(repeating: "\u{16D6A}", count: 40), nil, String(repeating: "\u{16D6A}", count: 40)),
         ("臺大：8443", nil, nil), ("臺大：vpn", nil, nil), ("臺大。圖書館", nil, nil), ("臺大::圖書館", nil, nil),
         ("Lab\u{1D159}", nil, nil),
     ]
@@ -122,6 +124,7 @@ private let many = String(repeating: "名", count: 40)
         ("\u{391}\u{392}\u{395}\u{396}\u{397}\u{399}\u{39A}\u{39C}\u{39D}\u{39F}\u{3A1}\u{3A4}\u{3A5}\u{3A7}", "ABEZHIKMNOPTYX"),
         ("\u{3B1}\u{3BF}\u{3BD}\u{3C1}\u{3C5}\u{3B9}\u{3BA}", "aovpuik"),
         ("\u{30ED}\u{30A8}\u{30AB}\u{30BF}\u{30C8}\u{30CF}\u{30CB}\u{30FC}", "口工力夕卜八二一"),
+        ("\u{3078}", "\u{30D8}"),
     ] {
         #expect(others.unicodeScalars.count == letters.unicodeScalars.count)
         for (one, two) in zip(others.unicodeScalars, letters.unicodeScalars) {
@@ -129,6 +132,8 @@ private let many = String(repeating: "名", count: 40)
         }
         #expect(ProfileName.same(others, letters))
     }
+    // The same with the marks of kana.
+    #expect(ProfileName.same("\u{3079}ル", "\u{30D9}ル") && !ProfileName.same("\u{3079}", "\u{3078}"))
     // Case does not count among the letters of the other script either, and other letters stay different.
     #expect(ProfileName.same("\u{412}\u{410}\u{420}", "\u{432}\u{430}\u{440}"))
     #expect(!ProfileName.same("\u{41B}\u{430}\u{431}", "Lab") && !ProfileName.same("\u{30AA}", "\u{624D}"))
