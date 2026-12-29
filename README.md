@@ -173,13 +173,14 @@ che-vpn scope ID 192.0.2.10 198.51.100.0/24
 /usr/bin/log show --last 15m --predicate 'subsystem == "org.psychquant.che-vpn"'
 ```
 
-從最後一次連線開始看，由上往下比對，第一個符合的就是：
+只看最後一次連線的時間之後，由上往下比對，第一個符合的就是。那段時間沒有任何紀錄時，連線還沒走到授權這一步，`timeout` 來自更早的步驟，例如登入等太久。
 
 | 那一次的紀錄裡 | 表示 |
 | --- | --- |
+| 有 `sign-in program: accepted the tunnel program` | 通道程式有接上，`timeout` 來自別的步驟 |
 | 有 `sign-in program: a program connected and was not accepted, or had left` | 有程式連上，但沒有被接受。也有 `tunnel program: connected` 時是通道程式太早離開；沒有時是別的程式連上來 |
 | 有 `tunnel program: connected` | 通道程式連上了，但太晚 |
-| 有 `tunnel program: started` | 通道程式啟動了，但自己的檢查沒過，或連不到登入程式；接著那一句 `ended` 寫出是哪一項 |
+| 有 `tunnel program: started` | 通道程式啟動了，但自己的檢查沒過，或連不到登入程式；接著若有 `ended` 那一句，它寫出是哪一項；沒有就是被強制結束 |
 | 只有 `sign-in program: no tunnel program arrived in time` | 通道程式沒有啟動，例如管理者身分讀不到安裝位置的檔案 |
 
 寫進去的只有固定的英文句子，不含位址、帳號、檔案路徑或伺服器給的內容。系統自己會替每一筆加上程式的路徑與使用者編號，上面的指令不會顯示；要把紀錄交給別人時，請貼這個指令的輸出，不要給整份紀錄檔。
