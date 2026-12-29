@@ -47,7 +47,10 @@ package enum Notices {
                 throw Refusal("套件 \(pin.identity) 的原始碼不是 Package.resolved 裡的那一版。請先執行 swift package resolve 再建置。")
             }
             let found = try texts(checkout)
-            guard !found.isEmpty else { throw Refusal("套件 \(pin.identity) 裡找不到授權條款，不能產生第三方聲明。") }
+            // Its own licence: a notice does not say it, and one further down is of code of others in the package.
+            guard found.contains(where: { isLicence($0.name) }) else {
+                throw Refusal("套件 \(pin.identity) 的最上層找不到授權條款，不能產生第三方聲明。")
+            }
             parts.append(
                 String(repeating: "=", count: 78) + "\n\(pin.identity) \(pin.state.version ?? pin.state.revision)\n\(pin.location)")
             for (name, text) in found + (try texts(own.appendingPathComponent(pin.identity), all: true)) {
@@ -63,6 +66,13 @@ package enum Notices {
         return last.hasSuffix(".git") ? String(last.dropLast(4)) : last
     }
 
+    /// The licence of the package itself: a file at the top, or in a directory for licences there.
+    static func isLicence(_ path: String) -> Bool {
+        let parts = path.split(separator: "/").map(String.init)
+        return parts.count == 1 ? !parts[0].lowercased().hasPrefix("notice") : parts.count == 2 && isDirectory(parts[0])
+    }
+    private static func isDirectory(_ name: String) -> Bool { name.wholeMatch(of: /licen[sc]es?/.ignoresCase()) != nil }
+
     /// The licences and notices below a directory, the ones at its top first.
     static func texts(_ directory: URL, all: Bool = false) throws -> [(name: String, text: String)] {
         let files = FileManager.default
@@ -74,8 +84,15 @@ package enum Notices {
                 found.skipDescendants()
                 continue
             }
-            guard found.fileAttributes?[.type] as? FileAttributeType == .typeRegular else { continue }
-            if all || name.wholeMatch(of: /(licen[sc]e|notice|copying)([-_.].*)?/.ignoresCase()) != nil { names.append(path) }
+            let kind = found.fileAttributes?[.type] as? FileAttributeType
+            guard
+                all || isDirectory(Links.name(Links.parent(path))) && kind != .typeDirectory
+                    || name.wholeMatch(of: /(licen[sc]e|notice|copying)([-_.].*)?|licen[sc]es(\.(txt|md))?/.ignoresCase()) != nil
+            else { continue }
+            if kind == .typeDirectory { continue }
+            // One that leads elsewhere is not followed, and not left out either.
+            guard kind == .typeRegular else { throw Refusal("\(directory.lastPathComponent)/\(path) 不是一般的檔案，無法收錄。") }
+            names.append(path)
         }
         let depth = { (path: String) in path.split(separator: "/").count }
         return try names.sorted { (depth($0), $0) < (depth($1), $1) }.map { path in

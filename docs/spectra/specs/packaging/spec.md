@@ -8,7 +8,7 @@ How the programs of Che VPN are put together, checked and installed on this Mac,
 
 ### Requirement: The layout is built and installed by a program of this repository
 
-`che-vpn-package stage` SHALL put the program `che-vpn` beside the application `Che VPN.app`, which holds `che-vpn-login`, `che-vpn-tunnel` the text of the licence and the notices of the packages, sign each under its own name for this Mac, check the layout, and keep it as `.build/che-vpn-build-` followed by sixteen hexadecimal digits of a digest over the names and contents, to which `.build/package` leads. It SHALL refuse programs that are older than one of their sources, and SHALL refuse when a module of a program has no source file to compare with. `stage --install` SHALL copy the layout to `~/.local/libexec`, and make the link `~/.local/libexec/che-vpn` to it and the link `~/.local/bin/che-vpn` to the program in it. The home directory SHALL be written into the links as the launcher of the plugin reads it; without an absolute home directory other than `/` nothing SHALL be installed. A file SHALL never be replaced by a link, and a link only when it was made by an installation of Che VPN: the link of the version leads to `che-vpn-build-` and exactly sixteen hexadecimal digits in `~/.local/libexec`, the link of the command to the program behind the link of the version. `check` SHALL look at the directory it is given and work in every directory; `stage` and the steps of a release that use the sources or `.build` SHALL refuse when the current directory is not that of the sources.
+`che-vpn-package stage` SHALL put the program `che-vpn` beside the application `Che VPN.app`, which holds `che-vpn-login`, `che-vpn-tunnel`, the text of the licence and the notices of the packages, sign each under its own name for this Mac, check the layout, and keep it as `.build/che-vpn-build-` followed by sixteen hexadecimal digits of a digest over the names and contents, to which `.build/package` leads. It SHALL refuse programs that are older than one of their sources, and SHALL refuse when a module of a program has no source file to compare with. `stage --install` SHALL copy the layout to `~/.local/libexec`, and make the link `~/.local/libexec/che-vpn` to it and the link `~/.local/bin/che-vpn` to the program in it. The home directory SHALL be written into the links as the launcher of the plugin reads it; without an absolute home directory other than `/` nothing SHALL be installed. A file SHALL never be replaced by a link, and a link only when it was made by an installation of Che VPN: the link of the version leads to `che-vpn-build-` and exactly sixteen hexadecimal digits in `~/.local/libexec`, the link of the command to the program behind the link of the version. `check` SHALL look at the directory it is given and work in every directory; `stage` and the steps of a release that use the sources or `.build` SHALL refuse when the current directory is not that of the sources.
 
 #### Scenario: The programs are staged and installed
 
@@ -126,18 +126,6 @@ How the programs of Che VPN are put together, checked and installed on this Mac,
 | `release-verify missing.zip 0.4.0` | the archive cannot be read |
 | `check . --products x` | the usage: `check` takes one directory |
 
-
-<!-- @trace
-source: idd-46-notices-of-the-packages
-updated: 2026-12-29
-code:
-  - CHANGELOG.md
-  - README.md
-  - Sources/Packaging/Layout.swift
-  - Sources/Packaging/Notices.swift
-  - Tests/PackagingTests/PackagingTests.swift
--->
-
 ---
 ### Requirement: Only the login program reads the keychain
 
@@ -158,7 +146,7 @@ Of the sources of Che VPN, only those of `che-vpn-login` SHALL use the keychain.
 ---
 ### Requirement: A release is an archive the launcher accepts
 
-`che-vpn-package release-sign` SHALL refuse programs that are not built for both arm64 and x86_64 before it signs anything, SHALL sign the three programs with the Developer ID of the publisher, each under the name the launcher asks for, with the hardened runtime and a time stamp, and SHALL send nothing away apart from the request for the time stamp. With the identity `-` it signs for this Mac only, so that the step can be tried without the certificate; the steps that follow SHALL refuse such a layout. `release-notarize` SHALL take a copy of the archive that no other step can reach, unpack it and check that the publisher signed each program in it, and only then send this same copy to the notary service; it SHALL stop unless the answer is that it was accepted. `release-finish` SHALL attach the ticket to the application, pack the layout again as `che-vpn-<version>-macos.zip` with `che-vpn` and `Che VPN.app` at its top, and SHALL check that archive as it will be downloaded: its names, that it holds only files and directories, its version, the requirement of the launcher for each program and the notarization of `che-vpn` and of the application, and only then the layout, for which the programs are run. The ticket of `che-vpn` cannot be attached and can be missing at Apple for some minutes after the answer: when the notarization cannot be found, `release-finish` SHALL say so once and look again every 30 seconds, for at most 15 minutes, before it refuses. `release-verify` SHALL NOT wait. Only an archive that passed SHALL come into `.build/dist`, together with a file `.sha256` that holds its SHA-256 and its name; when the check fails, or the archive cannot take its place there, that directory SHALL hold what it held before; when the sum cannot follow, the archive SHALL be taken away again, and the message SHALL say so when that is not possible either. Nothing that is there SHALL be exchanged: when something has the name of the archive or of its sum already, `release-finish` SHALL refuse before it does anything and name it. So at no moment does a sum lie beside an archive it does not belong to. `release-verify` SHALL do the same check on an archive and a version that it is given; it needs the network, but no certificate. Only one of the three commands SHALL work at a time in a project, because they share a directory; a second one SHALL refuse. The value of an option SHALL be taken as a value also when it looks like an option. The values the maintainer gives to make SHALL reach these commands as they are: neither make nor the shell SHALL read a quote, a `$` or a backquote in them.
+`che-vpn-package release-sign` SHALL refuse programs that are not built for both arm64 and x86_64 before it signs anything, SHALL sign the three programs with the Developer ID of the publisher, each under the name the launcher asks for, with the hardened runtime and a time stamp, and SHALL send nothing away apart from the request for the time stamp. With the identity `-` it signs for this Mac only, so that the step can be tried without the certificate; the steps that follow SHALL refuse such a layout. `release-notarize` SHALL take a copy of the archive that no other step can reach, unpack it and check that the publisher signed each program in it, and only then send this same copy to the notary service; it SHALL stop unless the answer is that it was accepted. `release-finish` SHALL attach the ticket to the application, pack the layout again as `che-vpn-<version>-macos.zip` with `che-vpn` and `Che VPN.app` at its top, and SHALL check that archive as it will be downloaded: its names, that it holds only files and directories, its version, the requirement of the launcher for each program and the notarization of `che-vpn` and of the application, and only then the layout, for which the programs are run. The ticket of `che-vpn` cannot be attached and can be missing at Apple for some minutes after the answer: when the notarization cannot be found, `release-finish` SHALL say so once, with what codesign said, and look again after every 30 seconds, until 15 minutes have passed since the first lookup, before it refuses. The time of the lookups counts. `release-verify` SHALL NOT wait. Only an archive that passed SHALL come into `.build/dist`, together with a file `.sha256` that holds its SHA-256 and its name; when the check fails, or the archive cannot take its place there, that directory SHALL hold what it held before; when the sum cannot follow, the archive SHALL be taken away again, and the message SHALL say so when that is not possible either. Nothing that is there SHALL be exchanged: when something has the name of the archive or of its sum already, `release-finish` SHALL refuse before it does anything and name it. So at no moment does a sum lie beside an archive it does not belong to. `release-verify` SHALL do the same check on an archive and a version that it is given; it needs the network, but no certificate. Only one of the three commands SHALL work at a time in a project, because they share a directory; a second one SHALL refuse. The value of an option SHALL be taken as a value also when it looks like an option. The values the maintainer gives to make SHALL reach these commands as they are: neither make nor the shell SHALL read a quote, a `$` or a backquote in them.
 
 No executable check: making an archive that passes needs the certificate and the account of the publisher; the maintainer does it once for each release, and `release-finish` checks the result. Checking one that is published needs neither, but the network, so it is not a test either: `release-verify` passed for the archive of version 0.4.0 on 2026-12-21. The tests stand in for the publisher and for Apple where the Examples below need an archive or an answer that is accepted.
 
@@ -271,12 +259,18 @@ No executable check: making an archive that passes needs the certificate and the
 
 ##### Example: how long the last step waits
 
-| Lookups without it | Waits of 30 seconds | Outcome |
-| ------------------ | ------------------- | ------- |
-| 0 | 0 | goes on |
-| 6 | 6 | goes on |
-| 30 | 30 | goes on |
-| 31 | 30 | refused, with what codesign said |
+| Lookups without it | Each lookup takes | Waits of 30 seconds | Outcome |
+| ------------------ | ----------------- | ------------------- | ------- |
+| 0 | no time | 0 | goes on |
+| 6 | no time | 6 | goes on |
+| 30 | no time | 30 | goes on |
+| all | no time | 30 | refused, with what codesign said |
+| all | 90 seconds | 7 | refused, with what codesign said |
+
+#### Scenario: A published archive is checked while the notarization cannot be looked up
+
+- **WHEN** `release-verify` checks an archive, and the notarization cannot be found
+- **THEN** it refuses after one lookup
 
 #### Scenario: The last step ends
 
@@ -310,12 +304,12 @@ No executable check: making an archive that passes needs the certificate and the
 ---
 ### Requirement: The layout holds the licences of the packages it is built with
 
-The application SHALL hold a file `THIRD-PARTY-NOTICES.txt` with the licences and notices of every package that `Package.resolved` pins: for each its name, its version, its address, and the unchanged text of each file in its sources whose name begins with `LICENSE`, `LICENCE`, `NOTICE` or `COPYING`, the ones at the top first. Hidden files do not count. After them come the files in `Resources/notices/` and the name of the package, for code of others that a package holds without its licence. The file SHALL be written anew for every layout, from the sources that this build has used. Packaging SHALL stop when `Package.resolved` cannot be read, when the sources of a package are not of the pinned revision, when they hold no licence, and when `Resources/notices` names a package that is not pinned. A package that no program links is named as well.
+The application SHALL hold a file `THIRD-PARTY-NOTICES.txt` with the licences and notices of every package that `Package.resolved` pins: for each its name, its version, its address, and the unchanged text of each file in its sources that is named `LICENSE`, `LICENCE`, `NOTICE` or `COPYING`, in any case, alone or followed by `-`, `_` or `.` and more, or `LICENSES`, alone or with `.txt` or `.md`, and of each file in a directory `LICENSE` or `LICENSES`, the ones at the top first. Hidden files do not count. After them come the files in `Resources/notices/` and the name of the package, for code of others that a package holds without its licence. The file SHALL be written anew for every layout, from the sources in `.build/checkouts`; that the programs were built from them is not checked. Packaging SHALL stop when `Package.resolved` cannot be read, when the sources of a package are not of the pinned revision, when they hold no licence of the package itself, which is a licence at their top or in a directory for licences there, when one of these files is not a regular file, and when `Resources/notices` names a package that is not pinned. A package that no program links is named as well.
 
 #### Scenario: The notices are written
 
-- **WHEN** two packages are pinned, and their sources and `Resources/notices` hold the files of the Example
-- **THEN** the notices name both packages, in the order of their names, with the files of the Example in this order
+- **WHEN** three packages are pinned, and their sources and `Resources/notices` hold the files of the Example
+- **THEN** the notices name the packages, in the order of their names, with the files of the Example in this order
 
 ##### Example: what the notices hold
 
@@ -323,6 +317,7 @@ The application SHALL hold a file `THIRD-PARTY-NOTICES.txt` with the licences an
 | ------- | ---------------------------------- | ------------------ |
 | alpha | `Licence-MIT` | `Sources/licenses.swift`, `.hidden/LICENSE` |
 | beta | `LICENSE.txt`, `NOTICE.txt`, `Sources/C/LICENSE`, and `part.txt` of `Resources/notices/beta` | `README` |
+| gamma | `LICENSES/MIT.txt` | |
 
 #### Scenario: The notices cannot be written
 
@@ -337,15 +332,7 @@ The application SHALL hold a file `THIRD-PARTY-NOTICES.txt` with the licences an
 | no sources |
 | another version |
 | no licence |
+| only a notice |
+| only the licence of code in it |
+| a link in place of the licence |
 | a text of a package that is gone |
-
-<!-- @trace
-source: idd-46-notices-of-the-packages
-updated: 2026-12-29
-code:
-  - CHANGELOG.md
-  - README.md
-  - Sources/Packaging/Layout.swift
-  - Sources/Packaging/Notices.swift
-  - Tests/PackagingTests/PackagingTests.swift
--->
