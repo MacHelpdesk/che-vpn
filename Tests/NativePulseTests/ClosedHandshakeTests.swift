@@ -126,6 +126,21 @@ private func ending(_ origin: String, within limit: Duration) async throws -> Pu
             let alert: [UInt8] = [21, 3, 3, 0, 2, 1, 0]
             _ = send($0, alert, alert.count, 0)
         }),
+        ("an error of the server", {
+            takeHello($0)
+            let alert: [UInt8] = [21, 3, 3, 0, 2, 2, 80]
+            _ = send($0, alert, alert.count, 0)
+        }),
+        ("no common version", {
+            takeHello($0)
+            let alert: [UInt8] = [21, 3, 3, 0, 2, 2, 70]
+            _ = send($0, alert, alert.count, 0)
+        }),
+        ("an answer without TLS", {
+            takeHello($0)
+            let text = Array("HTTP/1.1 503 Service Unavailable\r\n\r\n".utf8)
+            _ = send($0, text, text.count, 0)
+        }),
         ("reset", {
             takeHello($0)
             var now = linger(l_onoff: 1, l_linger: 0)
@@ -137,9 +152,10 @@ private func ending(_ origin: String, within limit: Duration) async throws -> Pu
         #expect(try await ending("https://127.0.0.1:\(try closingServer(end))/", within: .seconds(10)) == .transport, "\(name)")
     }
     // With a host name it waits. The attempt then ends at its time limit, which is a lost transport as well.
-    #expect(try await ending("https://gateway.localhost:\(try closingServer { takeHello($0) })/", within: .seconds(1)) == nil)
-    // Everything else about TLS still ends the connection.
-    for status in [errSSLXCertChainInvalid, errSSLUnknownRootCert, errSSLCertExpired, errSSLHostNameMismatch, errSSLBadCert, -1] {
+    for (name, end) in endings.dropFirst() {
+        #expect(try await ending("https://gateway.localhost:\(try closingServer(end))/", within: .milliseconds(700)) == nil, "\(name)")
+    }
+    for status in [errSSLXCertChainInvalid, errSSLUnknownRootCert, errSSLNoRootCert, errSSLCertExpired, errSSLCertNotYetValid, errSSLHostNameMismatch, errSSLBadCert] {
         #expect(TLSChannel.classify(.tls(status)) == .certificate, "\(status)")
     }
 }

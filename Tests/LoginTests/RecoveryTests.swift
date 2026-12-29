@@ -139,6 +139,18 @@ private final class Script: @unchecked Sendable {
         #expect(await script.run() as? PulseError == end, "\(attempts)")
         #expect(script.steps.last == "resume after 15", "\(attempts)")
     }
+    // The person has as long as with an attempt that gets no answer.
+    let start = ContinuousClock.now
+    await #expect(throws: PulseError.certificate) {
+        try await Tunnel.patiently(.milliseconds(300)) { () async throws -> Int in throw PulseError.certificate }
+    }
+    #expect(start.duration(to: .now) >= .milliseconds(300))
+    // Anything else is not held up.
+    let other = ContinuousClock.now
+    await #expect(throws: PulseError.transport) {
+        try await Tunnel.patiently(.seconds(60)) { () async throws -> Int in throw PulseError.transport }
+    }
+    #expect(((try? await Tunnel.patiently(.seconds(60)) { 1 }) == 1) && other.duration(to: .now) < .seconds(30))
     // Not the loss itself: nothing was tried yet.
     let first = Script(relays: [.certificate])
     #expect(await first.run() as? PulseError == .certificate)
