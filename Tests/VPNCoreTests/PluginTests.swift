@@ -1171,6 +1171,12 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         ("/dev/disk9s1 9 4 5 45% /Volumes/x", "/dev/disk9s1 on /Volumes/x (exfat, local)", false),
         // A program makes up the owners of these. Kinds that are not listed count as such.
         ("sshfs@0 9 4 5 45% /Volumes/s", "sshfs@0 on /Volumes/s (macfuse, nodev)", false),
+        // The same through NFS, from a program on this computer.
+        ("localhost:/home 9 4 5 45% /Volumes/t", "localhost:/home on /Volumes/t (nfs, nodev, nosuid)", false),
+        ("127.0.0.1:/home 9 4 5 45% /Volumes/t", "127.0.0.1:/home on /Volumes/t (nfs, nodev)", false),
+        ("fuse-t:/home 9 4 5 45% /Volumes/t", "fuse-t:/home on /Volumes/t (nfs, nodev)", false),
+        ("home 9 4 5 45% /Volumes/t", "home on /Volumes/t (nfs, nodev)", false),
+        ("localhost.example.org:/homes 9 4 5 45% /Volumes/n", "localhost.example.org:/homes on /Volumes/n (nfs, nodev)", true),
         ("/dev/disk9s1 9 4 5 45% /Volumes/v", "/dev/disk9s1 on /Volumes/v (hfs, local, noowners)", false),
         ("/dev/disk9s1 9 4 5 45% /Volumes/v", "/dev/disk9s1 on /Volumes/v (hfs, noowners, local)", false),
         ("/dev/disk9s1 9 4 5 45% /Volumes/v", "/dev/disk9s10 on /Volumes/w (apfs, local)", false),

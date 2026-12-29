@@ -37,15 +37,21 @@ package enum Links {
             && digits.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
     }
 
-    /// Makes `destination` a link to `target` in one step. A file is never replaced, and a link only when
-    /// `permitted` says that what it holds was put there by an installation of Che VPN.
-    package static func put(_ destination: String, to target: String, permitted: (String) -> Bool) throws {
+    /// Refuses when `destination` is not free for a link. A file is never replaced, and a link only when `permitted`
+    /// says that what it holds was put there by an installation of Che VPN.
+    package static func ask(_ destination: String, permitted: (String) -> Bool) throws {
         let files = FileManager.default
         if let held = try? files.destinationOfSymbolicLink(atPath: destination) {
             guard permitted(held) else { throw Refusal("保留原有連結，未覆寫 \(destination)") }
         } else if (try? files.attributesOfItem(atPath: destination)) != nil {
             throw Refusal("保留原有檔案，未覆寫 \(destination)")
         }
+    }
+
+    /// Makes `destination` a link to `target` in one step, when it is free for that.
+    package static func put(_ destination: String, to target: String, permitted: (String) -> Bool) throws {
+        let files = FileManager.default
+        try ask(destination, permitted: permitted)
         let pending = parent(destination) + "/.che-vpn-" + UUID().uuidString.lowercased()
         try files.createSymbolicLink(atPath: pending, withDestinationPath: target)
         guard rename(pending, destination) == 0 else {
@@ -79,14 +85,23 @@ package enum Installation {
         let destination = base + "/" + root.lastPathComponent
         let active = base + "/che-vpn"
         let command = home + "/.local/bin/che-vpn"
+        let ofVersion = { (held: String) in Links.isBuild(Links.name(held)) && Links.same(held, base + "/" + Links.name(held)) }
+        let ofCommand = { (held: String) in Links.same(held, active + "/che-vpn") }
+        // Both before anything is changed: else the new version would be active without its command.
+        try Links.ask(active, permitted: ofVersion)
+        try Links.ask(command, permitted: ofCommand)
         try files.createDirectory(atPath: base, withIntermediateDirectories: true)
         try files.createDirectory(atPath: home + "/.local/bin", withIntermediateDirectories: true)
-        if !files.fileExists(atPath: destination) { try files.copyItem(atPath: root.path, toPath: destination) }
-        try check(URL(fileURLWithPath: destination))
-        try Links.put(active, to: destination) {
-            Links.isBuild(Links.name($0)) && Links.same($0, base + "/" + Links.name($0))
+        if files.fileExists(atPath: destination) { try check(URL(fileURLWithPath: destination)) } else {
+            // Complete and checked before it gets the name of a version: a copy that was interrupted never has one.
+            let pending = base + "/.che-vpn-" + UUID().uuidString.lowercased()
+            defer { try? files.removeItem(atPath: pending) }
+            try files.copyItem(atPath: root.path, toPath: pending)
+            try check(URL(fileURLWithPath: pending))
+            guard rename(pending, destination) == 0 else { throw Refusal("無法放到 \(destination)") }
         }
-        try Links.put(command, to: active + "/che-vpn") { Links.same($0, active + "/che-vpn") }
+        try Links.put(active, to: destination, permitted: ofVersion)
+        try Links.put(command, to: active + "/che-vpn", permitted: ofCommand)
         return command
     }
 }

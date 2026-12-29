@@ -213,6 +213,8 @@ keeps_owners() { # path
             # Only these keep owners that this computer does not make up. On SMB, WebDAV, FAT or FUSE disks a
             # program or this computer chooses them, and others may be able to write.
             if ($0 ~ /[(,] *noowners[,)]/ || kind !~ /^(apfs|hfs|nfs|autofs)$/) ignored = 1
+            # NFS from this computer itself is a program too: that is how FUSE-T works. A server is believed.
+            if (kind == "nfs" && tolower(start) !~ /^[^:]+:/ || kind == "nfs" && tolower(start) ~ /^(localhost|127\.0\.0\.1|\[::1\]|fuse-t):/) ignored = 1
         }
         END { exit !(found && !ignored) }' <<<"$mounts"
 }
@@ -319,7 +321,7 @@ installation_is_private() {
 others_can_write() { # path
     if [ -L "$1" ] && [ ! -e "$1" ]; then fail "$1 是指向不存在位置的連結。請移除或修正它。"; fi
     say "其他帳號可以改寫 ${1} 或通往它的目錄，或裡面有連結或另一個磁碟，或所在的磁碟不記錄擁有者，所以沒有使用。"
-    say "磁碟忽略擁有者時，請用 sudo diskutil enableOwnership 加上磁碟的位置；SMB、WebDAV、AFP、FAT、exFAT 與 FUSE 的磁碟不能使用。"
+    say "磁碟忽略擁有者時，請用 sudo diskutil enableOwnership 加上磁碟的位置；SMB、WebDAV、AFP、FAT、exFAT 與 FUSE 的磁碟（包括 FUSE-T 這類由本機程式以 NFS 提供的）不能使用。"
     fail "請用 chmod go-w（安裝的版本用 chmod -R go-w）拿掉群組與其他人的寫入權限，並移除 ls -le 列出的、允許別人寫入的規則。裡面有連結時請重新安裝。"
 }
 link() { # target link

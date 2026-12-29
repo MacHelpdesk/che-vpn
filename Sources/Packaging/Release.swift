@@ -39,8 +39,12 @@ package enum Release {
     static let plain = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
 
     package static func names(in archive: URL) throws -> [String] {
-        try Tool.run("/usr/bin/zipinfo", ["-1", archive.path], environment: plain).text
-            .split(separator: "\n").map(String.init)
+        lines(try Tool.run("/usr/bin/zipinfo", ["-1", archive.path], environment: plain).text)
+    }
+    /// Each line ends with a newline. An empty one is a name as well, and one the launcher does not accept.
+    static func lines(_ text: String) -> [String] {
+        (text.hasSuffix("\n") ? text.dropLast() : text[...])
+            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     }
 
     /// True when the directory holds only files and directories: no link, and nothing else.
