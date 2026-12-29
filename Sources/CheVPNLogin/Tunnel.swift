@@ -406,14 +406,20 @@ enum Tunnel {
                 if start.duration(to: now()) >= .seconds(120) { attempts = 0 }
                 guard try change(.reconnecting) else { throw CancellationError() }
                 guard NetworkControl.withdraw(channel) else { throw Failure.configurationFailed }
+                var last = PulseError.transport
                 while true {
-                    guard attempts < 3 else { throw PulseError.transport }
+                    guard attempts < 3 else { throw last }
                     try await pause([2, 5, 15][attempts])
                     attempts += 1
                     do {
                         active = try await resume(active)
                         break
-                    } catch let failure as PulseError where lostTransport(failure) { continue }
+                    } catch let failure as PulseError where lostTransport(failure) {
+                        last = .transport
+                    } catch PulseError.certificate {
+                        // The sign-in page of a wireless network can answer in place of the gateway. Nothing was sent.
+                        last = .certificate
+                    }
                 }
                 guard try restore(active) else { throw Failure.configurationFailed }
             }

@@ -125,6 +125,25 @@ private final class Script: @unchecked Sendable {
         ])
 }
 
+// spectra-scenario: connection-recovery / An attempt meets a certificate that is not accepted / attempts with a certificate
+@Test func aCertificateThatIsNotAcceptedUsesUpOneAttempt() async {
+    // The sign-in page of a wireless network answers in place of the gateway until the person has signed in there.
+    let passing = Script(relays: [.transport, nil], resumptions: [.certificate, nil])
+    #expect(await passing.run() == nil)
+    #expect(passing.steps.suffix(3) == ["restore", "connected", "relay 1"])
+    for (attempts, end) in [
+        ([PulseError.certificate, .certificate, .certificate], PulseError.certificate),
+        ([.timeout, .transport, .certificate], .certificate), ([.certificate, .certificate, .timeout], .transport),
+    ] {
+        let script = Script(relays: [.transport], resumptions: attempts)
+        #expect(await script.run() as? PulseError == end, "\(attempts)")
+        #expect(script.steps.last == "resume after 15", "\(attempts)")
+    }
+    // Not the loss itself: nothing was tried yet.
+    let first = Script(relays: [.certificate])
+    #expect(await first.run() as? PulseError == .certificate)
+}
+
 // spectra-scenario: connection-recovery / The computer has no network when the tunnel is lost
 @Test func everyAttemptWaitsForANetwork() async {
     let script = Script(relays: [.transport, nil], resumptions: [.timeout, .transport, nil])
