@@ -204,7 +204,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
 
 /// One at a time: every test starts programs and waits for them, and tests elsewhere measure time.
 @Suite(.serialized) struct PluginTests {
-    // spec-example: claude-code-plugin / which program is started
+    // spectra-scenario: claude-code-plugin / Claude Code starts the MCP server / which program is started
+// spec-example: claude-code-plugin / which program is started
     @Test(arguments: [
         (nil, true, "0.4.0"), ("0.3.2", true, "0.4.0"), ("0.3.10", true, "0.4.0"), ("0.4.0", false, "0.4.0"),
         ("0.4.1", false, "0.4.1"), ("0.10.0", false, "0.10.0"), ("1.0.0", false, "1.0.0"),
@@ -230,7 +231,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         }
     }
 
-    // spec-example: claude-code-plugin / messages of Claude Code
+    // spectra-scenario: claude-code-plugin / Claude Code sends its first message at once / messages of Claude Code
+// spec-example: claude-code-plugin / messages of Claude Code
     @Test(arguments: [true, false]) func theMessagesOfClaudeCodeReachTheServer(installed: Bool) throws {
         let home = try Home()
         let program = "#!/bin/sh\ncase \"$1\" in --version) cat; echo che-vpn 0.4.0;; serve) cat;; esac\n"
@@ -353,7 +355,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(try FileManager.default.destinationOfSymbolicLink(atPath: home.active.path).hasSuffix("0000000000000000"))
     }
 
-    // spec-example: claude-code-plugin / the directory of the release exists already
+    // spectra-scenario: claude-code-plugin / The directory of the release is there already / the directory of the release exists already
+// spec-example: claude-code-plugin / the directory of the release exists already
     @Test(arguments: ["sound", "not signed", "program of another version", "application of another version", "others can write", "a link"])
     func anExistingDirectoryIsCheckedBeforeItIsUsed(_ state: String) throws {
         let home = try Home()
@@ -394,7 +397,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         }
     }
 
-    // spec-example: claude-code-plugin / permissions of the installed files
+    // spectra-scenario: claude-code-plugin / The archive carries permissions of its own / permissions of the installed files
+// spec-example: claude-code-plugin / permissions of the installed files
     @Test(arguments: [0o4755, 0o777, 0o666, 0o700, 0o600])
     func installedFilesCanBeChangedOnlyByTheirOwner(packed: Int) throws {
         let home = try Home()
@@ -416,7 +420,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         for directory in ["", "Che VPN.app", "Che VPN.app/Contents/MacOS"] { #expect(try mode(directory) == 0o755) }
     }
 
-    // spec-example: claude-code-plugin / identity of the programs
+    // spectra-scenario: claude-code-plugin / The signatures are checked / identity of the programs
+// spec-example: claude-code-plugin / identity of the programs
     @Test func eachProgramHasItsOwnIdentityAndIsNotarized() throws {
         let home = try Home()
         let archive = try home.archive("0.4.0")
@@ -439,7 +444,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         }
     }
 
-    // spec-example: claude-code-plugin / files that belong to someone else
+    // spectra-scenario: claude-code-plugin / Something else is in the place of a link / files that belong to someone else
+// spec-example: claude-code-plugin / files that belong to someone else
     @Test(arguments: [
         "command is a file", "command links elsewhere", "active is a directory", "active links elsewhere",
         "active links past a build directory", "active links to a name with a line break", "command is a program that is new enough",
@@ -479,7 +485,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(try files.attributesOfItem(atPath: place.path)[.systemFileNumber] as? Int == before)
     }
 
-    // spec-example: claude-code-plugin / computers it does not run on
+    // spectra-scenario: claude-code-plugin / The launcher runs where Che VPN cannot / computers it does not run on
+// spec-example: claude-code-plugin / computers it does not run on
     @Test(arguments: [
         ("system_version() { echo 14.7; }", "macOS 15"), ("user_id() { echo 0; }", "系統管理員"),
         ("wanted_version() { echo '1; rm'; }", "讀不到 plugin 的版本"), ("", "沒有設定家目錄"),
@@ -529,7 +536,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
                 == Data(contentsOf: repository.appendingPathComponent("LICENSE")))
     }
 
-    // spec-example: claude-code-plugin / what the launcher reads from outside
+    // spectra-scenario: claude-code-plugin / Somebody looks for a switch / what the launcher reads from outside
+// spec-example: claude-code-plugin / what the launcher reads from outside
     @Test func theLauncherHasNoSettingOfItsOwn() throws {
         let script = try String(contentsOf: launcher, encoding: .utf8)
             .split(separator: "\n").filter { !$0.drop { $0 == " " }.hasPrefix("#") }.joined(separator: "\n")
@@ -548,7 +556,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(script[main.lowerBound...].firstMatch(of: /\$[1-9@*]|\$\{[1-9@*]/) == nil)
     }
 
-    // spec-example: claude-code-plugin / settings of the person that change the tools
+    // spectra-scenario: claude-code-plugin / The person has settings that change the tools / settings of the person that change the tools
+// spec-example: claude-code-plugin / settings of the person that change the tools
     @Test(arguments: [
         ["GREP_OPTIONS": "-x"], ["GREP_OPTIONS": "-v"], ["UNZIP": "-j"], ["UNZIPOPT": "-j"],
         ["PERL5OPT": "-Mnothing"],
@@ -624,7 +633,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(result.status == 0, "\(result.messages)")
     }
 
-    // spec-example: claude-code-plugin / the download
+    // spectra-scenario: claude-code-plugin / The release is downloaded / the download
+// spec-example: claude-code-plugin / the download
     @Test func theReleaseIsFetchedOverHTTPSFromThisRepository() throws {
         let home = try Home()
         let archive = try home.archive("0.5.0")
@@ -648,7 +658,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(arguments.contains("--fail"))
     }
 
-    // spec-example: claude-code-plugin / an installation is interrupted
+    // spectra-scenario: claude-code-plugin / The installation is interrupted / an installation is interrupted
+// spec-example: claude-code-plugin / an installation is interrupted
     @Test(arguments: [SIGTERM, SIGINT, SIGHUP, SIGKILL])
     func anInterruptedInstallationLeavesNothingForGood(_ signal: Int32) throws {
         let home = try Home()
@@ -686,7 +697,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(home.installed.filter { $0.hasPrefix(".") } == [inUse])
     }
 
-    // spec-example: claude-code-plugin / an installation is interrupted
+    // spectra-scenario: claude-code-plugin / The installation is interrupted / an installation is interrupted
+// spec-example: claude-code-plugin / an installation is interrupted
     @Test func aSignalRightAfterTheDownloadBeganEndsItToo() throws {
         let home = try Home()
         let marker = "\(Int.random(in: 100_000...999_999))"
@@ -704,7 +716,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(home.installed.filter { $0.hasPrefix(".") }.isEmpty)
     }
 
-    // spec-example: claude-code-plugin / an installation is interrupted
+    // spectra-scenario: claude-code-plugin / The installation is interrupted / an installation is interrupted
+// spec-example: claude-code-plugin / an installation is interrupted
     @Test func aSignalWhileTheLockIsAskedForLeavesNothingWaiting() throws {
         let home = try Home()
         let archive = try home.archive("0.4.0")
@@ -733,7 +746,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(home.installed.isEmpty)
     }
 
-    // spec-example: claude-code-plugin / a check that fails after its result
+    // spectra-scenario: claude-code-plugin / A check fails after it printed its result / a check that fails after its result
+// spec-example: claude-code-plugin / a check that fails after its result
     @Test func anAccountNumberThatIsNotCertainIsNone() throws {
         // id is asked when the script is read, before the stubs: it stands in the environment here, which bash takes
         // without -p.
@@ -746,7 +760,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(result.messages.contains("無法確認使用者的帳號"), "\(result.messages)")
     }
 
-    // spec-example: claude-code-plugin / a check that fails after its result
+    // spectra-scenario: claude-code-plugin / A check fails after it printed its result / a check that fails after its result
+// spec-example: claude-code-plugin / a check that fails after its result
     @Test(arguments: ["sort", "awk", "find"]) func aCheckThatFailsAfterItsResultCountsAsFailed(_ name: String) throws {
         let home = try Home()
         try home.install("0.4.0")
@@ -814,7 +829,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(next.status == 0 && next.output == "SERVING 0.4.0\n", "\(next.messages)")
     }
 
-    // spec-example: claude-code-plugin / two launchers install at the same time
+    // spectra-scenario: claude-code-plugin / Two launchers install at the same time / two launchers install at the same time
+// spec-example: claude-code-plugin / two launchers install at the same time
     @Test(arguments: ["the same version", "a newer version"])
     func twoLaunchersLeaveOneSoundInstallation(_ other: String) throws {
         let home = try Home()
@@ -856,7 +872,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(!home.installed.contains { $0.hasPrefix(".") })
     }
 
-    // spec-example: claude-code-plugin / a newer version is there when the change is made
+    // spectra-scenario: claude-code-plugin / A newer version appears during the download / a newer version is there when the change is made
+// spec-example: claude-code-plugin / a newer version is there when the change is made
     @Test func aNewerVersionThatAppearedMeanwhileStays() throws {
         let home = try Home()
         let archive = try home.archive("0.4.0")
@@ -871,7 +888,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(home.installed == ["che-vpn", "che-vpn-build-1111111111111111"])
     }
 
-    // spec-example: claude-code-plugin / only the command is missing
+    // spectra-scenario: claude-code-plugin / Only the link of the command is missing / only the command is missing
+// spec-example: claude-code-plugin / only the command is missing
     @Test func anInstallationWithoutItsCommandIsCompletedWithoutADownload() throws {
         let home = try Home()
         try home.install("0.5.0")
@@ -881,7 +899,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(!FileManager.default.fileExists(atPath: home.url.appendingPathComponent("asked").path))
     }
 
-    // spec-example: claude-code-plugin / the last step fails
+    // spectra-scenario: claude-code-plugin / The change fails at the last step / the last step fails
+// spec-example: claude-code-plugin / the last step fails
     @Test(arguments: [true, false]) func aFailureInTheLastStepLeavesTheOldVersion(installed: Bool) throws {
         let home = try Home()
         if installed { try home.install("0.3.2") }
@@ -893,7 +912,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(links() == linked)
     }
 
-    // spec-example: claude-code-plugin / links left over
+    // spectra-scenario: claude-code-plugin / Links are left over / links left over
+// spec-example: claude-code-plugin / links left over
     @Test(arguments: ["both links", "only the link of the version, and the command cannot be linked"])
     func linksLeftOverLeadToTheNewVersion(_ left: String) throws {
         let home = try Home()
@@ -921,7 +941,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(try FileManager.default.destinationOfSymbolicLink(atPath: home.active.path) == build)
     }
 
-    // spec-example: claude-code-plugin / home directories
+    // spectra-scenario: claude-code-plugin / The path of the home directory is unusual / home directories
+// spec-example: claude-code-plugin / home directories
     @Test(arguments: ["a [b] *", "plain", "linked", "harmless rules", "links of make install",
         "ends with a line break\n", "given with .. in it"]) func theHomeDirectoryIsNotAPattern(_ name: String) throws {
         let outer = try Home()
@@ -976,7 +997,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(result.status == 0 && result.output == "SERVING 0.4.0\n", "\(result.messages)")
     }
 
-    // spec-example: claude-code-plugin / others can write what would be run
+    // spectra-scenario: claude-code-plugin / Other accounts can write what would be run / others can write what would be run
+// spec-example: claude-code-plugin / others can write what would be run
     @Test(arguments: ["0.3.2", "0.4.0", "none", "not even .local"], [
         "", ".local", ".local/bin", ".local/libexec", "the installed program", "another file beside it",
         "an access rule on the installed program", "an access rule on .local/libexec",
@@ -1158,7 +1180,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         if installed == "not even .local" { #expect(!FileManager.default.fileExists(atPath: local.path)) }
     }
 
-    // spec-example: claude-code-plugin / disks
+    // spectra-scenario: claude-code-plugin / The disk is of another kind / disks
+// spec-example: claude-code-plugin / disks
     @Test(arguments: [
         ("/dev/disk3s5 900 400 500 45% /System/Volumes/Data", "/dev/disk3s5 on /System/Volumes/Data (apfs, local)", true),
         ("map auto_home 0 0 0 100% /System/Volumes/Data/home", "map auto_home on /System/Volumes/Data/home (autofs)", true),
@@ -1340,7 +1363,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(home.installed.filter { $0.hasPrefix(".") }.isEmpty)
     }
 
-    // spec-example: claude-code-plugin / the lock cannot be taken
+    // spectra-scenario: claude-code-plugin / The lock cannot be taken / the lock cannot be taken
+// spec-example: claude-code-plugin / the lock cannot be taken
     @Test func aLockThatCannotBeTakenIsNamed() throws {
         let home = try Home()
         try home.install("0.3.2")
@@ -1351,7 +1375,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(result.messages.contains("無法鎖定") && !result.messages.contains("另一個啟動程式"), "\(result.messages)")
     }
 
-    // spec-example: claude-code-plugin / links that lead nowhere
+    // spectra-scenario: claude-code-plugin / A link leads nowhere / links that lead nowhere
+// spec-example: claude-code-plugin / links that lead nowhere
     @Test(arguments: [".local", ".local/bin", ".local/libexec"]) func aLinkThatLeadsNowhereIsNamed(_ place: String) throws {
         let home = try Home()
         let item = home.url.appendingPathComponent(place)

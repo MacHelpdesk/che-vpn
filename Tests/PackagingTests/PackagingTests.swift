@@ -98,6 +98,7 @@ private func signature(_ item: URL) throws -> String {
     try Tool.run("/usr/bin/codesign", ["--display", "--verbose=4", item.path]).messages
 }
 
+// spectra-scenario: claude-code-plugin / The path of the home directory is unusual / home directories
 // spec-example: claude-code-plugin / home directories
 @Test func makeInstallRecognisesTheLinksOfTheLauncher() throws {
     // make install keeps two slashes at the start; the launcher writes one. A link written without any is not the
