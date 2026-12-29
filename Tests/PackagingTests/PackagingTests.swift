@@ -73,7 +73,7 @@ private func markedLayout(_ scratch: Scratch, signing: Signing = .local) throws 
     try FileManager.default.removeItem(at: scratch.url.appendingPathComponent("ran"))
     return root
 }
-private func markedPrograms(_ scratch: Scratch) throws -> URL {
+private func markedPrograms(_ scratch: Scratch, for kinds: [String] = []) throws -> URL {
     let source = scratch.url.appendingPathComponent("marked.c")
     try Data(
         """
@@ -88,7 +88,7 @@ private func markedPrograms(_ scratch: Scratch) throws -> URL {
     ).write(to: source)
     let products = try scratch.directory("products")
     for program in Layout.programs.keys {
-        try Tool.run("/usr/bin/cc", ["-o", products.appendingPathComponent(program).path, source.path])
+        try Tool.run("/usr/bin/cc", kinds.flatMap { ["-arch", $0] } + ["-o", products.appendingPathComponent(program).path, source.path])
     }
     return products
 }
@@ -954,7 +954,22 @@ func theValuesOfTheMaintainerReachTheProgramAsTheyAre(value: String) throws {
     let files = FileManager.default
     let project = try project(scratch)
     let work = try scratch.directory("project/.build/release-work")
-    try Layout.assemble(project: project, products: built, into: work.appendingPathComponent("package"), signing: .local)
+    // The first step: what an earlier one left is not used, and goes away.
+    let build = project.appendingPathComponent(".build")
+    _ = try scratch.directory("project/.build/release-work-left/package")
+    _ = try scratch.directory("project/.build/release-work/old")
+    let programs = try markedPrograms(scratch, for: ["arm64", "x86_64"])
+    var place = ""
+    let made = try Release.sign(project: project, products: programs, identity: "-") {
+        place = $0.path
+        // Nothing under the fixed name before the layout has passed.
+        #expect(!files.fileExists(atPath: work.path))
+    }
+    #expect(made.path == work.path && !place.hasPrefix(work.path + "/"))
+    #expect(try files.contentsOfDirectory(atPath: work.path).sorted() == ["package", "submission.zip"])
+    #expect(try files.contentsOfDirectory(atPath: build.path).filter { $0.hasPrefix("release-work") } == ["release-work"])
+    // The last step, twice. An earlier one was killed and left its directory.
+    _ = try scratch.directory("project/.build/release-work/finish-left/package")
     var places = [String]()
     for _ in 0..<2 {
         #expect(throws: Refusal("the check")) {
@@ -963,5 +978,6 @@ func theValuesOfTheMaintainerReachTheProgramAsTheyAre(value: String) throws {
         }
     }
     #expect(Set(places).count == 2 && !places.contains(Layout.application(work.appendingPathComponent("package")).path))
-    #expect(try files.contentsOfDirectory(atPath: work.path) == ["package"])
+    #expect(!places.contains { $0.contains("finish-left") })
+    #expect(try files.contentsOfDirectory(atPath: work.path).sorted() == ["finish-left", "package", "submission.zip"])
 }
