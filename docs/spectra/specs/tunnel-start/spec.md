@@ -95,7 +95,14 @@ The tunnel program, when it is started for a connection, and the sign-in program
 
 A record SHALL be one of a fixed list of sentences. It SHALL NOT hold an address, an account, a path, a number or anything the server gave.
 
-No executable check: that a record is kept by the log of the system, and that one of a program that runs as root is. The tests see what is handed over to be written.
+The system adds the path of the program and the number of the user to each entry; the documents SHALL say so.
+
+No executable check: that the record of a program that runs as root is kept. It needs the authorization of the person; the same function writes it, and the records of the test program are read back.
+
+#### Scenario: A record is written
+
+- **WHEN** one of the programs writes a record
+- **THEN** the log of the system holds that sentence under the subsystem, at a level that is kept on the disk
 
 #### Scenario: The tunnel program did not arrive
 
