@@ -404,7 +404,7 @@ private final class Launches: @unchecked Sendable {
 
 /// A server that was started before an update opens the program of the newer version, which writes a state this one does
 /// not know. The caller gets the identifier, and a borrow whose identifier nobody gets is not kept.
-@Test(arguments: [false, true]) func aBorrowInAStateOfANewerVersionHasAnOwner(cancelled: Bool) async throws {
+@Test(arguments: [false, true]) func aBorrowInAStateOfANewerVersionHasAnOwner(launchFails: Bool) async throws {
     let bench = try Bench()
     defer { bench.remove() }
     let file = bench.folder.appendingPathComponent("state.json")
@@ -416,11 +416,11 @@ private final class Launches: @unchecked Sendable {
             session["state"] = "fromANewerVersion"
             records["session"] = session
             try JSONSerialization.data(withJSONObject: records).write(to: file)
-            if cancelled { throw CancellationError() }
+            if launchFails { throw VPNError.unavailable }
         }, network: quiet)
     let reply = await api.call("vpn_borrow", ["profile_id": .string(bench.id)]).structuredContent?.objectValue ?? [:]
     let left = try bench.store.read().session?.loan?.ids ?? []
-    if cancelled { #expect(left.isEmpty && reply["borrow_id"] == nil) } else {
+    if launchFails { #expect(left.isEmpty && reply["borrow_id"] == nil) } else {
         #expect(reply["code"] == "borrow_pending" && left.map { Value.string($0) } == [reply["borrow_id"]])
         #expect(await bench.giveBack(reply["borrow_id"])["code"] == "unavailable")
     }
