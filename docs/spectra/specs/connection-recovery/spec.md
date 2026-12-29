@@ -160,7 +160,7 @@ When the address differs, it SHALL put the new address on the interface first an
 ---
 ### Requirement: An attempt is made only with a network
 
-Before each attempt to resume the session Che VPN SHALL wait until the system reports that the computer has a network, and SHALL go on at once when it has one. The wait SHALL NOT count as an attempt. The waiting time of the attempt begins after it. When there is no network for 10 minutes, the connection SHALL end with the failure `transportError`; time in which the computer sleeps does not count. A request to disconnect SHALL end the wait.
+Before each attempt to resume the session Che VPN SHALL wait until the system reports that the computer has a network, and SHALL go on at once when it has one. The wait SHALL NOT count as an attempt. The waiting time of the attempt begins after it, and when that is over Che VPN SHALL look again and wait in the same way. An attempt during which the network goes away counts. When there is no network for 10 minutes, the connection SHALL end with the failure `transportError`; time in which the computer sleeps does not count. A request to disconnect SHALL end the wait.
 
 A network is there when the system has a route to other networks. Whether the gateway can be reached is found out by the attempt.
 
