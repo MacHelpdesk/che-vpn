@@ -13,9 +13,9 @@ package enum BundleCheck {
         let login = app.appendingPathComponent("Contents/MacOS/che-vpn-login")
         let tunnel = app.appendingPathComponent("Contents/MacOS/che-vpn-tunnel")
         for program in [cli, login, tunnel] {
-            var directory: ObjCBool = false
+            // The file itself, no link to one: its permissions are read below, and those of a link say nothing.
             try need(
-                files.fileExists(atPath: program.path, isDirectory: &directory) && !directory.boolValue
+                (try? files.attributesOfItem(atPath: program.path)[.type]) as? FileAttributeType == .typeRegular
                     && files.isExecutableFile(atPath: program.path), "缺少執行檔 \(program.lastPathComponent)")
         }
         let data = try Data(contentsOf: app.appendingPathComponent("Contents/Info.plist"))

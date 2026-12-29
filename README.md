@@ -32,6 +32,21 @@ claude plugin marketplace add MacHelpdesk/mac-helpdesk
 claude plugin install che-vpn@mac-helpdesk
 ```
 
+第一次新增連線：
+
+1. 重新啟動 Claude Code。第一次啟動會下載並安裝程式，在 `/mcp` 看得到 `che-vpn` 是否已連上。
+2. 請 AI「新增一組 VPN」，在本機跳出的視窗貼上服務單位提供的 HTTPS 入口；或在終端機執行 `"$HOME/.local/bin/che-vpn" add`。
+3. 之後從「列出 VPN，幫我連第一組」開始，與上面 Codex 的第 2 到 5 步相同。
+
+升級：
+
+```sh
+claude plugin marketplace update mac-helpdesk
+claude plugin update che-vpn@mac-helpdesk
+```
+
+再重新啟動 Claude Code，plugin 會在啟動時安裝新版的程式。已經連線的程序會繼續使用啟動時的版本。
+
 0.4.0 是從 `psychquant-claude-plugins` 安裝的。換到新的來源時，先移除舊的再安裝。程式、連線設定與已存的帳密都不受影響：
 
 ```sh
@@ -51,7 +66,7 @@ plugin 啟動時會看 `~/.local/bin/che-vpn` 的版本：
 - 與 plugin 相同或更新：直接使用，不下載任何東西。
 - 沒有安裝，或比 plugin 舊：從 GitHub 下載同一版的發布檔，確認 Developer ID 簽章、三個程式的身分與 Apple 公證，通過才安裝到 `~/.local/libexec` 並啟動。
 - 任何一步失敗就停下並寫出原因，不會改用舊版，也不會覆寫不是 Che VPN 建立的檔案。原因可以在 Claude Code 的 `/mcp` 看到。
-- 家目錄、`~/.local` 裡相關的目錄或程式若有其他帳號能改寫，也會停下，連已安裝的版本都不啟動。若你的終端機把 `umask` 設成 `002`，`make install` 裝出來的檔案群組可以改寫，就會遇到；用 `chmod go-w ~/.local ~/.local/bin ~/.local/libexec` 與 `chmod -R go-w ~/.local/libexec/che-vpn-build-*` 修正。家目錄在外接磁碟上時，若那個磁碟設成忽略擁有者，也會停下；用 `sudo diskutil enableOwnership` 加上磁碟的位置修正。家目錄在 SMB、WebDAV、AFP、FAT、exFAT 或 FUSE 的磁碟上時不能使用：那類磁碟的擁有者與權限是這台電腦或某個程式編出來的，看不出實際上誰能改寫。
+- 家目錄、`~/.local` 裡相關的目錄或程式若有其他帳號能改寫，也會停下，連已安裝的版本都不啟動。若你的終端機把 `umask` 設成 `002`，`make install` 裝出來的檔案群組可以改寫，就會遇到；用 `chmod go-w ~/.local ~/.local/bin ~/.local/libexec` 與 `chmod -R go-w ~/.local/libexec/che-vpn-build-*` 修正。家目錄在外接磁碟上時，若那個磁碟設成忽略擁有者，也會停下；用 `sudo diskutil enableOwnership` 加上磁碟的位置修正。家目錄在 SMB、WebDAV、AFP、FAT、exFAT 或 FUSE 的磁碟上時不能使用（FUSE-T 這類由本機程式以 NFS 提供的也算）：那類磁碟的擁有者與權限是這台電腦或某個程式編出來的，看不出實際上誰能改寫。家目錄在別台伺服器的 NFS 上時可以使用，擁有者與權限以伺服器說的為準。
 
 第一次下載可能比 Claude Code 等待 MCP 伺服器啟動的時間久。被中斷的下載不會接續，所以遇到時請用 `MCP_TIMEOUT` 放寬時間再啟動一次，例如 `MCP_TIMEOUT=120000 claude`。
 
@@ -234,7 +249,7 @@ CHE_VPN_PRODUCTS=.build/package swift test --filter ServeTests
 
 最後一行對 `.build/package` 裡打包好的 `che-vpn` 再跑一次 MCP 與終端機指令的測試。測試使用合成資料、暫時的家目錄與本機通訊，不讀你的連線設定，不會登入 VPN 或取用真實密碼。詳見 [安全與儲存設計](docs/security.md)。
 
-先中斷現有連線。若要保留程式但停用 AI 操作，Codex 執行 `codex mcp remove che-vpn`；Claude Code 從 `/plugin` 停用或移除（用 `--plugin-dir` 載入的，啟動時不加它）。兩者都會留下程式與設定。移除前可先用 `che-vpn remove ID` 清除各組設定，並在「鑰匙圈存取」處理不再需要的項目。程式位於 `~/.local/libexec/che-vpn-build-*`，由 `~/.local/libexec/che-vpn` 及 `~/.local/bin/che-vpn` 連結。Claude Code 的 plugin 另外留下空的鎖檔 `~/.local/libexec/.che-vpn-install.lock`；下載被強制中斷時，還可能留下 `~/.local/libexec/.che-vpn-download.*`。只刪除這些專屬項目。
+先中斷現有連線。若要保留程式但停用 AI 操作，Codex 執行 `codex mcp remove che-vpn`；Claude Code 執行 `claude plugin disable che-vpn@mac-helpdesk` 停用，或 `claude plugin uninstall che-vpn@mac-helpdesk` 移除，再重新啟動（用 `--plugin-dir` 載入的，啟動時不加它）。兩者都會留下程式與設定。移除前可先用 `che-vpn remove ID` 清除各組設定，並在「鑰匙圈存取」處理不再需要的項目。程式位於 `~/.local/libexec/che-vpn-build-*`，由 `~/.local/libexec/che-vpn` 及 `~/.local/bin/che-vpn` 連結。Claude Code 的 plugin 另外留下空的鎖檔 `~/.local/libexec/.che-vpn-install.lock`；下載被強制中斷時，還可能留下 `~/.local/libexec/.che-vpn-download.*`；`make install` 被強制中斷時，可能留下 `~/.local/libexec/.che-vpn-` 加一串識別碼的資料夾，一小時後再安裝時會清掉。只刪除這些專屬項目。
 
 ## 發版（維護者）
 

@@ -98,6 +98,7 @@ private func signature(_ item: URL) throws -> String {
     try Tool.run("/usr/bin/codesign", ["--display", "--verbose=4", item.path]).messages
 }
 
+// spectra-scenario: claude-code-plugin / The path of the home directory is unusual / home directories
 // spec-example: claude-code-plugin / home directories
 @Test func makeInstallRecognisesTheLinksOfTheLauncher() throws {
     // make install keeps two slashes at the start; the launcher writes one. A link written without any is not the
@@ -247,6 +248,65 @@ func theHomeDirectoryIsWrittenAsTheLauncherReadsIt(given: String, written: Strin
             == expected + "/.local/libexec/che-vpn/che-vpn")
 }
 
+// spectra-scenario: packaging / An installation is refused on the way
+// spectra-scenario: packaging / An installation is refused on the way / what a refused installation leaves
+@Test(arguments: [
+    "the place of the command holds a file", "the copy does not pass the check", "nothing can be written where the command goes",
+])
+func aRefusedInstallationChangesNothing(reason: String) throws {
+    let scratch = try Scratch()
+    let files = FileManager.default
+    let old = try scratch.directory(".local/libexec/che-vpn-build-1111111111111111")
+    let home = scratch.url.path
+    let active = home + "/.local/libexec/che-vpn"
+    try files.createSymbolicLink(atPath: active, withDestinationPath: old.path)
+    let command = try scratch.directory(".local/bin").appendingPathComponent("che-vpn")
+    let shut = reason.contains("written")
+    if reason.contains("file") {
+        try Data("mine".utf8).write(to: command)
+    } else if !shut {
+        try files.createSymbolicLink(atPath: command.path, withDestinationPath: active + "/che-vpn")
+    }
+    let folder = command.deletingLastPathComponent().path
+    if shut { try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder) }
+    defer { try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder) }
+    let root = try scratch.directory("build/che-vpn-build-2222222222222222")
+    try Data("x".utf8).write(to: root.appendingPathComponent("che-vpn"))
+    let before = try files.subpathsOfDirectory(atPath: home + "/.local").sorted()
+    #expect(throws: (any Error).self) {
+        try Installation.install(root, home: home) { copy in
+            // Not in the place of a version yet.
+            #expect(copy.path != home + "/.local/libexec/" + root.lastPathComponent && !reason.contains("file"))
+            if !shut { throw Refusal("the check") }
+        }
+    }
+    // Only the copy of the new version can be there more. Nothing leads to it.
+    #expect(
+        try files.subpathsOfDirectory(atPath: home + "/.local").filter { !$0.contains(root.lastPathComponent) }.sorted() == before)
+    #expect(try files.destinationOfSymbolicLink(atPath: active) == old.path)
+}
+
+/// An installation that was ended by force leaves its copy. A later one removes it, and nothing else.
+@Test func theCopyOfAnInterruptedInstallationIsRemovedLater() throws {
+    let scratch = try Scratch()
+    let old = ".che-vpn-" + UUID().uuidString.lowercased()
+    for name in [old, ".che-vpn-download.1.abc", ".che-vpn-mine", "che-vpn-build-1111111111111111"] { _ = try scratch.directory(name) }
+    Installation.removeLeftovers(scratch.url.path)
+    #expect(scratch.remains(old))
+    // The copy of a layout that was built long ago is not old itself: another installation leaves it alone.
+    let source = try scratch.directory("source/che-vpn-build-2222222222222222")
+    try FileManager.default.setAttributes([.creationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: source.path)
+    try Installation.install(source, home: scratch.url.appendingPathComponent("home").path) { copy in
+        Installation.removeLeftovers(scratch.url.appendingPathComponent("home/.local/libexec").path)
+        #expect(FileManager.default.fileExists(atPath: copy.path))
+    }
+    for name in ["source", "home"] { try FileManager.default.removeItem(at: scratch.url.appendingPathComponent(name)) }
+    Installation.removeLeftovers(scratch.url.path, before: Date(timeIntervalSinceNow: 60))
+    #expect(
+        try FileManager.default.contentsOfDirectory(atPath: scratch.url.path).sorted()
+            == [".che-vpn-download.1.abc", ".che-vpn-mine", "che-vpn-build-1111111111111111"])
+}
+
 // spectra-scenario: packaging / Something is in the place of a link
 // spectra-scenario: packaging / Something is in the place of a link / links that are replaced
 // spec-example: packaging / links that are replaced
@@ -355,6 +415,7 @@ func aLinkIsReplacedOnlyWhenItBelongsToAnInstallation(place: String, before: Str
 }
 
 private let archives: [([String], Bool)] = [
+    (["che-vpn", ""], false),
     (["che-vpn", "Che VPN.app/", "Che VPN.app/Contents/Info.plist", "Che VPN.app/Contents/_CodeSignature/CodeResources"], true),
     (["che-vpn"], true),
     ([], false),
@@ -374,6 +435,12 @@ private let archives: [([String], Bool)] = [
 @Test(arguments: archives)
 func onlyTheNamesTheLauncherAcceptsAreInARelease(names: [String], accepted: Bool) {
     #expect(Release.accepted(names: names) == accepted)
+}
+
+/// The lines of zipinfo as the launcher reads them: an empty one is a name, and one it does not accept.
+@Test func anEmptyNameIsAName() {
+    #expect(Release.lines("che-vpn\nChe VPN.app/\n") == ["che-vpn", "Che VPN.app/"])
+    #expect(!Release.accepted(names: Release.lines("che-vpn\n\n")) && !Release.accepted(names: Release.lines("")))
 }
 
 // spectra-scenario: packaging / The check uses the words of the launcher / what the launcher asks of a release
@@ -844,4 +911,12 @@ func theValuesOfTheMaintainerReachTheProgramAsTheyAre(value: String) throws {
     #expect(try sign("--products", built.path, "--identity", "--products") == found)
     // And the other way round: the programs are looked for in a directory with the name of an option.
     #expect(try sign("--products", "--identity", "--identity", "-").contains("/--identity/che-vpn"))
+}
+
+/// The permissions of a link say nothing about the program behind it.
+@Test func aLinkIsNoProgramOfTheLayout() throws {
+    let scratch = try Scratch()
+    let root = try scratch.directory("package")
+    try FileManager.default.createSymbolicLink(atPath: root.path + "/che-vpn", withDestinationPath: "/usr/bin/true")
+    #expect(throws: Refusal("版面檢查沒有通過：缺少執行檔 che-vpn")) { try BundleCheck.run(root) }
 }
