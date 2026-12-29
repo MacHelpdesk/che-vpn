@@ -66,10 +66,11 @@ package enum Notices {
         return last.hasSuffix(".git") ? String(last.dropLast(4)) : last
     }
 
-    /// The licence of the package itself: a file at the top, or in a directory for licences there.
+    /// The licence of the package itself: at the top, or in a directory for licences there.
     static func isLicence(_ path: String) -> Bool {
         let parts = path.split(separator: "/").map(String.init)
-        return parts.count == 1 ? !parts[0].lowercased().hasPrefix("notice") : parts.count == 2 && isDirectory(parts[0])
+        let other = ["notice", "readme"].contains { parts[parts.count - 1].lowercased().hasPrefix($0) }
+        return !other && (parts.count == 1 || isDirectory(parts[0]))
     }
     private static func isDirectory(_ name: String) -> Bool { name.wholeMatch(of: /licen[sc]es?/.ignoresCase()) != nil }
 
@@ -86,7 +87,7 @@ package enum Notices {
             }
             let kind = found.fileAttributes?[.type] as? FileAttributeType
             guard
-                all || isDirectory(Links.name(Links.parent(path))) && kind != .typeDirectory
+                all || path.split(separator: "/").dropLast().contains(where: { isDirectory(String($0)) })
                     || name.wholeMatch(of: /(licen[sc]e|notice|copying)([-_.].*)?|licen[sc]es(\.(txt|md))?/.ignoresCase()) != nil
             else { continue }
             if kind == .typeDirectory { continue }

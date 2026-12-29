@@ -658,7 +658,7 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
         [
             "Beta": ["Sources/C/LICENSE": "inner", "LICENSE.txt": "The licence of Beta", "NOTICE.txt": "Names of Beta", "README": "no"],
             "Alpha": ["Licence-MIT": "The licence of Alpha", "Sources/licenses.swift": "no", ".hidden/LICENSE": "no"],
-            "Gamma": ["LICENSES/MIT.txt": "The licence of Gamma"],
+            "Gamma": ["LICENSES/deps/z.txt": "of z", "LICENSES/MIT.txt": "The licence of Gamma"],
         ])
     let own = try scratch.directory("project/Resources/notices/beta")
     try Data("What Beta does not say".utf8).write(to: own.appendingPathComponent("part.txt"))
@@ -671,7 +671,8 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
             "\(line)\nalpha 1.2.3\nhttps://example.org/someone/Alpha.git", "--- Licence-MIT", "The licence of Alpha",
             "\(line)\nbeta 1.2.3\nhttps://example.org/someone/Beta.git", "--- LICENSE.txt", "The licence of Beta",
             "--- NOTICE.txt", "Names of Beta", "--- Sources/C/LICENSE", "inner", "--- part.txt", "What Beta does not say",
-            "\(line)\ngamma 1.2.3\nhttps://example.org/someone/Gamma.git", "--- LICENSES/MIT.txt", "The licence of Gamma\n",
+            "\(line)\ngamma 1.2.3\nhttps://example.org/someone/Gamma.git", "--- LICENSES/MIT.txt", "The licence of Gamma",
+            "--- LICENSES/deps/z.txt", "of z\n",
         ])
 }
 
@@ -679,7 +680,7 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
 // spectra-scenario: packaging / The notices cannot be written / what stops the packaging
 @Test(arguments: [
     "no pins", "no sources", "another version", "no licence", "only a notice", "only the licence of code in it",
-    "a link in place of the licence", "a text of a package that is gone",
+    "only a notice among the licences", "a link in place of the licence", "a text of a package that is gone",
 ])
 func withoutTheNoticesNothingIsPackaged(flaw: String) throws {
     let scratch = try Scratch()
@@ -689,6 +690,10 @@ func withoutTheNoticesNothingIsPackaged(flaw: String) throws {
     case "no pins": try FileManager.default.removeItem(at: project.appendingPathComponent("Package.resolved"))
     case "no sources": try FileManager.default.removeItem(at: package)
     case "another version": try Data("bbbb\n".utf8).write(to: package.appendingPathComponent(".git/HEAD"))
+    case "only a notice among the licences":
+        try FileManager.default.removeItem(at: package.appendingPathComponent("LICENSE"))
+        try FileManager.default.createDirectory(at: package.appendingPathComponent("LICENSES"), withIntermediateDirectories: true)
+        try Data("Names".utf8).write(to: package.appendingPathComponent("LICENSES/NOTICE.txt"))
     case "no licence", "only a notice", "only the licence of code in it", "a link in place of the licence":
         try FileManager.default.removeItem(at: package.appendingPathComponent("LICENSE"))
         try Data("Names".utf8).write(to: package.appendingPathComponent(flaw == "no licence" ? "README" : "NOTICE.txt"))
