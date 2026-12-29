@@ -293,7 +293,7 @@ func aRefusedInstallationChangesNothing(reason: String) throws {
     let path = "/home/\u{301}a/\u{301}b/"
     #expect(Array(Links.name(path).utf8) == Array("\u{301}b".utf8))
     #expect(Array(Links.parent(path).utf8) == Array("/home/\u{301}a".utf8))
-    #expect(Array(Installation.tidy("//home/./\u{301}a//").utf8) == Array("//home/\u{301}a".utf8))
+    #expect(Array(Installation.tidy("//house/./\u{301}a//").utf8) == Array("//house/\u{301}a".utf8))
 }
 
 /// An installation that was ended by force leaves its copy. A later one removes it, and nothing else.
@@ -307,7 +307,7 @@ func aRefusedInstallationChangesNothing(reason: String) throws {
     let source = try scratch.directory("source/che-vpn-build-2222222222222222")
     try FileManager.default.setAttributes([.creationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: source.path)
     try Installation.install(source, home: scratch.url.appendingPathComponent("home").path) { copy in
-        Installation.removeLeftovers(scratch.url.path + "/home/.local/libexec")
+        Installation.removeLeftovers(scratch.url.appendingPathComponent("home/.local/libexec").path)
         #expect(FileManager.default.fileExists(atPath: copy.path))
     }
     for name in ["source", "home"] { try FileManager.default.removeItem(at: scratch.url.appendingPathComponent(name)) }
