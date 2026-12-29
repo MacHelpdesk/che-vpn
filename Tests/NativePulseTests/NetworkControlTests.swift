@@ -273,6 +273,18 @@ private struct UncheckedBox<Value>: @unchecked Sendable {
     for code in [POSIXErrorCode.ECONNRESET, .ENOTCONN, .EPIPE] { #expect(TLSChannel.classify(.posix(code)) == .transport) }
 }
 
+// spectra-scenario: connection-recovery / The network settings have many routes
+@Test func aRequestHasAsMuchTimeAsTheSetUp() throws {
+    // The other side answers late. Without a limit of its own the call would wait for the 60 seconds of the set-up.
+    #expect(NetworkControl.patience == .seconds(60))
+    var pair: [Int32] = [-1, -1]
+    try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+    defer { for fd in pair { close(fd) } }
+    let start = ContinuousClock.now
+    #expect(!NetworkControl.withdraw(pair[0], within: .milliseconds(200)))
+    #expect(start.duration(to: .now) >= .milliseconds(200))
+}
+
 /// The answer to a request that took longer than the sign-in program waited.
 @Test func aLateAnswerIsNotTakenForTheEnd() throws {
     var pair: [Int32] = [-1, -1]

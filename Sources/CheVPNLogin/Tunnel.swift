@@ -326,7 +326,7 @@ enum Tunnel {
     }
 
     private static func configure(_ channel: Int32, plan: AppliedPlan) throws -> Int32 {
-        var timeout = timeval(tv_sec: 60, tv_usec: 0)
+        var timeout = timeval(tv_sec: Int(NetworkControl.patience.components.seconds), tv_usec: 0)
         guard setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0
         else {
             throw Failure.helperUnavailable
