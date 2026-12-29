@@ -74,7 +74,7 @@ final class TemporaryHome: Sendable {
 final class Serving: @unchecked Sendable {
     /// Kept: its settings are there as long as the server runs.
     private let home: TemporaryHome
-    private let process = Process()
+    let process = Process()
     private let input = Pipe()
     private let output = Pipe()
     private let said: URL

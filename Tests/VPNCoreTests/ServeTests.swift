@@ -64,6 +64,45 @@ private let program = products.appendingPathComponent("che-vpn")
     #expect(invalid.status != 0 && !(invalid.out + invalid.err).contains("MUST_NOT_ECHO"))
 }
 
+// spectra-scenario: mcp-tools / A client speaks one of the versions / how a client of each version asks
+@Test func aClientOfTheVersionWithoutAHandshakeIsAnswered() throws {
+    let home = try TemporaryHome()
+    let profile = try home.add(program, "https://vpn.example.org/portal")
+    let server = try Serving(program, in: home)
+    let version = "2026-07-28"
+    let about: [String: Any] = [
+        "io.modelcontextprotocol/protocolVersion": version,
+        "io.modelcontextprotocol/clientInfo": ["name": "che-vpn-test", "version": "1"],
+        "io.modelcontextprotocol/clientCapabilities": [String: Any](),
+    ]
+    let found = try server.request("server/discover", ["_meta": about], id: 1)
+    let versions = try #require(found["supportedVersions"] as? [String])
+    #expect(versions.contains(version), "\(versions)")
+    let tools = try #require(try server.request("tools/list", ["_meta": about], id: 2)["tools"] as? [[String: Any]])
+    #expect(tools.count == 19)
+    let list = try server.request("tools/call", ["name": "vpn_list", "arguments": [String: Any](), "_meta": about], id: 3)
+    let fields = try #require(list["structuredContent"] as? [String: Any])
+    #expect((fields["profiles"] as? [[String: Any]])?.compactMap { $0["id"] as? String } == [profile])
+
+    // Nothing is asked now: the server sleeps. Looking for input every 10 milliseconds would be 100 times in a second.
+    func wakeUps() throws -> UInt64 {
+        var usage = rusage_info_v4()
+        let read = withUnsafeMutablePointer(to: &usage) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(server.process.processIdentifier, RUSAGE_INFO_V4, $0)
+            }
+        }
+        try #require(read == 0)
+        return usage.ri_pkg_idle_wkups + usage.ri_interrupt_wkups
+    }
+    usleep(300_000)
+    let before = try wakeUps()
+    sleep(1)
+    let after = try wakeUps()
+    #expect(after - before < 30, "\(after - before)")
+    #expect(try server.finish().status == 0)
+}
+
 /// A copy of the program with stand-ins beside it that cannot start a tunnel. The version check answers with the text of
 /// the file `signal`.
 private func standIns(in home: TemporaryHome) throws -> URL {
