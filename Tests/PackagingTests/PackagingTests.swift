@@ -199,6 +199,7 @@ private func signature(_ item: URL) throws -> String {
     #expect(try Tool.run(command, ["--version"]).text == version)
 }
 
+// spectra-scenario: packaging / What was put together does not work / a layout that does not pass its check
 // spec-example: packaging / a layout that does not pass its check
 @Test func whatDoesNotPassTheCheckIsNotKept() throws {
     let scratch = try Scratch()
@@ -394,6 +395,7 @@ func onlyTheNamesTheLauncherAcceptsAreInARelease(names: [String], accepted: Bool
     for name in [Identity.cli, Identity.login, Identity.tunnel] { #expect(verify.contains(name)) }
 }
 
+// spectra-scenario: packaging / The layout is checked / a layout that is not complete
 // spec-example: packaging / a layout that is not complete
 // spectra-scenario: packaging / The sources are searched for the keychain / names that are searched for
 @Test func onlyTheLoginProgramUsesTheKeychain() throws {
