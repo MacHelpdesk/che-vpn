@@ -25,13 +25,12 @@ enum LoginWindow {
         return window
     }
 
-    /// What the page is. It stays below the page while the line under it changes.
+    /// What the page is. It stays below the page while the line under it changes, and goes with the page.
     static let about = "這是 VPN 入口的網站登入，登入後由 Che VPN 建立通道，不需要另外開 Pulse Secure。"
 
     /// The row below the page.
     @MainActor
-    static func foot(hint: NSTextField, button: NSButton) -> NSStackView {
-        let about = NSTextField(wrappingLabelWithString: Self.about)
+    static func foot(about: NSTextField, hint: NSTextField, button: NSButton) -> NSStackView {
         for label in [about, hint] {
             label.textColor = .secondaryLabelColor
             label.font = .systemFont(ofSize: 12)
@@ -45,6 +44,14 @@ enum LoginWindow {
         let foot = NSStackView(views: [words, button])
         foot.spacing = 15
         return foot
+    }
+
+    /// The page is gone: the window keeps the line about what happens, and room for that.
+    @MainActor
+    static func withoutPage(_ window: NSWindow?, about: NSTextField) {
+        about.isHidden = true
+        window?.contentMinSize = NSSize(width: 460, height: 110)
+        window?.setContentSize(NSSize(width: 540, height: 110))
     }
 
     static func note(remember: Bool) -> String {

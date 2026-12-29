@@ -27,7 +27,8 @@ import Testing
 @Test func theSignInWindowSaysWhatThePageIs() throws {
     let hint = NSTextField(wrappingLabelWithString: "")
     let button = NSButton(title: "取消連線", target: nil, action: nil)
-    let foot = LoginWindow.foot(hint: hint, button: button)
+    let about = NSTextField(wrappingLabelWithString: LoginWindow.about)
+    let foot = LoginWindow.foot(about: about, hint: hint, button: button)
     func labels() -> [NSTextField] {
         func below(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(below) }
         return below(foot).compactMap { $0 as? NSTextField }
@@ -57,4 +58,17 @@ import Testing
         #expect(label.frame.height >= needed.height - 1, "\(label.stringValue)")
     }
     #expect(button.frame.width >= button.intrinsicContentSize.width && foot.frame.height < 120)
+    // It is about the page, and goes with it.
+    let window = LoginWindow.make(on: NSSize(width: 1920, height: 1055))
+    #expect(!about.isHidden)
+    LoginWindow.withoutPage(window, about: about)
+    #expect(about.isHidden && !hint.isHidden && window.contentView?.frame.size == NSSize(width: 540, height: 110))
+}
+
+// spectra-scenario: sign-in-window / The README is read
+@Test func theReadmeSaysWhatTheSignInIs() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let lines = try String(contentsOf: root.appendingPathComponent("README.md"), encoding: .utf8).split(separator: "\n")
+    #expect(lines.contains { ["Pulse 的協定", "不經過 Pulse Secure", "不需要另外開 Pulse Secure"].allSatisfy($0.contains) })
+    #expect(lines.contains { ["登入頁的顯示", "亂碼", "閘道自己的程式"].allSatisfy($0.contains) })
 }

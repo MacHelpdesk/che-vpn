@@ -56,6 +56,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var item: NSStatusItem?
     private let menuStatus = NSMenuItem(title: "等待登入", action: nil, keyEquivalent: "")
     private let location = NSTextField(labelWithString: "")
+    private let about = NSTextField(wrappingLabelWithString: LoginWindow.about)
     private let hint = NSTextField(wrappingLabelWithString: "請在網站上登入並完成驗證。帳密不會傳給 AI。")
     private let button = NSButton(title: "取消登入", target: nil, action: nil)
     private let spinner = NSProgressIndicator()
@@ -221,7 +222,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         keyButton.toolTip = "先確認網站，再由你決定是否填入。程式不會送出表單。"
         let head = NSStackView(views: [icon, location, spinner, keyButton])
         head.spacing = 9
-        let foot = LoginWindow.foot(hint: hint, button: button)
+        let foot = LoginWindow.foot(about: about, hint: hint, button: button)
         for view in [head, web, foot] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
@@ -531,8 +532,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             web.removeFromSuperview()
             webView = nil
             hint.stringValue = "網站登入已完成。閘道核准連線後，macOS 才會詢問網路設定權限。"
-            window?.contentMinSize = NSSize(width: 460, height: 110)
-            window?.setContentSize(NSSize(width: 540, height: 110))
+            LoginWindow.withoutPage(window, about: about)
             refresh()
             let (currentWorker, open) = (worker, open)
             Task.detached { [self] in
