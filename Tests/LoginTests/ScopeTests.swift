@@ -146,7 +146,7 @@ private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0, held
     let worker = try attached(store, scope: scope)
     let helper = Helper(held: held)
     let line = Line(helper, losses: losses)
-    let event = await Tunnel.run(worker, session: line, plan: plan, authorize: helper.authorize)
+    let event = await Tunnel.run(worker, session: line, plan: plan, online: {}, authorize: helper.authorize)
     let ended = await Task.detached { helper.ended() }.value
     #expect(ended)
     return (helper, line, event)
@@ -744,4 +744,6 @@ extension PulseSession {
         }, authorize: helper.authorize)
     let ended = await Task.detached { helper.ended() }.value
     #expect(ended && event == .disconnected && asked.withLock { $0 } == 2)
+    // The second look is before the first attempt, not before the second one.
+    #expect(!helper.events.contains("resume"))
 }

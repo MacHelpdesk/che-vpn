@@ -962,7 +962,7 @@ A borrow whose identifier the caller did not get SHALL NOT stay recorded, and a 
 ---
 ### Requirement: Returning disconnects only what was opened to be borrowed
 
-`vpn_return` SHALL end the borrow `borrow_id`. It SHALL disconnect only when no other borrow of the session is left, the session is in use, and the session is marked as opened to be borrowed. In every other case it SHALL leave the connection as it is. `vpn_connect` and `vpn_reconnect` for a connection whose session is in use SHALL take that mark away and keep the borrows. A `borrow_id` that no session holds SHALL be answered with `borrow_gone`, which is not an error, and no file SHALL be written.
+`vpn_return` SHALL end the borrow `borrow_id`, except while the state of the session is one this version does not know: then it SHALL be answered with `unavailable` and change nothing. It SHALL disconnect only when no other borrow of the session is left, the session is in use, and the session is marked as opened to be borrowed. In every other case it SHALL leave the connection as it is. `vpn_connect` and `vpn_reconnect` for a connection whose session is in use SHALL take that mark away and keep the borrows. A `borrow_id` that no session holds SHALL be answered with `borrow_gone`, which is not an error, and no file SHALL be written.
 
 #### Scenario: A borrow is returned
 
