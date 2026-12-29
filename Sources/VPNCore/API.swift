@@ -73,10 +73,12 @@ extension Failure {
         }
     }
 
+    /// The message of a failure that can come both before and after the connection was there does not say which it was:
+    /// the title does.
     package var message: String {
         switch self {
         case .additionalAuthentication: "閘道要求額外的身分驗證，這個版本無法完成。"
-        case .networkCleanup: "連線已結束，但沒有收到網路設定還原的確認。"
+        case .networkCleanup: "沒有收到網路設定還原的確認。"
         case .workerStopped: "連線程式意外結束，請確認本機網路。"
         case .launchFailed, .helperUnavailable: "無法啟動連線程式，請確認已完整安裝 Che VPN。"
         case .notAuthorized: "未取得 macOS 網路設定授權。"
@@ -88,11 +90,11 @@ extension Failure {
         case .sessionRejected: "Che VPN 未能使用這次登入建立通道，沒有收到可判讀的 HTTP 狀態。"
         case .deviceNegotiation: "閘道在 Network Connect 裝置交握階段回報錯誤。請確認用戶端相容性。"
         case .loginExpired: "閘道未接受這次登入或登入已到期，請重新驗證。"
-        case .pulseNegotiation: "Che VPN 未能完成 Pulse 協定版本交握，沒有建立 VPN 通道。"
+        case .pulseNegotiation: "Che VPN 未能完成 Pulse 協定版本交握。"
         case .hostCheckRequired: "閘道要求裝置檢查，本版無法完成，已停止。"
         case .unsupportedGateway: "閘道未提供可用的 VPN 通道，請確認服務支援第三方用戶端。"
-        case .gatewayRedirect: "閘道將 VPN 要求重新導向登入頁面或另一個入口，沒有建立 VPN 通道。"
-        case .protocolMismatch: "Che VPN 無法解讀閘道的回覆，沒有建立 VPN 通道。"
+        case .gatewayRedirect: "閘道將 VPN 要求重新導向登入頁面或另一個入口。"
+        case .protocolMismatch: "Che VPN 無法解讀閘道的回覆。"
         case .tunnelRejected: "閘道未建立 VPN 通道，請確認服務支援 Network Connect 及目前的驗證方式。"
         case .configurationFailed: "無法確認虛擬網路介面已完成設定。"
         case .certificateInvalid: "伺服器憑證驗證失敗，連線已停止。"

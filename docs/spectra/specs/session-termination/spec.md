@@ -144,7 +144,11 @@ code:
 
 The title of the failure dialog SHALL state that the connection has ended when the session had been established, and that the connection could not be completed when it had not, whatever the failure code is. A session had been established when its data transfer had begun, which is when its state became `connected`: a failure while data was being transferred, while the session was being resumed, or of the clean-up after that. A failure of any earlier step (the sign-in, the request for the network settings, the authorization, the set-up of the interface), and a failed clean-up when no transfer had begun, is one of a session that had not been established.
 
-When the person asked to disconnect a session that had not been established, what ends it after that SHALL NOT be reported as a failure: the session is disconnected, and there is no dialog. Network settings that were not restored SHALL be reported also then.
+When the person asked to disconnect a session that had not been established, what ends it after that SHALL NOT be reported as a failure: the session is disconnected, and there is no dialog. A failure after which network settings may be left SHALL be reported also then: `networkCleanup`, and `configurationFailed`, with which the tunnel program did not confirm the set-up. The look at what the person asked and the record SHALL be one step.
+
+The message of a failure code that can come both before and after the connection was there SHALL NOT say whether it was there: the title does.
+
+Known limitation: what the gateway sends while the person is asked for the authorization is read when the data transfer begins. An end of the session that was sent then counts as one of an established session.
 
 #### Scenario: The failure dialog is shown
 
@@ -170,6 +174,15 @@ When the person asked to disconnect a session that had not been established, wha
 | `transportError` | no | Che VPN 無法完成連線 |
 | `timeout` | no | Che VPN 無法完成連線 |
 
+##### Example: messages of failures that come before and after
+
+| Failure code | The message does not contain |
+| ------------ | ---------------------------- |
+| `pulseNegotiation` | 尚未, 沒有建立, 連線已結束 |
+| `gatewayRedirect` | 尚未, 沒有建立, 連線已結束 |
+| `protocolMismatch` | 尚未, 沒有建立, 連線已結束 |
+| `networkCleanup` | 尚未, 沒有建立, 連線已結束 |
+
 #### Scenario: A failure is recorded with whether the session was established
 
 - **WHEN** an error is turned into the event that ends the tunnel
@@ -189,12 +202,13 @@ When the person asked to disconnect a session that had not been established, wha
 | The tunnel | Title | Stored |
 | ---------- | ----- | ------ |
 | is ended by the gateway with the error type 6 while data is carried | Che VPN 連線已結束 | `sessionReplaced`, 6, established |
-| is ended by the gateway with the error type 6 before the tunnel program was allowed | Che VPN 無法完成連線 | `sessionReplaced`, 6, not established |
-| fails before the gateway gave its settings | Che VPN 無法完成連線 | the failure, not established |
+| is ended by the gateway with the error type 8 before it gave its settings | Che VPN 無法完成連線 | `sessionTimedOut`, 8, not established |
+| is not allowed by the person | Che VPN 無法完成連線 | `notAuthorized`, not established |
 | is ended by the gateway with the error type 8 while data is carried, and the settings are not restored | Che VPN 連線已結束 | `networkCleanup`, 8, ended by `sessionTimedOut`, established |
 | is stopped by the person before data is carried, and the settings are not restored | Che VPN 無法完成連線 | `networkCleanup`, not established |
 | is stopped by the person | no dialog | disconnected, no failure |
-| is stopped by the person during the authorization, and the gateway ends it at the same time | no dialog | disconnected, no failure |
+| is stopped by the person during the authorization, which is then refused | no dialog | disconnected, no failure |
+| is stopped by the person while the interface is set up, and the tunnel program does not confirm it | Che VPN 無法完成連線 | `configurationFailed`, not established |
 
 ---
 ### Requirement: A session ended while it is being resumed is classified as ended
