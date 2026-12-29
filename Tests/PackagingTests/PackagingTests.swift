@@ -728,14 +728,14 @@ func theLastStepWaitsForTheTicket(missing: Int, seconds: Int, waits: Int, passes
     let scratch = try Scratch()
     let archive = scratch.url.appendingPathComponent("a.zip")
     try Release.pack(try markedLayout(scratch), to: archive)
-    var asked = 0
-    #expect(throws: Refusal("not notarized")) {
-        try Release.verify(archive: archive, version: "9.8.7", signed: { _ in }) { _ in
-            asked += 1
-            throw Refusal("not notarized")
-        }
+    // Not notarized, as codesign itself says: with the lookup that the command uses.
+    let start = ContinuousClock.now
+    #expect {
+        try Release.verify(archive: archive, version: "9.8.7", signed: { _ in })
+    } throws: {
+        ($0 as? Refusal)?.description.hasPrefix("/usr/bin/codesign --verify --strict --check-notarization") == true
     }
-    #expect(asked == 1)
+    #expect(ContinuousClock.now - start < .seconds(25))
 }
 
 // spec-example: packaging / what is in the directory of the releases
