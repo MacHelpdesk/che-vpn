@@ -344,12 +344,14 @@ private let archives: [([String], Bool)] = [
     (["che-vpn", "Che VPN.app/Contents/入口"], false),
 ]
 
+// spectra-scenario: packaging / The names in the archive are checked / names in the archive of a release
 // spec-example: packaging / names in the archive of a release
 @Test(arguments: archives)
 func onlyTheNamesTheLauncherAcceptsAreInARelease(names: [String], accepted: Bool) {
     #expect(Release.accepted(names: names) == accepted)
 }
 
+// spectra-scenario: packaging / The check uses the words of the launcher / what the launcher asks of a release
 // spec-example: packaging / what the launcher asks of a release
 @Test func theReleaseIsCheckedWithTheWordsOfTheLauncher() throws {
     let launcher = repository.appendingPathComponent("plugin/scripts/serve.sh").path
@@ -393,6 +395,7 @@ func onlyTheNamesTheLauncherAcceptsAreInARelease(names: [String], accepted: Bool
     #expect(throws: Refusal("版面檢查沒有通過：缺少執行檔 che-vpn")) { try BundleCheck.run(scratch.url) }
 }
 
+// spectra-scenario: packaging / A release cannot be made or published / what a release is refused for
 // spec-example: packaging / what a release is refused for
 @Test func aReleaseIsRefusedBeforeItIsSignedOrPublished() throws {
     let scratch = try Scratch()
@@ -695,6 +698,7 @@ func theValuesOfTheMaintainerReachTheProgramAsTheyAre(value: String) throws {
     #expect(!scratch.remains("leaked"))
 }
 
+// spectra-scenario: packaging / A release cannot be made or published / what a release is refused for
 // spec-example: packaging / what a release is refused for
 @Test func aValueThatLooksLikeAnOptionIsAValue() throws {
     let scratch = try Scratch()

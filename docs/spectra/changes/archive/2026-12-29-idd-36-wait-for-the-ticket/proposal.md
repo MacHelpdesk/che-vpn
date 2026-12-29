@@ -24,4 +24,5 @@ The first lookup decided.
 - Affected specs: packaging
 - Affected code:
   - New: (none)
+  - Modified: Sources/Packaging/Release.swift, Tests/PackagingTests/PackagingTests.swift, README.md
   - Removed: (none)
