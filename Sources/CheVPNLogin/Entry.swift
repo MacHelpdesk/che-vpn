@@ -274,7 +274,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         Task { @MainActor in
             defer { keyButton.isEnabled = !connecting && !ending }
             do {
-                try await SecureFill.perform(
+                let filled = try await SecureFill.perform(
                     web,
                     confirm: { site, fields in
                         let prompt = NSAlert()
@@ -298,7 +298,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                         }
                         return try SecureFill.readFromLoginKeychain(self.worker.entry, fields: fields)
                     })
-                if !connecting && !ending { hint.stringValue = "已填入，請核對後自行按登入。第二步驗證請在網站完成。" }
+                if !connecting && !ending { hint.stringValue = filled.done }
             } catch {
                 if !connecting && !ending { hint.stringValue = (error as? FillError ?? .pageChanged).message }
             }

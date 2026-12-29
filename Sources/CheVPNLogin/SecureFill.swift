@@ -3,15 +3,43 @@ import Security
 import VPNCore
 import WebKit
 
+/// Why the login of a page is not filled in. The script returns one of these words.
+enum FillObstacle: String, CaseIterable {
+    /// No field for an account or a password can be seen.
+    case nothing
+    /// More than one form, account or password.
+    case several
+    /// The form is not sent to this site with POST.
+    case destination
+    /// The site asks not to fill the form or the field in.
+    case declined
+    /// The password field is not empty.
+    case filled
+    /// There is a form, but its fields do not say well enough what they are.
+    case unclear
+
+    var message: String {
+        switch self {
+        case .nothing: "這一頁看不到帳號或密碼欄。請先選擇使用密碼的驗證方式，或在網站上自行輸入。"
+        case .several: "這一頁有不只一個登入表單，或有不只一個帳號或密碼欄，無法確認要填哪一個。請在網站上自行輸入。"
+        case .destination: "這個登入表單不是用安全的方式送回目前的網站，所以沒有填入。請先確認網站，再自行輸入。"
+        case .declined: "這個網站要求不要自動填入。請在網站上自行輸入。"
+        case .filled: "密碼欄已經有內容，沒有更動。要從鑰匙圈填入時，請先清空密碼欄再按一次。"
+        case .unclear: "無法確認這一頁的欄位是登入用的帳號或密碼。請在網站上自行輸入。"
+        }
+    }
+}
+
 enum FillError: Error, Equatable {
-    case unsafeSite, unsupportedForm, unavailable, cancelled, pageChanged, missing
+    case unsafeSite, unsupportedForm(FillObstacle), unavailable, cancelled, pageChanged, missing, otherAccount
     var message: String {
         switch self {
         case .unsafeSite: "請先確認登入頁使用安全的 HTTPS 連線。"
-        case .unsupportedForm: "無法確認唯一的登入表單。請在網站上自行輸入。"
+        case .unsupportedForm(let obstacle): obstacle.message
         case .unavailable: "鑰匙圈無法讀取。請確認 macOS 已授權，或自行輸入。"
         case .cancelled: "已取消，未填入任何資料。"
         case .pageChanged: "登入頁已變更，請重新確認網站。"
+        case .otherAccount: "帳號欄已經有另一個帳號，沒有填入任何資料。要用鑰匙圈裡的帳號時，請先清空帳號欄再按一次。"
         case .missing: "這組連線尚未儲存帳密。請先用 che-vpn keychain 指令設定。"
         }
     }
@@ -24,6 +52,13 @@ enum LoginFields: String, Sendable {
         case .both: "帳號與密碼"
         case .username: "帳號"
         case .password: "密碼"
+        }
+    }
+    /// What the window says when they are filled in.
+    var done: String {
+        switch self {
+        case .username: "已填入帳號，這一頁沒有密碼欄。出現密碼欄之後，可以再按一次填入密碼。"
+        case .password, .both: "已填入，請核對後自行按登入。第二步驗證請在網站完成。"
         }
     }
 }
@@ -66,29 +101,36 @@ enum SecureFill {
             x.name,x.id,x.autocomplete,x.placeholder,x.getAttribute('aria-label'),...Array.from(x.labels||[],label=>label.innerText)
         ].join(' ').toLowerCase();
         const reserved = /otp|one.time|one_time|token|verification|verify|passcode|2fa|mfa|captcha|challenge|new-password|confirm|secondary|pin\b|code\b|驗證碼|認證碼|動態|一次性|備份碼|簡訊|第二步/;
-        const choices=[];
-        for (const form of document.forms) {
-            if (form.method.toLowerCase()!=='post' || form.autocomplete==='off') continue;
-            const action = new URL(form.action,document.baseURI);
-            if (action.origin !== site || action.username || action.password) continue;
-            if (form.target && form.target!=='_self') continue;
+        const named = x => /username|user[_-]?id|login|account|netid|ldap|帳[號戶]|使用者/.test(description(x));
+        // The login of a form, a word that says why it cannot be filled in, or nothing when it is not a login.
+        const examine = form => {
             const controls = Array.from(form.elements);
-            if (controls.some(b=>b.hasAttribute('formaction') && new URL(b.formAction,document.baseURI).origin!==site)) continue;
-            const inputs=controls.filter(x=>x instanceof HTMLInputElement && visible(x));
-            const permitted=x=>x.autocomplete!=='off' && !reserved.test(description(x));
+            const inputs=controls.filter(x=>x instanceof HTMLInputElement && visible(x) && !reserved.test(description(x)));
             const passwords = inputs.filter(x=>x.type==='password');
-            const users = inputs.filter(x=>['text','email'].includes(x.type) && permitted(x) &&
-                /username|user[_-]?id|login|account|email|netid|ldap|帳[號戶]|使用者/.test(description(x)));
-            if (users.length>1 || passwords.length>1) continue;
+            const users = inputs.filter(x=>['text','email'].includes(x.type) && (named(x) || /email/.test(description(x))));
+            if (!users.length && !passwords.length) return null;
+            const action = new URL(form.action,document.baseURI);
+            if (form.method.toLowerCase()!=='post' || action.origin !== site || action.username || action.password ||
+                (form.target && form.target!=='_self') ||
+                controls.some(b=>b.hasAttribute('formaction') && new URL(b.formAction,document.baseURI).origin!==site)) return 'destination';
+            // Every password field that can be seen counts here, one for a code as well.
+            if (users.length>1 || controls.filter(x=>x instanceof HTMLInputElement && x.type==='password' && visible(x)).length>1) return 'several';
             const user=users[0], pass=passwords[0];
-            if (pass && (!permitted(pass) || !/password|passwd|pwd|密碼/.test(description(pass)))) continue;
-            if (!user && !pass) continue;
-            if (!pass && user.autocomplete!=='username') continue;
-            if (!user && pass.autocomplete!=='current-password') continue;
-            if (pass && pass.value) continue;
-            choices.push({form,user,pass,action:action.href});
+            if (form.autocomplete==='off' || [user,pass].some(x=>x && x.autocomplete==='off')) return 'declined';
+            if (pass && !/password|passwd|pwd|密碼/.test(description(pass))) return 'unclear';
+            // Without a password the field has to say more than that it takes an address.
+            if (!pass && user.autocomplete!=='username' && !named(user)) return 'unclear';
+            if (!user && pass.autocomplete!=='current-password') return 'unclear';
+            if (pass && pass.value) return 'filled';
+            return {form,user,pass,action:action.href};
+        };
+        const found=Array.from(document.forms,examine).filter(x=>x);
+        const choices=found.filter(x=>typeof x==='object');
+        if (choices.length!==1) {
+            if (phase!=='prepare') return 'stop';
+            if (choices.length>1) return 'several';
+            return ['filled','declined','destination','several','unclear'].find(x=>found.includes(x)) || 'nothing';
         }
-        if (choices.length!==1) return 'stop';
         const chosen=choices[0], kind=chosen.user && chosen.pass?'both':(chosen.user?'username':'password');
         if (phase==='prepare') {
             globalThis.cheVPNPending = { ...chosen, scope:nonce, href:location.href, kind };
@@ -101,15 +143,17 @@ enum SecureFill {
         if (phase==='verify') return kind;
         delete globalThis.cheVPNPending;
         if (phase!=='fill') return 'stop';
-        if (chosen.user && (!values.username || (chosen.user.value && chosen.user.value!==values.username))) return 'stop';
-        if (chosen.pass && !values.password) return 'stop';
+        if ((chosen.user && !values.username) || (chosen.pass && !values.password)) return 'stop';
+        if (chosen.user && chosen.user.value && chosen.user.value!==values.username) return 'other';
         const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
         if (chosen.user) set.call(chosen.user,values.username);
         if (chosen.pass) set.call(chosen.pass,values.password);
-        return 'filled';
+        return 'done';
         """#
 
-    static func perform(_ web: WKWebView, confirm: Approval, read: Read) async throws {
+    /// Returns what was filled in.
+    @discardableResult
+    static func perform(_ web: WKWebView, confirm: Approval, read: Read) async throws -> LoginFields {
         guard let url = web.url, web.hasOnlySecureContent, !web.isLoading else { throw FillError.unsafeSite }
         let origin = try FillSite(url)
         let nonce = UUID().uuidString
@@ -121,13 +165,18 @@ enum SecureFill {
                 in: nil, contentWorld: .defaultClient)
             return response as? String ?? "stop"
         }
-        guard let kind = try await LoginFields(rawValue: step("prepare")) else {
-            throw FillError.unsupportedForm
+        let answer = try await step("prepare")
+        guard let kind = LoginFields(rawValue: answer) else {
+            throw FillObstacle(rawValue: answer).map(FillError.unsupportedForm) ?? .unsafeSite
         }
         guard await confirm(origin, kind) else { throw FillError.cancelled }
         guard try await step("verify") == kind.rawValue else { throw FillError.pageChanged }
         let values = try read(kind)
-        guard try await step("fill", values: values) == "filled" else { throw FillError.pageChanged }
+        switch try await step("fill", values: values) {
+        case "done": return kind
+        case "other": throw FillError.otherAccount
+        default: throw FillError.pageChanged
+        }
     }
 
     static func readFromLoginKeychain(_ entry: Endpoint, fields: LoginFields) throws -> [String: String] {
