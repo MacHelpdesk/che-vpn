@@ -64,7 +64,7 @@ package enum Layout {
         }
     }
 
-    /// Puts the three programs, the icon, the licence and the description of the application into `root`, and signs them.
+    /// Puts the three programs, the icon, the licences and the description of the application into `root`, and signs them.
     package static func assemble(project: URL, products: URL, into root: URL, signing: Signing) throws {
         let files = FileManager.default
         try fresh(project: project, products: products)
@@ -78,6 +78,7 @@ package enum Layout {
             try Data(contentsOf: project.appendingPathComponent(item))
                 .write(to: resources.appendingPathComponent(Links.name(item)))
         }
+        try Data(try Notices.text(project: project).utf8).write(to: resources.appendingPathComponent(Notices.name))
         for (name, directory) in [("che-vpn", root), ("che-vpn-login", mac), ("che-vpn-tunnel", mac)] {
             let target = directory.appendingPathComponent(name)
             // The bytes only: no attribute of the built file comes along.
