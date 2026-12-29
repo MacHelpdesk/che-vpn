@@ -25,6 +25,7 @@ private final class Script: @unchecked Sendable {
     var showsWaits = false
     var offlineAt: Int?
     private var waits = 0
+    private var delay = 0
     /// How long each relay lasts, on a clock of its own.
     var lasts: Duration = .zero
     private var time = ContinuousClock.now
@@ -78,16 +79,17 @@ private final class Script: @unchecked Sendable {
                     }
                     if let error { throw error }
                 },
-                online: {
+                pause: { delay in
                     if self.showsWaits { self.note("wait for a network") }
                     let wait = self.lock.withLock {
                         self.waits += 1
+                        self.delay = delay
                         return self.waits
                     }
                     if wait == self.offlineAt { throw PulseError.transport }
                 },
-                resume: { link, delay in
-                    self.note("resume after \(delay)")
+                resume: { link in
+                    self.note("resume after \(self.lock.withLock { self.delay })")
                     if let error = self.lock.withLock({ self.resumptions.removeFirst() }) { throw error }
                     return link + 1
                 },

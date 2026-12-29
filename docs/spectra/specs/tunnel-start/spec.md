@@ -53,6 +53,8 @@ The session that waits for the sign-in is opened before the sign-in window. When
 
 | The session that waited | The next session | Sessions opened again | Then |
 | ----------------------- | ---------------- | --------------------- | ---- |
+| has lost its transport | takes the sign-in | 1 | goes on: the network settings are asked for on the next session |
+| has answered the sign-in, and loses its transport then | none | 0 | fails with `transportError` |
 | has lost its transport | gets the sign-in, and is ended with the error type 8 | 1 | fails with `sessionTimedOut` |
 | does not answer any more | gets the sign-in, and is ended with the error type 8 | 1 | fails with `sessionTimedOut` |
 | has lost its transport | loses it as well | 1 | fails with `transportError` |

@@ -339,7 +339,7 @@ enum Tunnel {
 
     private static func transfer(
         _ worker: Worker, initial: some Carrier, plan: TunnelPlan, scope: [ClosedRange<UInt32>]?, device: Int32,
-        channel: Int32, began: () -> Void
+        channel: Int32, online: @escaping @Sendable () async throws -> Void, began: () -> Void
     ) async throws {
         // A session and the settings it came with stay together: a resumed one can have another address.
         try await keep(
@@ -354,12 +354,16 @@ enum Tunnel {
                     try await link.session.carry(device: device, channel: channel, plan: link.plan)
                 }
             },
-            online: { try await whileActive(worker, seconds: 0) { try await NetworkPresence.wait() } },
-            resume: { link, delay in
-                try await whileActive(worker, seconds: delay + 25) {
+            pause: { delay in
+                try await whileActive(worker, seconds: 0) {
+                    try await online()
                     try await Task.sleep(for: .seconds(delay))
-                    return try await link.session.resumed(matching: link.plan)
+                    // It can be gone again.
+                    try await online()
                 }
+            },
+            resume: { link in
+                try await whileActive(worker, seconds: 25) { try await link.session.resumed(matching: link.plan) }
             },
             restore: { link in NetworkControl.restore(channel, try link.plan.applied(to: scope)) })
     }
@@ -370,15 +374,16 @@ enum Tunnel {
     /// back when the session is resumed: `restore` asks for those of the resumed one, and says whether they are there.
     /// Three attempts for each loss. A transport that is lost again within two minutes goes on counting, so that
     /// one that keeps failing comes to an end: when nothing is sent, a loss is noticed only after about one minute.
-    /// `online` returns when the computer has a network. An attempt without one could only fail, so none is spent.
+    /// `pause` returns when it is time for the next attempt and the computer has a network. An attempt without one could
+    /// only fail, so none is spent.
     static func keep<Link>(
         _ initial: Link,
         channel: Int32,
         now: () -> ContinuousClock.Instant = { .now },
         change: (VPNState) throws -> Bool,
         relay: (Link) async throws -> Void,
-        online: () async throws -> Void,
-        resume: (Link, Int) async throws -> Link,
+        pause: (Int) async throws -> Void,
+        resume: (Link) async throws -> Link,
         restore: (Link) throws -> Bool
     ) async throws {
         var active = initial
@@ -395,11 +400,10 @@ enum Tunnel {
                 guard NetworkControl.withdraw(channel) else { throw Failure.configurationFailed }
                 while true {
                     guard attempts < 3 else { throw PulseError.transport }
-                    try await online()
-                    let delay = [2, 5, 15][attempts]
+                    try await pause([2, 5, 15][attempts])
                     attempts += 1
                     do {
-                        active = try await resume(active, delay)
+                        active = try await resume(active)
                         break
                     } catch let failure as PulseError where lostTransport(failure) { continue }
                 }
@@ -416,7 +420,9 @@ enum Tunnel {
     /// From the settings the gateway gave to the end of the session. `authorize` asks the person to allow the tunnel
     /// program and gives the channel to it.
     static func run(
-        _ worker: Worker, session: some Carrier, plan: TunnelPlan, authorize: () throws -> Int32
+        _ worker: Worker, session: some Carrier, plan: TunnelPlan,
+        online: @escaping @Sendable () async throws -> Void = { try await NetworkPresence.wait() },
+        authorize: () throws -> Int32
     ) async -> TunnelEvent {
         do {
             // Before the authorization: nobody is asked to allow a tunnel that would carry nothing.
@@ -432,7 +438,7 @@ enum Tunnel {
             do {
                 try await transfer(
                     worker, initial: session, plan: plan, scope: scope, device: device, channel: channel,
-                    began: { established = true })
+                    online: online, began: { established = true })
             } catch { transferError = error }
             return conclude(
                 transferError: transferError, restored: shutdownLink(channel, device: device),

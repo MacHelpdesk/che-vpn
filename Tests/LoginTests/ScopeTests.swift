@@ -218,7 +218,7 @@ private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0, held
         let worker = try attached(store, scope: scope)
         let helper = Helper()
         let line = Line(helper, losses: 2, renewals: [plan.address + 2])
-        let event = await Tunnel.run(worker, session: line, plan: plan, authorize: helper.authorize)
+        let event = await Tunnel.run(worker, session: line, plan: plan, online: {}, authorize: helper.authorize)
         let ended = await Task.detached { helper.ended() }.value
         #expect(ended && event == .disconnected && helper.authorizations == 1)
         #expect(line.used == ["10.24.0.31", "10.24.0.33", "10.24.0.33"])
@@ -295,7 +295,7 @@ private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0, held
         let helper = Helper(held: first)
         let line = Line(helper, losses: later == nil ? 0 : 1, resuming: { helper.held = later ?? [] })
         let event = await Tunnel.run(
-            worker, session: line, plan: scope == nil ? whole : gateway(), authorize: helper.authorize)
+            worker, session: line, plan: scope == nil ? whole : gateway(), online: {}, authorize: helper.authorize)
         let ended = await Task.detached { helper.ended() }.value
         #expect(ended && event == end)
         let halves = helper.events.split(separator: "resume", omittingEmptySubsequences: false)
@@ -508,7 +508,11 @@ private func refusing(_ worker: Worker) throws -> Int32 {
 private actor Ending: PulseStream {
     private let then: PulseError
     private var sent = Data()
-    init(then: PulseError = .sessionEnded(errorType: 8)) { self.then = then }
+    /// `answers` come after the one about the version.
+    init(_ answers: [Data] = [], then: PulseError = .sessionEnded(errorType: 8)) {
+        self.answers += answers
+        self.then = then
+    }
     func got(_ text: String) -> Bool { sent.range(of: Data(text.utf8)) != nil }
     private var answers = [
         Data("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: IF-T/TLS 1.0\r\n\r\n".utf8),
@@ -662,6 +666,35 @@ extension PulseSession {
         await session.asked()
         return session
     }
+    // The gateway takes the sign-in, and then says that it is done.
+    let taken = Frame(
+        vendor: 0x5597, type: 5, sequence: 3,
+        payload: Data([
+            0, 10, 76, 1, 1, 10, 0, 28, 254, 0, 10, 76, 0, 0, 0, 1,
+            0, 0, 13, 83, 192, 0, 0, 16, 0, 0, 5, 131, 65, 66, 67, 68,
+        ])
+    ).encoded
+    let done = Frame(vendor: 0x5597, type: 7, sequence: 4, payload: Data([0, 10, 76, 1, 3, 10, 0, 4])).encoded
+    // What the waiting session answers and then meets, the same for the next one, how often one is opened, and the
+    // phase in which the connection fails after that.
+    for (first, next, opened, phase, failure) in [
+        ([], [taken, done], 1, .tunnelSetup, .sessionTimedOut), ([taken], [], 0, .consent, .transportError),
+    ] as [([Data], [Data], Int, Phase, Failure)] {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let worker = try attached(store, scope: nil)
+        let (old, new) = (Ending(first, then: .transport), Ending(next))
+        var opens = 0
+        let session = try await waiting(old)
+        let event = await Tunnel.runSession(worker, session: session, grant: Data("DSID=grant".utf8)) {
+            opens += 1
+            return try await waiting(new)
+        }
+        _ = FailureAlert.record(event, worker)
+        let status = try store.status(worker.entry.id)
+        #expect(opens == opened && status.failure == failure && status.phase == phase)
+        #expect(await new.got("grant") == (opened == 1))
+    }
     // What the waiting session meets, what the next one meets (nil: it cannot be opened), how often one is opened, and
     // the failure.
     let rows: [(PulseError, PulseError?, Int, Failure)] = [
@@ -691,6 +724,26 @@ extension PulseSession {
         #expect(await old.got("grant"))
         #expect(await new.got("grant") == (opened == 1 && second != nil))
     }
+}
+
+// spectra-scenario: connection-recovery / The computer has no network when the tunnel is lost
+/// Through the real steps: the wait before an attempt is one that the person can end, and it is made twice.
+@Test func aConnectionWithoutANetworkCanBeEnded() async throws {
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let worker = try attached(store, scope: nil)
+    let helper = Helper()
+    let asked = OSAllocatedUnfairLock(initialState: 0)
+    let event = await Tunnel.run(
+        worker, session: Line(helper, carried: { throw PulseError.transport }), plan: gateway(),
+        online: {
+            // There is one, then it is gone while the attempt is waited for.
+            guard asked.withLock({ $0 += 1; return $0 }) == 2 else { return }
+            try worker.change(.disconnecting)
+            try await Task.sleep(for: .seconds(60))
+        }, authorize: helper.authorize)
+    let ended = await Task.detached { helper.ended() }.value
+    #expect(ended && event == .disconnected && asked.withLock { $0 } == 2)
 }
 
 // spectra-scenario: tunnel-start / The person ends the sign-in
@@ -724,6 +777,8 @@ extension PulseSession {
             show: {
                 shown.append($0.messageText)
                 if $0.messageText == question { return .alertThirdButtonReturn }
+                // The first one is the default: a stray Return goes on.
+                #expect($0.buttons.map(\.title) == ["繼續登入", "取消登入"] && $0.buttons.first?.keyEquivalent == "\r")
                 return goesOn ? .alertFirstButtonReturn : .alertSecondButtonReturn
             }, quit: { ends += 1 })
         controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
@@ -739,6 +794,51 @@ extension PulseSession {
         #expect(ends == (failure == nil || act == "quits" ? 0 : 1), "\(act)")
         if failure != nil { #expect(status.nextAction == .retry) } else { try worker.change(.disconnected) }
     }
+}
+
+// spectra-scenario: tunnel-start / The sign-in is finished while the question is there
+@MainActor
+@Test func theQuestionGoesAwayWhenTheSignInIsFinished() async throws {
+    _ = NSApplication.shared
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let id = try store.add("https://vpn.example.org/").id
+    try store.remember(id, enabled: false)
+    let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+    let over = DispatchSemaphore(value: 0)
+    defer { over.signal() }
+    var withdrawn = 0
+    var meanwhile: () -> Void = {}
+    let controller = LoginController(
+        worker, installed: { true },
+        open: { _ in
+            over.wait()
+            throw PulseError.denied
+        },
+        show: { _ in
+            meanwhile()
+            return withdrawn == 1 ? .alertFirstButtonReturn : .alertSecondButtonReturn
+        }, withdraw: { withdrawn += 1 }, quit: {})
+    controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    meanwhile = { controller.signInFinished() }
+    controller.stopRequest()
+    #expect(withdrawn == 1)
+    #expect(try !worker.shouldStop())
+    // Nothing is asked any more, and nothing is there to withdraw.
+    controller.signInFinished()
+    #expect(withdrawn == 1)
+    try worker.change(.disconnected)
+}
+
+/// The system gives a reason when it ends every program. That is nobody cancelling a sign-in.
+@MainActor
+@Test func loggingOutIsNotCancellingASignIn() {
+    let quit = NSAppleEventDescriptor(
+        eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEQuitApplication), targetDescriptor: nil,
+        returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+    #expect(!LoginController.endsWithTheSession(nil) && !LoginController.endsWithTheSession(quit))
+    quit.setAttribute(NSAppleEventDescriptor(enumCode: kAEShutDown), forKeyword: AEKeyword(kAEQuitReason))
+    #expect(LoginController.endsWithTheSession(quit))
 }
 
 /// Another request of the client ends the sign-in: nobody has cancelled it.
