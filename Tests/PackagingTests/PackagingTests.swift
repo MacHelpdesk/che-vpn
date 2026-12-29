@@ -293,7 +293,7 @@ func aRefusedInstallationChangesNothing(reason: String) throws {
     let path = "/home/\u{301}a/\u{301}b/"
     #expect(Array(Links.name(path).utf8) == Array("\u{301}b".utf8))
     #expect(Array(Links.parent(path).utf8) == Array("/home/\u{301}a".utf8))
-    #expect(Array(Installation.tidy("//home/./\u{301}a//").utf8) == Array("//home/\u{301}a".utf8))
+    #expect(Array(Installation.tidy("//house/./\u{301}a//").utf8) == Array("//house/\u{301}a".utf8))
 }
 
 /// An installation that was ended by force leaves its copy. A later one removes it, and nothing else.
