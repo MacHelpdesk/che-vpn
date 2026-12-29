@@ -74,7 +74,7 @@ extension Failure {
     }
 
     /// The message of a failure that can come both before and after the connection was there does not say which it was:
-    /// the title does.
+    /// the title does. An end of the session has a text for each case (`endedEarly`).
     package var message: String {
         switch self {
         case .additionalAuthentication: "閘道要求額外的身分驗證，這個版本無法完成。"
@@ -84,7 +84,7 @@ extension Failure {
         case .notAuthorized: "未取得 macOS 網路設定授權。"
         case .signInFailed: "登入頁無法完成驗證，請檢查本機的登入網址與網路。"
         case .timeout: "登入或連線逾時，已停止。"
-        case .transportError: "和閘道之間的傳輸斷了，請檢查網路後再要求重新連線。"
+        case .transportError: "無法和閘道傳輸資料，請檢查網路後再要求重新連線。"
         case .gatewayDenied: "閘道未接受本次通道驗證。請確認這組入口支援的連線方式。"
         case .httpForbidden: "閘道回覆 HTTP 403，未授權建立 VPN 通道。請確認支援的用戶端和連線方式。"
         case .sessionRejected: "Che VPN 未能使用這次登入建立通道，沒有收到可判讀的 HTTP 狀態。"
