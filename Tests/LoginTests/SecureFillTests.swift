@@ -121,6 +121,12 @@ struct WebLoginTests {
             ("<form method='post'>\(account)<input type='password' name='password' autocomplete='new-password'></form>", .unclear),
             ("<form method='post'>\(account)<input type='password' name='otp'></form>", .unclear),
             ("<form method='post'>\(account)<input type='password' name='password' placeholder='Password or passcode'></form>", .unclear),
+            // The names of the fields do not hide what the form says of itself.
+            ("<form method='post' action='https://other.example.org/'>\(account)\(password)<input type='hidden' name='loose'></form>", .destination),
+            ("<form method='get'>\(account)\(password)<input type='checkbox' id='loose'></form>", .destination),
+            ("<form method='post' action='https://other.example.org/'>\(account)\(password)<input type='hidden' name='action' value='/login'></form>", .destination),
+            ("<form method='get'>\(account)\(password)<input type='hidden' name='method' value='post'></form>", .destination),
+            ("<form method='post' target='elsewhere'>\(account)\(password)<input type='hidden' name='target' value='_self'></form>", .destination),
             // The login itself is not filled in: then the form for a forgotten password is not either.
             ("<form method='post'>\(account)<input type='password' name='password' value='x'></form>\(forgot)", .filled),
             ("<form method='get'>\(account)\(password)</form>\(forgot)", .destination),
@@ -230,6 +236,17 @@ struct WebLoginTests {
         }
     }
 
+    // spectra-scenario: keychain-fill / The person asks for the login to be filled in / names that a form uses itself
+    @Test func aLoginWithFieldsNamedLikeAPropertyIsFilledIn() async throws {
+        let web = try await page(
+            example.replacingOccurrences(
+                of: "<button>", with: ["loose", "action", "method", "target", "elements"].map { "<input type='hidden' name='\($0)'>" }.joined() + "<button>"))
+        let filled = try await SecureFill.perform(
+            web, confirm: { site, fields in site.statesDestination && fields == .both },
+            read: { _ in ["username": "fictional-user", "password": "synthetic"] })
+        #expect(filled == .both)
+    }
+
     // spectra-scenario: keychain-fill / The person asks for the login to be filled in / the button is pressed again
     @Test func aSecondPressDoesNotFillInAnotherForm() async throws {
         let web = try await page(example + "<form method='post' action='/forgot'><label>帳號 <input name='forgot' id='forgot'></label></form>")
@@ -265,7 +282,8 @@ struct WebLoginTests {
         #expect(try await value("who") == "fictional-user")
         #expect(try await value("pw") == "synthetic")
         #expect(try await web.evaluateJavaScript("window.attempts===0") as? Bool == true)
-        // What the window says then.
+        // What the window says then. It says what can be seen: a field can be further down, or in a frame.
+        #expect(LoginFields.username.done.contains("看不到密碼欄"))
         #expect(LoginFields.username.done.contains("密碼欄") && !LoginFields.both.done.contains("再按一次"))
     }
 

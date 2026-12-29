@@ -54,7 +54,7 @@ enum LoginFields: String, Sendable {
     /// What the window says when they are filled in.
     var done: String {
         switch self {
-        case .username: "已填入帳號，這一頁沒有密碼欄。出現密碼欄之後，可以再按一次填入密碼。"
+        case .username: "已填入帳號，目前看不到密碼欄。出現密碼欄之後，可以再按一次填入密碼。"
         case .password, .both: "已填入，請核對後自行按登入。第二步驗證請在網站完成。"
         }
     }
@@ -103,9 +103,13 @@ enum SecureFill {
         const named = x => /username|user[_-]?id|login|account|netid|ldap|帳[號戶]|使用者/.test(description(x));
         const account = x => ['text','email'].includes(x.type) && !reserved.test(description(x)) && (named(x) || /email/.test(description(x)));
         const address = x => { try { return new URL(x,document.baseURI); } catch { return null; } };
+        // What a form says of itself. `form.action` is the field of that name when it has one.
+        const own = (form,name) => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype,name).get.call(form);
+        // Fields that belong to no form count as one login: some pages send them with a program of their own.
+        const all=Array.from(document.querySelectorAll('input')), loose={elements:all.filter(x=>!x.form)};
         // The login of a form, a word that says why it cannot be filled in, or nothing when it is not a login.
         const examine = form => {
-            const controls = Array.from(form.elements);
+            const whole = form===loose, controls = Array.from(whole ? loose.elements : own(form,'elements'));
             const inputs = controls.filter(x=>x instanceof HTMLInputElement && visible(x));
             // Every password field that can be seen counts, one for a code or a new password as well.
             const passwords = inputs.filter(x=>x.type==='password');
@@ -114,9 +118,9 @@ enum SecureFill {
             // `autocomplete="off"` is about what a browser does by itself, and here the person asks. It still tells the
             // account from another field beside it.
             if (users.length>1) users = users.filter(x=>x.autocomplete!=='off');
-            const action = address(form.action);
-            if (!form.loose && (form.method.toLowerCase()!=='post' || !action || action.origin !== site || action.username || action.password ||
-                (form.target && form.target!=='_self') ||
+            const action = whole ? null : address(own(form,'action'));
+            if (!whole && (own(form,'method')!=='post' || !action || action.origin !== site || action.username || action.password ||
+                !['','_self'].includes(own(form,'target')) ||
                 controls.some(b=>b.hasAttribute('formaction') && address(b.formAction)?.origin!==site))) return 'destination';
             if (users.length>1 || passwords.length>1) return 'several';
             const user=users[0], pass=passwords[0];
@@ -127,11 +131,8 @@ enum SecureFill {
             if (!pass && user.autocomplete!=='username' && !named(user)) return 'unclear';
             if (!user && pass.autocomplete!=='current-password') return 'unclear';
             if (pass && pass.value) return 'filled';
-            return {form:form.loose?null:form,user,pass,action:form.loose?'':action.href};
+            return {form:whole?null:form,user,pass,action:whole?'':action.href};
         };
-        // Fields that belong to no form count as one login: some pages send them with a program of their own.
-        const all=Array.from(document.querySelectorAll('input'));
-        const loose={loose:true,elements:all.filter(x=>!x.form)};
         const found=[...Array.from(document.forms),loose].map(examine).filter(x=>x);
         const logins=found.filter(x=>typeof x==='object');
         // A form with a password is the login. One that asks for an account only counts when no password field can be
