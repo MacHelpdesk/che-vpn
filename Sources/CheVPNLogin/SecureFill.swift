@@ -85,12 +85,14 @@ enum SecureFill {
     /// returns a fixed outcome. Do not dispatch input events, click, submit or fill OTP controls.
     private static let fillScript = #"""
         if (window !== window.top || !window.isSecureContext || location.origin !== site) return 'stop';
+        // What an element says of itself. A form gives its field of that name instead when it has one.
+        const read = (kind,x,name) => Object.getOwnPropertyDescriptor(kind.prototype,name).get.call(x);
         const visible = x => {
             if (x.disabled || x.readOnly || x.matches(':disabled') || x.closest('[inert],[hidden],[aria-hidden="true"]')) return false;
             const rect=x.getBoundingClientRect();
             if (rect.width < 8 || rect.height < 8 || rect.right <= 0 || rect.bottom <= 0 ||
                 rect.top >= innerHeight || rect.left >= innerWidth) return false;
-            for (let p=x; p; p=p.parentElement) {
+            for (let p=x; p; p=read(Node,p,'parentElement')) {
                 const s=getComputedStyle(p);
                 if (s.display==='none' || s.visibility!=='visible' || Number(s.opacity)<0.1) return false;
             }
@@ -103,8 +105,11 @@ enum SecureFill {
         const named = x => /username|user[_-]?id|login|account|netid|ldap|帳[號戶]|使用者/.test(description(x));
         const account = x => ['text','email'].includes(x.type) && !reserved.test(description(x)) && (named(x) || /email/.test(description(x)));
         const address = x => { try { return new URL(x,document.baseURI); } catch { return null; } };
-        // What a form says of itself. `form.action` is the field of that name when it has one.
-        const own = (form,name) => Object.getOwnPropertyDescriptor(HTMLFormElement.prototype,name).get.call(form);
+        const own = (form,name) => read(HTMLFormElement,form,name);
+        // A button can send its form to another place, or into the address. `elements` leaves out those with an image.
+        const buttons=Array.from(document.querySelectorAll('button,input[type=submit],input[type=image]'));
+        const diverts = b => (b.hasAttribute('formaction') && address(b.formAction)?.origin!==site) ||
+            (b.hasAttribute('formmethod') && b.formMethod!=='post') || (b.hasAttribute('formtarget') && !['','_self'].includes(b.formTarget));
         // Fields that belong to no form count as one login: some pages send them with a program of their own.
         const all=Array.from(document.querySelectorAll('input')), loose={elements:all.filter(x=>!x.form)};
         // The login of a form, a word that says why it cannot be filled in, or nothing when it is not a login.
@@ -121,7 +126,7 @@ enum SecureFill {
             const action = whole ? null : address(own(form,'action'));
             if (!whole && (own(form,'method')!=='post' || !action || action.origin !== site || action.username || action.password ||
                 !['','_self'].includes(own(form,'target')) ||
-                controls.some(b=>b.hasAttribute('formaction') && address(b.formAction)?.origin!==site))) return 'destination';
+                buttons.some(b=>b.form===form && diverts(b)))) return 'destination';
             if (users.length>1 || passwords.length>1) return 'several';
             const user=users[0], pass=passwords[0];
             if (!user && !pass) return 'several';
@@ -133,7 +138,7 @@ enum SecureFill {
             if (pass && pass.value) return 'filled';
             return {form:whole?null:form,user,pass,action:whole?'':action.href};
         };
-        const found=[...Array.from(document.forms),loose].map(examine).filter(x=>x);
+        const found=[...Array.from(read(Document,document,'forms')),loose].map(examine).filter(x=>x);
         const logins=found.filter(x=>typeof x==='object');
         // A form with a password is the login. One that asks for an account only counts when no password field can be
         // seen on the whole page, because it can also be the form for a forgotten password.
