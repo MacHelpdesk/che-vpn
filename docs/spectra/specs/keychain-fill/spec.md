@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change 'idd-79-fill-in-the-account'. Update Purpose after archive.
+What the sign-in window writes into a web page from the keychain when the person asks for it, and what it says when it does not.
 
 ## Requirements
 
