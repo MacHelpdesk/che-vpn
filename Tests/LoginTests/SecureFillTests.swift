@@ -97,21 +97,56 @@ struct WebLoginTests {
         }
     }
 
-    @Test func rejectsAmbiguousHiddenSecondFactorAndExternalForms() async throws {
-        let forms = [
-            example + example,
-            example.replacingOccurrences(of: "method=\"post\"", with: "method=\"get\""),
-            example.replacingOccurrences(
-                of: "action=\"/login\"", with: "action=\"https://unrelated.example.org/\""),
-            "<form method='post'><input type='password' name='otp' autocomplete='one-time-code'></form>",
-            "<form method='post'><input type='password' autocomplete='new-password'></form>",
-            "<form method='post'><input type='password' name='password' style='display:none'></form>",
-            "<form method='post'><input name='q'></form>",
-            "<form method='post'><input type='password' name='password'><input type='password' name='confirm'></form>",
+    // spectra-scenario: keychain-fill / The person asks for the login to be filled in
+    // spectra-scenario: keychain-fill / The person asks for the login to be filled in / pages that are not filled in
+    @Test func aPageThatIsNotFilledInSaysWhy() async throws {
+        let account = "<input name='account' id='who'>"
+        let password = "<input type='password' name='password' id='pw' autocomplete='current-password'>"
+        let forgot = "<form method='post' action='/forgot'><label>帳號 <input name='forgot'></label></form>"
+        let rows: [(String, FillObstacle)] = [
+            (example + example, .several),
+            ("<form method='post'>\(account)<input name='username'>\(password)</form>", .several),
+            ("<form method='post'><input type='password' name='password'><input type='password' name='confirm'></form>", .several),
+            (example.replacingOccurrences(of: "method=\"post\"", with: "method=\"get\""), .destination),
+            (example.replacingOccurrences(of: "action=\"/login\"", with: "action=\"https://unrelated.example.org/\""), .destination),
+            ("<form method='post'>\(account)<input type='password' name='password' value='x'></form>", .filled),
+            ("<form method='post'><input type='password' name='otp' autocomplete='one-time-code'></form>", .nothing),
+            ("<form method='post'><input type='password' autocomplete='new-password'></form>", .nothing),
+            ("<form method='post'><input type='password' name='password' style='display:none'></form>", .nothing),
+            ("<form method='post'><input name='q'></form>", .nothing), ("<p>QR</p>", .nothing),
+            // Subscribing to a newsletter also asks for an address, and has no password.
+            ("<form method='post'><input type='email' name='email'></form>", .unclear),
+            ("<form method='post'><input type='password' name='password'></form>", .unclear),
+            // A password field that is not for the password of an account: signing up, or a code.
+            ("<form method='post'>\(account)<input type='password' name='password' autocomplete='new-password'></form>", .unclear),
+            ("<form method='post'>\(account)<input type='password' name='otp'></form>", .unclear),
+            ("<form method='post'>\(account)<input type='password' name='password' placeholder='Password or passcode'></form>", .unclear),
+            // The names of the fields do not hide what the form says of itself.
+            ("<form method='post' action='https://other.example.org/'>\(account)\(password)<input type='hidden' name='loose'></form>", .destination),
+            ("<form method='get'>\(account)\(password)<input type='checkbox' id='loose'></form>", .destination),
+            ("<form method='post' action='https://other.example.org/'>\(account)\(password)<input type='hidden' name='action' value='/login'></form>", .destination),
+            ("<form method='get'>\(account)\(password)<input type='hidden' name='method' value='post'></form>", .destination),
+            ("<form method='post' target='elsewhere'>\(account)\(password)<input type='hidden' name='target' value='_self'></form>", .destination),
+            // A button that would send the login elsewhere, or into the address.
+            ("<form method='post'>\(account)\(password)<input type='image' formaction='https://other.example.org/' alt='go'></form>", .destination),
+            ("<form method='post'>\(account)\(password)<button formaction='https://other.example.org/'>go</button></form>", .destination),
+            ("<form method='post'>\(account)\(password)<button formmethod='get'>go</button></form>", .destination),
+            ("<form method='post'>\(account)\(password)<button formtarget='elsewhere'>go</button></form>", .destination),
+            ("<form method='post' id='f'>\(account)\(password)</form><button form='f' formmethod='get'>go</button>", .destination),
+            // What cannot be seen, also when a button has the name of the way up from the form.
+            ("<div style='opacity:0'><form method='post' id='f'>\(account)\(password)</form></div><button form='f' name='parentElement'>go</button>", .nothing),
+            ("<div style='opacity:0'><form method='post'><input name='parentElement'>\(account)\(password)</form></div>", .nothing),
+            // The login itself is not filled in: then the form for a forgotten password is not either.
+            ("<form method='post'>\(account)<input type='password' name='password' value='x'></form>\(forgot)", .filled),
+            ("<form method='get'>\(account)\(password)</form>\(forgot)", .destination),
+            ("<form method='post'>\(account)<input type='password' name='password' autocomplete='new-password'></form>\(forgot)", .unclear),
+            ("\(account)<input type='password' name='password' value='x'>\(forgot)", .filled),
+            // Two forms that ask for an account only.
+            ("<form method='post'>\(account)</form><form method='post'>\(account)</form>", .several),
         ]
-        for html in forms {
-            let web = try await page(html)
-            await #expect(throws: FillError.unsupportedForm) {
+        for (index, row) in rows.enumerated() {
+            let web = try await page(row.0)
+            await #expect(throws: FillError.unsupportedForm(row.1), "row \(index + 1)") {
                 try await SecureFill.perform(
                     web,
                     confirm: { _, _ in
@@ -124,6 +159,169 @@ struct WebLoginTests {
                     })
             }
         }
+        // Each has its own sentence, and each leaves the person a way to go on.
+        let messages = FillObstacle.allCases.map { FillError.unsupportedForm($0).message }
+        #expect(Set(messages).count == messages.count && messages.allSatisfy { $0.contains("請") })
+        #expect(FillError.unsupportedForm(.nothing).message.contains("驗證方式"))
+    }
+
+    // spectra-scenario: keychain-fill / The person asks for the login to be filled in / other forms beside the login
+    @Test func anotherFormDoesNotHideTheLogin() async throws {
+        let others = [
+            // Forgotten password, signing up, a code, a newsletter, and forms that lead elsewhere.
+            "<form method='post'><label>帳號 <input name='forgot'></label></form>",
+            "<form method='post'><input name='username'><input type='password' name='password' autocomplete='new-password'></form>",
+            "<form method='post'><input name='account'><input type='password' name='otp'></form>",
+            "<form method='post'><input type='email' name='email'></form>",
+            "<form method='get' action='http://['><input name='account'></form>",
+            "<form method='post' action='http://['><input name='account'></form>",
+            "<form method='post' action='https://other.example.org/'><input name='account'></form>",
+        ]
+        for other in others {
+            for html in [example + other, other + example] {
+                let web = try await page(html)
+                let filled = try await SecureFill.perform(
+                    web, confirm: { _, fields in fields == .both }, read: { _ in ["username": "fictional-user", "password": "synthetic"] })
+                #expect(filled == .both, "\(other)")
+                // Nothing in the other form.
+                let count = try await web.evaluateJavaScript(
+                    "Array.from(document.querySelectorAll('input')).filter(x=>x.value).map(x=>x.id).sort().join()")
+                #expect(count as? String == "pw,who", "\(other)")
+            }
+        }
+        // A field that is not to be filled in is left alone, and does not count as a second account.
+        let web = try await page(
+            "<form method='post'><input name='username' id='who'><input name='email' id='mail' autocomplete='off'><input type='password' name='password' id='pw'></form>")
+        try await SecureFill.perform(
+            web, confirm: { $1 == .both }, read: { _ in ["username": "fictional-user", "password": "synthetic"] })
+        #expect(try await web.evaluateJavaScript("document.getElementById('mail').value") as? String == "")
+        #expect(try await web.evaluateJavaScript("document.getElementById('who').value") as? String == "fictional-user")
+    }
+
+    // spectra-scenario: keychain-fill / The person asks for the login to be filled in / a page without a form
+    /// Made like a page that is in use: the fields belong to no form, the way to verify decides which are shown, the
+    /// password is marked `off`, and a form that is not shown belongs to another way to sign in.
+    @Test func fieldsThatBelongToNoFormAreFilledIn() async throws {
+        let web = try await page(
+            """
+            <form id="shared" method="post" action="/shared" style="display:none"><input name="sharedLoginUser" id="shared-user"></form>
+            <label for="acct">帳號(Account)</label><input type="text" id="acct" name="acct" required maxlength="64">
+            <label for="method">驗證方式(Login Type)</label><select id="method"><option>QR Code</option><option>Password + OTP</option></select>
+            <div id="more" style="display:none">
+              <label for="pwd">密碼(Password)</label><input type="password" id="pwd" name="pwd" autocomplete="off" required>
+              <label for="otp">OTP(OTP)</label><input type="text" id="otp" name="otp" required>
+            </div>
+            <input type="button" value="登入">
+            """)
+        let values = ["username": "fictional-user", "password": "synthetic"]
+        for expected in [LoginFields.username, .both] {
+            let filled = try await SecureFill.perform(
+                web,
+                confirm: { site, fields in
+                    // The person is told that the page does not say where the fields are sent.
+                    #expect(!site.statesDestination && site.origin == "https://login.example.org")
+                    return fields == expected
+                }, read: { _ in values })
+            #expect(filled == expected)
+            _ = try await web.evaluateJavaScript("document.getElementById('more').style.display='block';true")
+        }
+        let state = try await web.evaluateJavaScript(
+            "['acct','pwd','otp','shared-user'].map(x=>document.getElementById(x).value).join('|')+window.attempts")
+        #expect(state as? String == "fictional-user|synthetic||0")
+    }
+
+    // spectra-scenario: keychain-fill / The person asks for the login to be filled in / a page that asks browsers not to fill it in
+    @Test func thePersonDecidesAlsoWhereThePageAsksBrowsersNotToFill() async throws {
+        for html in [
+            "<form method='post' autocomplete='off'><input name='username' id='who' aria-label='使用者帳號 （不包含@example.org）'><input type='password' name='password' id='pw'></form>",
+            "<form method='post'><input name='username' id='who' autocomplete='off'><input type='password' name='password' id='pw' autocomplete='off'></form>",
+        ] {
+            let web = try await page(html)
+            let filled = try await SecureFill.perform(
+                web,
+                confirm: { site, fields in site.statesDestination && fields == .both },
+                read: { _ in ["username": "fictional-user", "password": "synthetic"] })
+            #expect(filled == .both)
+        }
+    }
+
+    // spectra-scenario: keychain-fill / The person asks for the login to be filled in / names that a form uses itself
+    @Test func aLoginWithFieldsNamedLikeAPropertyIsFilledIn() async throws {
+        let web = try await page(
+            example.replacingOccurrences(
+                of: "<button>", with: ["loose", "action", "method", "target", "elements", "parentElement"].map { "<input type='hidden' name='\($0)'>" }.joined() + "<button formmethod='post' formaction='/login'>"))
+        let filled = try await SecureFill.perform(
+            web, confirm: { site, fields in site.statesDestination && fields == .both },
+            read: { _ in ["username": "fictional-user", "password": "synthetic"] })
+        #expect(filled == .both)
+    }
+
+    // spectra-scenario: keychain-fill / The person asks for the login to be filled in / buttons that send the login nowhere else
+    @Test func aHarmlessButtonDoesNotKeepTheLoginFromBeingFilledIn() async throws {
+        for button in [
+            "<button formmethod='dialog'>Cancel</button>", "<button type='button' formmethod='get'>Show</button>",
+            "<button type='button' formaction='https://other.example.org/'>Help</button>", "<button formtarget='_top'>go</button>",
+            "<button formtarget='_SELF' formmethod='POST' formaction=''>go</button>",
+        ] {
+            let web = try await page(example.replacingOccurrences(of: "<button>Test</button>", with: button))
+            let filled = try await SecureFill.perform(
+                web, confirm: { _, fields in fields == .both }, read: { _ in ["username": "fictional-user", "password": "synthetic"] })
+            #expect(filled == .both, "\(button)")
+        }
+    }
+
+    // spectra-scenario: keychain-fill / The person asks for the login to be filled in / the button is pressed again
+    @Test func aSecondPressDoesNotFillInAnotherForm() async throws {
+        let web = try await page(example + "<form method='post' action='/forgot'><label>帳號 <input name='forgot' id='forgot'></label></form>")
+        let values = ["username": "fictional-user", "password": "synthetic"]
+        #expect(try await SecureFill.perform(web, confirm: { _, _ in true }, read: { _ in values }) == .both)
+        await #expect(throws: FillError.unsupportedForm(.filled)) {
+            try await SecureFill.perform(web, confirm: { _, _ in true }, read: { _ in values })
+        }
+        #expect(try await web.evaluateJavaScript("document.getElementById('forgot').value") as? String == "")
+    }
+
+    // spectra-scenario: keychain-fill / The person asks for the login to be filled in / a page that asks for the password later
+    @Test func theAccountIsFilledInFirstAndThePasswordWhenItsFieldIsThere() async throws {
+        let web = try await page(
+            """
+            <form method="post" action="/login">
+              <label>帳號 <input name="account" id="who"></label>
+              <select id="type"><option>QR Code</option><option>Password</option></select>
+              <span id="later" style="display:none"><input name="password" id="pw" type="password"></span>
+            </form>
+            """)
+        func fill(_ expected: LoginFields, _ values: [String: String]) async throws -> LoginFields {
+            try await SecureFill.perform(web, confirm: { $1 == expected }, read: { _ in values })
+        }
+        func value(_ id: String) async throws -> String? {
+            try await web.evaluateJavaScript("document.getElementById('\(id)').value") as? String
+        }
+        #expect(try await fill(.username, ["username": "fictional-user"]) == .username)
+        #expect(try await value("who") == "fictional-user")
+        #expect(try await value("pw") == "")
+        _ = try await web.evaluateJavaScript("document.getElementById('later').style.display='inline';true")
+        #expect(try await fill(.both, ["username": "fictional-user", "password": "synthetic"]) == .both)
+        #expect(try await value("who") == "fictional-user")
+        #expect(try await value("pw") == "synthetic")
+        #expect(try await web.evaluateJavaScript("window.attempts===0") as? Bool == true)
+        // What the window says then. It says what can be seen: a field can be further down, or in a frame.
+        #expect(LoginFields.username.done.contains("看不到密碼欄"))
+        #expect(LoginFields.username.done.contains("密碼欄") && !LoginFields.both.done.contains("再按一次"))
+    }
+
+    // spectra-scenario: keychain-fill / Another account is typed already
+    @Test func anotherAccountIsNotReplaced() async throws {
+        let web = try await page(example)
+        _ = try await web.evaluateJavaScript("document.getElementById('who').value='someone-else'")
+        await #expect(throws: FillError.otherAccount) {
+            try await SecureFill.perform(
+                web, confirm: { _, _ in true }, read: { _ in ["username": "fictional-user", "password": "synthetic"] })
+        }
+        let kept = try await web.evaluateJavaScript(
+            "document.getElementById('who').value==='someone-else' && document.getElementById('pw').value===''")
+        #expect(kept as? Bool == true)
+        #expect(FillError.otherAccount.message.contains("帳號"))
     }
 
     @Test func replacedInputWithIdenticalIDRequiresFreshApproval() async throws {
@@ -169,7 +367,7 @@ struct WebLoginTests {
     @Test func existingPasswordIsNeverReplaced() async throws {
         let web = try await page(example)
         _ = try await web.evaluateJavaScript("document.getElementById('pw').value='already-filled'")
-        await #expect(throws: FillError.unsupportedForm) {
+        await #expect(throws: FillError.unsupportedForm(.filled)) {
             try await SecureFill.perform(
                 web,
                 confirm: { _, _ in
