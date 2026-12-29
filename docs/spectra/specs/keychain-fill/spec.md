@@ -1,0 +1,44 @@
+# keychain-fill Specification
+
+## Purpose
+
+TBD - created by archiving change 'idd-79-fill-in-the-account'. Update Purpose after archive.
+
+## Requirements
+
+### Requirement: The login of one page is filled in when the person asks
+
+The sign-in window SHALL fill in the account, the password or both from the keychain only after the person pressed 從鑰匙圈填入 and confirmed the site and the fields. The keychain SHALL be read after that confirmation only, and only for the fields that are filled in. The page SHALL be looked at again after the confirmation and before the filling; when it has changed, nothing is filled in.
+
+A login is one form of the page that is sent to the same site with POST, that can be seen, and that has at most one field for an account and one for a password. A field for a code, for a new password or for a repeated one SHALL NOT be filled in. A form without a password SHALL be taken only when its field is marked as `username` or says that it is for an account; a field that says only that it is for an e-mail address is not enough. A form or a field that is marked `autocomplete="off"` SHALL NOT be filled in, and neither SHALL a form whose password field is not empty. An account that is typed already SHALL be kept: when it is another one, nothing is filled in.
+
+The window SHALL NOT send the form, press a button of the page or choose a way to verify.
+
+When nothing is filled in, the window SHALL say which of the reasons of the Example it was, with nothing taken from the page. When only the account was filled in, it SHALL say that the button can be pressed again when there is a field for the password.
+
+#### Scenario: The person asks for the login to be filled in
+
+- **WHEN** the person presses 從鑰匙圈填入 on a page of the Examples
+- **THEN** the fields are filled in, or the window says why not
+
+##### Example: pages that are not filled in
+
+| The page has | Reason |
+| ------------ | ------ |
+| two login forms, two accounts, or two passwords in one form | more than one |
+| a login form that is sent with GET, or to another site | it is not sent back to this site in a safe way |
+| a login form or an account marked `autocomplete="off"` | the site asks not to fill it in |
+| a password that is not empty | there is something in the field |
+| no field for an account or a password that can be seen, also when there is one for a code or for a search | there is no such field; the person is told to choose a way to verify that uses a password |
+| only a field for an e-mail address, or a password without an account that is not marked `current-password` | it is not clear that this is a login |
+
+##### Example: a page that asks for the password later
+
+- **GIVEN** a form with a field that says 帳號, a choice of the way to verify, and a password field that is not shown yet
+- **WHEN** the button is pressed, the password field is shown, and the button is pressed again
+- **THEN** the account is filled in first, both are filled in the second time, and the form was not sent
+
+#### Scenario: Another account is typed already
+
+- **WHEN** the field for the account holds another account than the one of the keychain
+- **THEN** nothing is filled in, and the window says so
