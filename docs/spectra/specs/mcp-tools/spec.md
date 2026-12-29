@@ -544,7 +544,7 @@ code:
   - Tests/VPNCoreTests/NameTests.swift
   - docs/security.md
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 #### Scenario: The reply of a rename does not repeat the name in its message
@@ -573,7 +573,7 @@ code:
   - Tests/VPNCoreTests/NameTests.swift
   - docs/security.md
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 ---
@@ -609,7 +609,7 @@ code:
   - Tests/VPNCoreTests/NameTests.swift
   - docs/security.md
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 ---
@@ -652,7 +652,7 @@ code:
   - Tests/VPNCoreTests/NameTests.swift
   - docs/security.md
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 
@@ -670,7 +670,7 @@ code:
   - Tests/VPNCoreTests/NameTests.swift
   - docs/security.md
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 ---
@@ -783,7 +783,7 @@ code:
   - Tests/VPNCoreTests/NameTests.swift
   - docs/security.md
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 <!-- @trace
@@ -800,7 +800,7 @@ code:
   - Tests/VPNCoreTests/NameTests.swift
   - docs/security.md
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 <!-- @trace
@@ -849,7 +849,7 @@ The usage text of the program SHALL state the range and the default in the line 
 #### Scenario: The connection is in the target state already
 
 - **WHEN** a wait for `disconnected` is asked for on a connection that is disconnected
-- **THEN** the reply has the code `target_reached` and comes at once, not when the seconds are over
+- **THEN** the reply has the code `target_reached` and comes at once: the wait does not sleep
 
 ##### Example: seconds a wait takes
 
@@ -858,6 +858,21 @@ The usage text of the program SHALL state the range and the default in the line 
 | 1 |
 | 45 |
 | none |
+
+#### Scenario: The target is not reached
+
+- **WHEN** a wait for `connected` is asked for on a connection that stays disconnected
+- **THEN** the reply has the code `timeout`, and it comes when the seconds of the Example are over
+
+##### Example: how long a wait lasts
+
+| Seconds asked for | Seconds until the reply |
+| ----------------- | ----------------------- |
+| 1 | 1 |
+| 45 | 45 |
+| none | 15 |
+
+Between two looks at the connection the wait sleeps 350 milliseconds, so a reply comes up to that much later.
 
 #### Scenario: The wait is asked for in the terminal
 
@@ -886,7 +901,7 @@ The usage text of the program SHALL state the range and the default in the line 
 
 - **GIVEN** the schema of `vpn_wait` declares a minimum of 1, a maximum of 45 and a default of 15
 - **WHEN** `che-vpn --help` is run
-- **THEN** the line of its standard output that begins with `che-vpn wait` contains `1 到 45` and `預設 15`
+- **THEN** the line of its standard output that begins with `che-vpn wait`, not counting the spaces before it, contains `1 到 45` and `預設 15`
 
 ---
 ### Requirement: Borrowing a connection records who still needs it
@@ -1192,3 +1207,22 @@ code:
   - Tests/VPNCoreTests/OthersTests.swift
   - README.md
 -->
+
+---
+### Requirement: A request that comes too early is answered
+
+A client that opens with `initialize` and follows the protocol waits for the reply before it sends another request. When it does not wait, the server SHALL still answer each request that it receives while its input is open: with the result, or with an error that says why, which is `-32600` when the only thing wrong is that the handshake it needs is not done. A request SHALL NOT stay without an answer, unless the client cancels it. Which of the two answers comes is not promised.
+
+#### Scenario: Requests are sent without waiting for initialize
+
+- **WHEN** a client sends the messages of the Example in one piece, without waiting between them
+- **THEN** every request in it is answered, and the answer to `initialize`, when it is sent, is a result
+
+##### Example: requests that come early
+
+| Messages, in the order they are sent | Requests that are answered |
+| ------------------------------------ | -------------------------- |
+| `initialize`, `notifications/initialized`, `tools/list` | both |
+| `initialize`, `tools/list` | both |
+| `tools/list`, `initialize` | both |
+| `tools/list` | `tools/list` |

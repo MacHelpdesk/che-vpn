@@ -4,10 +4,6 @@ import Testing
 
 @testable import VPNCore
 
-private let products = URL(fileURLWithPath: #filePath)
-    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    .appendingPathComponent(".build/debug")
-
 private func code(_ result: CallTool.Result) -> String? {
     if case .string(let value)? = result.structuredContent?.objectValue?["code"] { return value }
     return nil

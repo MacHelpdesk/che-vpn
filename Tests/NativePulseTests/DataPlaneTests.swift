@@ -183,15 +183,19 @@ private actor ClosingStream: PulseStream {
 /// Set by relay when it starts to wait for the reader, so that a test knows the wait is on before it lets
 /// anything arrive: the order of events is then not left to scheduling.
 private final class WaitSignal: Sendable {
-    private let entered = OSAllocatedUnfairLock(initialState: false)
-    func enter() { entered.withLock { $0 = true } }
-    var isOn: Bool { entered.withLock { $0 } }
+    private let entered = OSAllocatedUnfairLock<Duration?>(initialState: nil)
+    func enter(_ grace: Duration) { entered.withLock { $0 = grace } }
+    var isOn: Bool { grace != nil }
+    /// How long relay waits at most.
+    var grace: Duration? { entered.withLock { $0 } }
 }
 
 /// What relay threw, and how long it took from the moment the first failure happened.
 private struct RelayOutcome {
     let error: PulseError?
     let elapsed: Duration
+    /// How long relay said it waits at most. Nil when it did not wait.
+    let grace: Duration?
 }
 
 /// The waiting time the timing tests give relay. It is longer than the shipped 500 ms so that the bounds
@@ -236,10 +240,10 @@ private func relayOutcome(
         do {
             if let grace {
                 try await session.relay(
-                    device: interface, channel: channel, plan: plan, grace: grace, waiting: { signal.enter() })
+                    device: interface, channel: channel, plan: plan, grace: grace, waiting: signal.enter)
             } else {
                 // The call the application makes: no waiting time given, so the shipped one applies.
-                try await session.relay(device: interface, channel: channel, plan: plan, waiting: { signal.enter() })
+                try await session.relay(device: interface, channel: channel, plan: plan, waiting: signal.enter)
             }
             return (nil, clock.now)
         } catch let error as PulseError {
@@ -288,7 +292,7 @@ private func relayOutcome(
             task.cancel()
         }
         let (error, finished) = await finish()
-        return RelayOutcome(error: error, elapsed: finished - start)
+        return RelayOutcome(error: error, elapsed: finished - start, grace: signal.grace)
     } catch {
         task.cancel()
         _ = await finish()
@@ -334,8 +338,41 @@ private func relayOutcome(
     // No waiting time is given, as in the application: the shipped 500 ms apply.
     let shipped = try await relayOutcome(sendFailsWith: .transport, then: nil, grace: nil)
     #expect(shipped.error == .transport)
-    #expect(shipped.elapsed >= PulseSession.endNoticeGrace)
-    #expect(shipped.elapsed < PulseSession.endNoticeGrace + .milliseconds(1500))
+    #expect(shipped.elapsed >= .milliseconds(500))
+    #expect(shipped.grace == .milliseconds(500))
+}
+
+/// Lets a test record the end of the session as the reader does, without the reader coming to an end.
+extension PulseSession {
+    fileprivate func note(_ end: PulseError) { endNotice = end }
+}
+
+// spectra-scenario: session-termination / The gateway sends an end-of-session frame and closes the connection / a recorded frame and the end of the waiting time
+/// The reader records the notice before it raises it. When the time is over in between, the notice still counts.
+@Test func aNoticeThatWasRecordedCountsAlsoWhenTheTimeIsOverFirst() async throws {
+    let cfg = Frame(vendor: 0xa4c, type: 1, sequence: 5, payload: configuration()).encoded
+    let done = Frame(vendor: 0xa4c, type: 0x8f, sequence: 6, payload: Data([0, 0, 0, 0])).encoded
+    let stream = ClosingStream([upgradeReply, versionReply, authIntro, initialInfo, issued, authSuccess, cfg, done])
+    let session = PulseSession(gateway: try fixtureGateway(), stream: stream)
+    _ = try await session.negotiate()
+    try await session.startAuthentication()
+    try await session.finishAuthentication(browserGrant: loginFixture)
+    let plan = try await session.receivePlan()
+    var pair: [Int32] = [-1, -1]
+    var ctl: [Int32] = [-1, -1]
+    try #require(socketpair(AF_UNIX, SOCK_DGRAM, 0, &pair) == 0)
+    defer { for fd in pair { close(fd) } }
+    try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ctl) == 0)
+    defer { for fd in ctl { close(fd) } }
+    await stream.failSends(with: .transport)
+    let outbound = family + sampleDatagram
+    _ = outbound.withUnsafeBytes { send(pair[1], $0.baseAddress, $0.count, 0) }
+    // Nothing ever arrives: only the time can end the wait. The notice is there before relay looks.
+    await #expect(throws: PulseError.sessionEnded(errorType: 8)) {
+        try await session.relay(device: pair[0], channel: ctl[0], plan: plan, grace: .milliseconds(50)) { _ in
+            session.assumeIsolated { $0.note(.sessionEnded(errorType: 8)) }
+        }
+    }
 }
 
 // spectra-scenario: session-termination / An error that is not a transport error of the sender

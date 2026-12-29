@@ -433,13 +433,14 @@ private let question = "要在這台 Mac 記住這組 VPN 的登入狀態嗎？"
     }
 }
 
+private final class ThisBuild {}
+
 // spectra-scenario: connection-scope / The sign-in program looks for the tunnel program
 // spectra-scenario: connection-scope / The sign-in program looks for the tunnel program / answers of a tunnel program
 @MainActor
 @Test func onlyATunnelProgramThatTakesTheSameSettingsIsUsed() async throws {
-    let products = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent(".build/debug")
+    // Beside the tests that run now, whatever the folder and the configuration of the build.
+    let products = Bundle(for: ThisBuild.self).bundleURL.deletingLastPathComponent()
     #expect(Tunnel.check(products.appendingPathComponent("che-vpn-tunnel")))
     let (_, folder) = scratch()
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
