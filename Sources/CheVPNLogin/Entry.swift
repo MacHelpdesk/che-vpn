@@ -66,6 +66,8 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var ending = false
     /// The question whether to cancel is on the screen.
     private var asking = false
+    /// The end of the sign-in while that question was there: it goes on when the question is gone.
+    private var leaving: (() -> Void)?
     private var lastState: VPNState?
     /// The connection had been there.
     private(set) var connected = false
@@ -359,7 +361,13 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
     @objc func stopRequest() {
         guard !ending else { return }
-        if !connecting && !confirmsCancelling() { return }
+        let goesOn = !connecting && !confirmsCancelling()
+        // The sign-in ended while the question was there: now that it is gone, the person is told, if there is a reason.
+        if let leaving {
+            self.leaving = nil
+            return leaving()
+        }
+        if goesOn { return }
         // The sign-in can have ended, or have been finished, in the moment of the answer.
         guard !ending else { return }
         if connecting {
@@ -414,10 +422,9 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         return .terminateNow
     }
 
-    private func finish(_ result: TunnelEvent) {
+    func finish(_ result: TunnelEvent) {
         guard !ending else { return }
         ending = true
-        if asking { withdraw() }
         watcher?.cancel()
         setup?.cancel()
         session?.close()
@@ -425,8 +432,18 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         webView?.configuration.websiteDataStore.httpCookieStore.remove(self)
         webView?.stopLoading()
         window?.orderOut(nil)
+        let report = FailureAlert.record(result, worker)
+        if asking {
+            leaving = { [self] in leave(report) }
+            withdraw()
+        } else {
+            leave(report)
+        }
+    }
+
+    private func leave(_ report: FailureReport?) {
         // The person knows that they have cancelled.
-        if let report = FailureAlert.record(result, worker), report.failure != .loginCancelled {
+        if let report, report.failure != .loginCancelled {
             let alert = NSAlert()
             alert.messageText = report.title
             alert.informativeText = report.text + "\n\n診斷代碼  " + report.diagnostic

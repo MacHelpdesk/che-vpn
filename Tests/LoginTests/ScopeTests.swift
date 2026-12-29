@@ -832,6 +832,42 @@ extension PulseSession {
     try worker.change(.disconnected)
 }
 
+/// The sign-in ends while the question is there: the question is gone before the person is told why.
+@MainActor
+@Test func theQuestionGoesAwayWhenTheSignInHasEnded() async throws {
+    _ = NSApplication.shared
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let id = try store.add("https://vpn.example.org/").id
+    try store.remember(id, enabled: false)
+    let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+    let over = DispatchSemaphore(value: 0)
+    defer { over.signal() }
+    var steps = [String]()
+    var meanwhile: () -> Void = {}
+    let controller = LoginController(
+        worker, installed: { true },
+        open: { _ in
+            over.wait()
+            throw PulseError.denied
+        },
+        show: {
+            guard $0.messageText.hasPrefix("要取消") else {
+                steps.append("told")
+                return .alertFirstButtonReturn
+            }
+            meanwhile()
+            steps.append("question gone")
+            return .alertFirstButtonReturn
+        }, withdraw: { steps.append("withdrawn") }, quit: { steps.append("quit") })
+    controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    meanwhile = { controller.finish(.failed(.timeout, established: false)) }
+    controller.stopRequest()
+    #expect(steps == ["withdrawn", "question gone", "told", "quit"])
+    let status = try store.status(id)
+    #expect(status.state == .failed && status.failure == .timeout)
+}
+
 /// The system gives a reason when it ends every program. That is nobody cancelling a sign-in.
 @MainActor
 @Test func loggingOutIsNotCancellingASignIn() {
