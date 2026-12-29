@@ -8,7 +8,7 @@ How the programs of Che VPN are put together, checked and installed on this Mac,
 
 ### Requirement: The layout is built and installed by a program of this repository
 
-`che-vpn-package stage` SHALL put the program `che-vpn` beside the application `Che VPN.app`, which holds `che-vpn-login`, `che-vpn-tunnel` and the text of the licence, sign each under its own name for this Mac, check the layout, and keep it as `.build/che-vpn-build-` followed by sixteen hexadecimal digits of a digest over the names and contents, to which `.build/package` leads. It SHALL refuse programs that are older than one of their sources, and SHALL refuse when a module of a program has no source file to compare with. `stage --install` SHALL copy the layout to `~/.local/libexec`, and make the link `~/.local/libexec/che-vpn` to it and the link `~/.local/bin/che-vpn` to the program in it. The home directory SHALL be written into the links as the launcher of the plugin reads it; without an absolute home directory other than `/` nothing SHALL be installed. A file SHALL never be replaced by a link, and a link only when it was made by an installation of Che VPN: the link of the version leads to `che-vpn-build-` and exactly sixteen hexadecimal digits in `~/.local/libexec`, the link of the command to the program behind the link of the version. `check` SHALL look at the directory it is given and work in every directory; `stage` and the steps of a release that use the sources or `.build` SHALL refuse when the current directory is not that of the sources.
+`che-vpn-package stage` SHALL put the program `che-vpn` beside the application `Che VPN.app`, which holds `che-vpn-login`, `che-vpn-tunnel` the text of the licence and the notices of the packages, sign each under its own name for this Mac, check the layout, and keep it as `.build/che-vpn-build-` followed by sixteen hexadecimal digits of a digest over the names and contents, to which `.build/package` leads. It SHALL refuse programs that are older than one of their sources, and SHALL refuse when a module of a program has no source file to compare with. `stage --install` SHALL copy the layout to `~/.local/libexec`, and make the link `~/.local/libexec/che-vpn` to it and the link `~/.local/bin/che-vpn` to the program in it. The home directory SHALL be written into the links as the launcher of the plugin reads it; without an absolute home directory other than `/` nothing SHALL be installed. A file SHALL never be replaced by a link, and a link only when it was made by an installation of Che VPN: the link of the version leads to `che-vpn-build-` and exactly sixteen hexadecimal digits in `~/.local/libexec`, the link of the command to the program behind the link of the version. `check` SHALL look at the directory it is given and work in every directory; `stage` and the steps of a release that use the sources or `.build` SHALL refuse when the current directory is not that of the sources.
 
 #### Scenario: The programs are staged and installed
 
@@ -19,7 +19,7 @@ How the programs of Che VPN are put together, checked and installed on this Mac,
 
 | Place | Holds |
 | ----- | ----- |
-| `.build/che-vpn-build-` and the digest | `che-vpn`, and in `Che VPN.app` the two other programs, the icon, the licence, the description and the signature; nothing else |
+| `.build/che-vpn-build-` and the digest | `che-vpn`, and in `Che VPN.app` the two other programs, the icon, the licence, the notices of the packages, the description and the signature; nothing else |
 | each of the three programs there | a signature for this Mac only, under its own name |
 | `.build/package` | a link to that directory; no unfinished directory is left beside it |
 | staged a second time | the same directory |
@@ -125,6 +125,18 @@ How the programs of Che VPN are put together, checked and installed on this Mac,
 | `check .` | what the check finds: the program `che-vpn` is missing |
 | `release-verify missing.zip 0.4.0` | the archive cannot be read |
 | `check . --products x` | the usage: `check` takes one directory |
+
+
+<!-- @trace
+source: idd-46-notices-of-the-packages
+updated: 2026-12-29
+code:
+  - CHANGELOG.md
+  - README.md
+  - Sources/Packaging/Layout.swift
+  - Sources/Packaging/Notices.swift
+  - Tests/PackagingTests/PackagingTests.swift
+-->
 
 ---
 ### Requirement: Only the login program reads the keychain
@@ -294,3 +306,46 @@ No executable check: making an archive that passes needs the certificate and the
 | `a'b` | handed on |
 | `a$b$(HOME)` | handed on |
 | empty | refused, and the message names the variable |
+
+---
+### Requirement: The layout holds the licences of the packages it is built with
+
+The application SHALL hold a file `THIRD-PARTY-NOTICES.txt` with the licences and notices of every package that `Package.resolved` pins: for each its name, its version, its address, and the unchanged text of each file in its sources whose name begins with `LICENSE`, `LICENCE`, `NOTICE` or `COPYING`, the ones at the top first. Hidden files do not count. After them come the files in `Resources/notices/` and the name of the package, for code of others that a package holds without its licence. The file SHALL be written anew for every layout, from the sources that this build has used. Packaging SHALL stop when `Package.resolved` cannot be read, when the sources of a package are not of the pinned revision, when they hold no licence, and when `Resources/notices` names a package that is not pinned. A package that no program links is named as well.
+
+#### Scenario: The notices are written
+
+- **WHEN** two packages are pinned, and their sources and `Resources/notices` hold the files of the Example
+- **THEN** the notices name both packages, in the order of their names, with the files of the Example in this order
+
+##### Example: what the notices hold
+
+| Package | Files with the licence or a notice | Not in the notices |
+| ------- | ---------------------------------- | ------------------ |
+| alpha | `Licence-MIT` | `Sources/licenses.swift`, `.hidden/LICENSE` |
+| beta | `LICENSE.txt`, `NOTICE.txt`, `Sources/C/LICENSE`, and `part.txt` of `Resources/notices/beta` | `README` |
+
+#### Scenario: The notices cannot be written
+
+- **WHEN** a layout is made with the flaw of the Example
+- **THEN** the packaging refuses
+
+##### Example: what stops the packaging
+
+| Flaw |
+| ---- |
+| no pins |
+| no sources |
+| another version |
+| no licence |
+| a text of a package that is gone |
+
+<!-- @trace
+source: idd-46-notices-of-the-packages
+updated: 2026-12-29
+code:
+  - CHANGELOG.md
+  - README.md
+  - Sources/Packaging/Layout.swift
+  - Sources/Packaging/Notices.swift
+  - Tests/PackagingTests/PackagingTests.swift
+-->
