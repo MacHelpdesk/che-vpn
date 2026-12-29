@@ -176,7 +176,7 @@ che-vpn scope ID 192.0.2.10 198.51.100.0/24
 
 - 閘道沒有送出結束通知就中斷，或很久沒有回應：先嘗試恢復，三次都連不上時是 `transportError`。
 - 恢復時閘道要求裝置檢查：`hostCheckRequired`。
-- 第一次連線、本人還沒登入時收到結束通知：這時沒有工作階段可以結束，和其他不該出現的回答一樣，版本交握階段是 `pulseNegotiation`，之後是 `protocolMismatch`。
+- 第一次連線、登入視窗開啟之前收到結束通知：這時沒有工作階段可以結束，和其他不該出現的回答一樣，版本交握階段是 `pulseNegotiation`，之後是 `protocolMismatch`。登入視窗開著的期間送來的通知，要到登入完成後才讀得到，所以算成上面的第 4 種。
 - 連線結束後網路設定還原失敗：`networkCleanup`，`next_action` 是 `review_failure`。不論連線為什麼結束都一樣，因為這是要先處理的事。
 
 還原失敗、而連線原本是在前三種時候結束的，上面的代碼改放在 `ended_by` 欄位，有數字時也帶 `gateway_error_type`。視窗與說明這個失敗的回覆（`vpn_status`、`vpn_wait`、被拒絕的 `vpn_connect`）先說明還原失敗，再用一句話說明閘道先前結束了這次連線；診斷代碼寫成 `networkCleanup · sessionTimedOut (8) · pulse` 這樣的形式。還原失敗、而連線是因為別的原因結束時，沒有 `ended_by`，也沒有 `gateway_error_type`。
