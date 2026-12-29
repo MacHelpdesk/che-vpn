@@ -98,7 +98,7 @@ extension Failure {
         case .tunnelRejected: "閘道未建立 VPN 通道，請確認服務支援 Network Connect 及目前的驗證方式。"
         case .configurationFailed: "無法確認虛擬網路介面已完成設定。"
         case .certificateInvalid: "伺服器憑證驗證失敗，連線已停止。"
-        case .loginCancelled: "使用者已取消登入。"
+        case .loginCancelled: "本人取消了這次登入，沒有連線。本人同意後才重新連線。"
         case .sessionTimedOut: "閘道結束了這次連線：工作階段已逾時。請重新連線並登入。"
         case .sessionReplaced: "閘道結束了這次連線：同一個帳號在別處建立了新的連線。重新連線可能中斷另一邊，請先確認。"
         case .sessionEnded: "閘道結束了這次連線。請重新連線並登入。"

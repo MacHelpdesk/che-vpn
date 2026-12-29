@@ -747,3 +747,163 @@ extension PulseSession {
     // The second look is before the first attempt, not before the second one.
     #expect(!helper.events.contains("resume"))
 }
+
+// spectra-scenario: tunnel-start / The person ends the sign-in
+// spectra-scenario: tunnel-start / The person ends the sign-in / what the person does
+@MainActor
+@Test func aCancelledSignInIsAskedAboutAndRecorded() async throws {
+    _ = NSApplication.shared
+    let cancelling = "要取消這次登入嗎？"
+    // What the person does, whether the answer is to go on, what is shown, and the failure.
+    let rows: [(String, Bool, [String], Failure?)] = [
+        ("cancels", true, [cancelling], nil), ("cancels", false, [cancelling], .loginCancelled),
+        ("closes", true, [cancelling], nil), ("closes", false, [cancelling], .loginCancelled),
+        ("quits", false, [], .loginCancelled), ("refuses the question", false, [question], .loginCancelled),
+    ]
+    for (act, goesOn, titles, failure) in rows {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let id = try store.add("https://vpn.example.org/").id
+        if act != "refuses the question" { try store.remember(id, enabled: false) }
+        let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+        let over = DispatchSemaphore(value: 0)
+        defer { over.signal() }
+        var shown = [String]()
+        var ends = 0
+        let controller = LoginController(
+            worker, installed: { true },
+            open: { _ in
+                over.wait()
+                throw PulseError.denied
+            },
+            show: {
+                shown.append($0.messageText)
+                if $0.messageText == question { return .alertThirdButtonReturn }
+                // The first one is the default: a stray Return goes on.
+                #expect($0.buttons.map(\.title) == ["繼續登入", "取消登入"] && $0.buttons.first?.keyEquivalent == "\r")
+                return goesOn ? .alertFirstButtonReturn : .alertSecondButtonReturn
+            }, quit: { ends += 1 })
+        controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        switch act {
+        case "cancels": controller.stopRequest()
+        case "closes": #expect(!controller.windowShouldClose(NSWindow()))
+        case "quits": #expect(controller.applicationShouldTerminate(NSApplication.shared) == .terminateNow)
+        default: break
+        }
+        let status = try store.status(id)
+        #expect(shown == titles, "\(act)")
+        #expect(status.failure == failure && (status.state == .failed) == (failure != nil), "\(act)")
+        #expect(ends == (failure == nil || act == "quits" ? 0 : 1), "\(act)")
+        if failure != nil { #expect(status.nextAction == .retry) } else { try worker.change(.disconnected) }
+    }
+}
+
+// spectra-scenario: tunnel-start / The sign-in is finished while the question is there
+@MainActor
+@Test func theQuestionGoesAwayWhenTheSignInIsFinished() async throws {
+    _ = NSApplication.shared
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let id = try store.add("https://vpn.example.org/").id
+    try store.remember(id, enabled: false)
+    let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+    let over = DispatchSemaphore(value: 0)
+    defer { over.signal() }
+    var withdrawn = 0
+    var meanwhile: () -> Void = {}
+    let controller = LoginController(
+        worker, installed: { true },
+        open: { _ in
+            over.wait()
+            throw PulseError.denied
+        },
+        show: { _ in
+            meanwhile()
+            return withdrawn == 1 ? .alertFirstButtonReturn : .alertSecondButtonReturn
+        }, withdraw: { withdrawn += 1 }, quit: {})
+    controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    meanwhile = { controller.signInFinished() }
+    controller.stopRequest()
+    #expect(withdrawn == 1)
+    #expect(try !worker.shouldStop())
+    // Nothing is asked any more, and nothing is there to withdraw.
+    controller.signInFinished()
+    #expect(withdrawn == 1)
+    try worker.change(.disconnected)
+}
+
+/// The sign-in ends while the question is there: the question is gone before the person is told why.
+@MainActor
+@Test func theQuestionGoesAwayWhenTheSignInHasEnded() async throws {
+    _ = NSApplication.shared
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let id = try store.add("https://vpn.example.org/").id
+    try store.remember(id, enabled: false)
+    let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+    let over = DispatchSemaphore(value: 0)
+    defer { over.signal() }
+    var steps = [String]()
+    var meanwhile: () -> Void = {}
+    let controller = LoginController(
+        worker, installed: { true },
+        open: { _ in
+            over.wait()
+            throw PulseError.denied
+        },
+        show: {
+            guard $0.messageText.hasPrefix("要取消") else {
+                steps.append("told")
+                return .alertFirstButtonReturn
+            }
+            meanwhile()
+            steps.append("question gone")
+            return .alertFirstButtonReturn
+        }, withdraw: { steps.append("withdrawn") }, quit: { steps.append("quit") })
+    controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    meanwhile = { controller.finish(.failed(.timeout, established: false)) }
+    controller.stopRequest()
+    #expect(steps == ["withdrawn", "question gone", "told", "quit"])
+    let status = try store.status(id)
+    #expect(status.state == .failed && status.failure == .timeout)
+}
+
+/// The system gives a reason when it ends every program. That is nobody cancelling a sign-in.
+@MainActor
+@Test func loggingOutIsNotCancellingASignIn() {
+    let quit = NSAppleEventDescriptor(
+        eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEQuitApplication), targetDescriptor: nil,
+        returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+    #expect(!LoginController.endsWithTheSession(nil) && !LoginController.endsWithTheSession(quit))
+    quit.setAttribute(NSAppleEventDescriptor(enumCode: kAEShutDown), forKeyword: AEKeyword(kAEQuitReason))
+    #expect(LoginController.endsWithTheSession(quit))
+}
+
+/// Another request of the client ends the sign-in: nobody has cancelled it.
+@MainActor
+@Test func aSignInThatWasEndedByARequestIsNotCancelled() async throws {
+    _ = NSApplication.shared
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let id = try store.add("https://vpn.example.org/").id
+    try store.remember(id, enabled: false)
+    let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+    let over = DispatchSemaphore(value: 0)
+    defer { over.signal() }
+    var ends = 0
+    let controller = LoginController(
+        worker, installed: { true },
+        open: { _ in
+            over.wait()
+            throw PulseError.denied
+        },
+        show: { _ in
+            Issue.record("nothing is asked")
+            return .alertFirstButtonReturn
+        }, quit: { ends += 1 })
+    controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    _ = try store.request(.disconnect, id: id)
+    let end = ContinuousClock.now.advanced(by: .seconds(60))
+    while ends == 0, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(try store.status(id).state == .disconnected && store.status(id).failure == nil)
+}
