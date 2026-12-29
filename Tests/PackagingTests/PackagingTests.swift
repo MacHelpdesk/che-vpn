@@ -583,6 +583,33 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
     #expect(try contents() == before)
 }
 
+// spectra-scenario: packaging / The notarization cannot be looked up yet
+// spectra-scenario: packaging / The notarization cannot be looked up yet / how long the last step waits
+// spec-example: packaging / how long the last step waits
+@Test(arguments: [(0, 0, true), (6, 6, true), (30, 30, true), (31, 30, false)])
+func theLastStepWaitsForTheTicket(missing: Int, waits: Int, passes: Bool) throws {
+    var (asked, slept, said) = (0, [TimeInterval](), [String]())
+    let root = URL(fileURLWithPath: "/nowhere")
+    func run() throws {
+        try Release.awaitNotarized(
+            root,
+            check: {
+                #expect($0 == root)
+                asked += 1
+                if asked <= missing { throw Refusal("codesign: not notarized") }
+            }, sleep: { slept.append($0) }, say: { said.append($0) })
+    }
+    if passes { try run() } else {
+        #expect { try run() } throws: {
+            let text = ($0 as? Refusal)?.description ?? ""
+            return text.hasPrefix("等了 15 分鐘") && text.hasSuffix("codesign: not notarized")
+        }
+    }
+    #expect(slept == Array(repeating: 30, count: waits) && asked == waits + 1)
+    // Said once, before the first wait.
+    #expect(said.count == (missing == 0 ? 0 : 1))
+}
+
 // spec-example: packaging / what is in the directory of the releases
 @Test func whatPassedIsPublishedWithItsOwnSum() throws {
     let scratch = try Scratch()

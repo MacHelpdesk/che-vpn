@@ -250,7 +250,7 @@ make release-notarize NOTARY_PROFILE="<公證設定的名稱>"   # 確認是發�
 make release-finish                                        # 附上票證、重新壓縮、解開後檢查內容、版本、簽章與公證
 ```
 
-`make release-signed` 依序做完三步。公證剛通過時，第三步可能因為 Apple 那邊還查不到 `che-vpn` 的公證而停下；過幾分鐘再執行一次 `make release-finish` 就好，不必重做前兩步（[#36](https://github.com/MacHelpdesk/che-vpn/issues/36)）。
+`make release-signed` 依序做完三步。公證剛通過時，Apple 那邊可能還查不到 `che-vpn` 的公證；第三步會說明原因，每 30 秒再查一次，最多等 15 分鐘。還是查不到才停下，那時確認網路，再執行一次 `make release-finish`，不必重做前兩步。
 
 結果在 `.build/dist/`，旁邊有 SHA-256；沒有通過檢查的檔案不會放進去。那裡已經有同一版的壓縮檔或它的 `.sha256` 時，第三步會停下，不會覆寫；要重做同一版，先把這兩個檔移走。啟動程式不比對這個 `.sha256`。發布到 GitHub 時，tag 是 `v<版本>`，檔名照上面的格式，plugin 才找得到。
 
