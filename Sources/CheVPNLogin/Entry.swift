@@ -66,7 +66,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var ending = false
     private var lastState: VPNState?
     /// The connection had been there.
-    private var connected = false
+    private(set) var connected = false
     private var watcher: Task<Void, Never>?
     private var loginStart = ContinuousClock.now
     private var reminder = LoginReminder()

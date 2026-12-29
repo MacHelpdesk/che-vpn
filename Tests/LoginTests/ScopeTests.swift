@@ -616,16 +616,18 @@ extension PulseSession {
         try store.remember(id, enabled: false)
         let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
         let file = store.directory.appendingPathComponent("state.json")
+        let opened = OSAllocatedUnfairLock(initialState: false)
+        let over = DispatchSemaphore(value: 0)
+        defer { over.signal() }
         var shown = [String]()
         var ends = 0
         let controller = LoginController(
             worker, installed: { true },
             open: { _ in
-                // Not on the main thread. The window looks every 0.7 seconds meanwhile, and nothing else does.
+                // Not on the main thread. Until the window has ended nothing but the window looks at the state.
                 if connected { try worker.change(.connected) }
-                Thread.sleep(forTimeInterval: 1)
-                try Data("{".utf8).write(to: file)
-                Thread.sleep(forTimeInterval: 1.5)
+                opened.withLock { $0 = true }
+                over.wait()
                 throw PulseError.denied
             },
             show: {
@@ -633,7 +635,11 @@ extension PulseSession {
                 return .alertFirstButtonReturn
             }, quit: { ends += 1 })
         controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
-        let end = ContinuousClock.now.advanced(by: .seconds(10))
+        let end = ContinuousClock.now.advanced(by: .seconds(60))
+        while !opened.withLock({ $0 }) || controller.connected != connected, ContinuousClock.now < end {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try Data("{".utf8).write(to: file)
         while ends == 0, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
         #expect(ends == 1 && shown.last == (connected ? "Che VPN 連線已結束" : "Che VPN 無法完成連線"))
     }
