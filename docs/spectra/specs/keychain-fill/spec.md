@@ -10,7 +10,7 @@ What the sign-in window writes into a web page from the keychain when the person
 
 The sign-in window SHALL fill in the account, the password or both from the keychain only after the person pressed 從鑰匙圈填入 and confirmed the site and the fields. The keychain SHALL be read after that confirmation only, and only for the fields that are filled in. The page SHALL be looked at again after the confirmation and before the filling; when it has changed, nothing is filled in.
 
-A login is one form of the page that is sent to the same site with POST, that can be seen, and that has at most one field for an account and one for a password. The fields that belong to no form count together as one such form: some pages send them with a program of their own. Nothing says then where they are sent, and the confirmation SHALL tell the person so. Where a form is sent SHALL be read from the form itself, also when one of its fields has the name of that property. A button of the form that sends it to another site, with GET or into another window counts as the form doing so, also a button with an image or outside the form. A field for a code, for a new password or for a repeated one SHALL NOT be filled in. A form with a password goes before forms that ask for an account only: those are taken only when no password field can be seen on the whole page, because one of them can be for a forgotten password. A form with a password field for a code or a new password is not one without a password, and SHALL NOT be filled in. A form without a password SHALL be taken only when its field is marked as `username` or says that it is for an account; a field that says only that it is for an e-mail address is not enough. A form whose password field is not empty SHALL NOT be filled in. `autocomplete="off"` is about what a browser does by itself and SHALL NOT keep a field from being filled in when the person asks; beside another account field, the one with that mark is not the account. An account that is typed already SHALL be kept: when it is another one, nothing is filled in.
+A login is one form of the page that is sent to the same site with POST, that can be seen, and that has at most one field for an account and one for a password. The fields that belong to no form count together as one such form: some pages send them with a program of their own. Nothing says then where they are sent, and the confirmation SHALL tell the person so. Where a form is sent SHALL be read from the form itself, also when one of its fields has the name of that property. A button of the form that sends it to another site, with GET or into another window counts as the form doing so, also a button with an image or outside the form. A button that does not send the form, or only closes a dialog, does not count. A field for a code, for a new password or for a repeated one SHALL NOT be filled in. A form with a password goes before forms that ask for an account only: those are taken only when no password field can be seen on the whole page, because one of them can be for a forgotten password. A form with a password field for a code or a new password is not one without a password, and SHALL NOT be filled in. A form without a password SHALL be taken only when its field is marked as `username` or says that it is for an account; a field that says only that it is for an e-mail address is not enough. A form whose password field is not empty SHALL NOT be filled in. `autocomplete="off"` is about what a browser does by itself and SHALL NOT keep a field from being filled in when the person asks; beside another account field, the one with that mark is not the account. An account that is typed already SHALL be kept: when it is another one, nothing is filled in.
 
 The window SHALL NOT send the form, press a button of the page or choose a way to verify.
 
@@ -59,6 +59,14 @@ When nothing is filled in, the window SHALL say which of the reasons of the Exam
 | -------- | ---------------- | ------ |
 | is sent to another site, or with GET | `loose`, `action` or `method` | not filled in: it is not sent back to this site in a safe way |
 | is sent to this site with POST | `loose`, `action`, `method`, `target` and `elements` | both filled in, and the confirmation does not say that the destination is unknown |
+
+##### Example: buttons that send the login nowhere else
+
+| Button of the login | Filled in |
+| ------------------- | --------- |
+| closes a dialog (`formmethod="dialog"`) | both |
+| of the type `button`, whatever else it says | both |
+| `formtarget` is `_top` or `_SELF` | both |
 
 ##### Example: the button is pressed again
 
