@@ -395,8 +395,6 @@ func onlyTheNamesTheLauncherAcceptsAreInARelease(names: [String], accepted: Bool
     for name in [Identity.cli, Identity.login, Identity.tunnel] { #expect(verify.contains(name)) }
 }
 
-// spectra-scenario: packaging / The layout is checked / a layout that is not complete
-// spec-example: packaging / a layout that is not complete
 // spectra-scenario: packaging / The sources are searched for the keychain / names that are searched for
 @Test func onlyTheLoginProgramUsesTheKeychain() throws {
     let sources = repository.appendingPathComponent("Sources")
@@ -416,6 +414,8 @@ func onlyTheNamesTheLauncherAcceptsAreInARelease(names: [String], accepted: Bool
     #expect(users == ["CheVPNLogin"])
 }
 
+// spectra-scenario: packaging / The layout is checked / a layout that is not complete
+// spec-example: packaging / a layout that is not complete
 @Test func aLayoutWithoutItsProgramsIsRefused() throws {
     let scratch = try Scratch()
     #expect(throws: Refusal("版面檢查沒有通過：缺少執行檔 che-vpn")) { try BundleCheck.run(scratch.url) }
@@ -622,6 +622,7 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
         [
             "Beta": ["Sources/C/LICENSE": "inner", "LICENSE.txt": "The licence of Beta", "NOTICE.txt": "Names of Beta", "README": "no"],
             "Alpha": ["Licence-MIT": "The licence of Alpha", "Sources/licenses.swift": "no", ".hidden/LICENSE": "no"],
+            "Gamma": ["LICENSES/MIT.txt": "The licence of Gamma"],
         ])
     let own = try scratch.directory("project/Resources/notices/beta")
     try Data("What Beta does not say".utf8).write(to: own.appendingPathComponent("part.txt"))
@@ -633,13 +634,17 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
         Array(parts) == [
             "\(line)\nalpha 1.2.3\nhttps://example.org/someone/Alpha.git", "--- Licence-MIT", "The licence of Alpha",
             "\(line)\nbeta 1.2.3\nhttps://example.org/someone/Beta.git", "--- LICENSE.txt", "The licence of Beta",
-            "--- NOTICE.txt", "Names of Beta", "--- Sources/C/LICENSE", "inner", "--- part.txt", "What Beta does not say\n",
+            "--- NOTICE.txt", "Names of Beta", "--- Sources/C/LICENSE", "inner", "--- part.txt", "What Beta does not say",
+            "\(line)\ngamma 1.2.3\nhttps://example.org/someone/Gamma.git", "--- LICENSES/MIT.txt", "The licence of Gamma\n",
         ])
 }
 
 // spectra-scenario: packaging / The notices cannot be written
 // spectra-scenario: packaging / The notices cannot be written / what stops the packaging
-@Test(arguments: ["no pins", "no sources", "another version", "no licence", "a text of a package that is gone"])
+@Test(arguments: [
+    "no pins", "no sources", "another version", "no licence", "only a notice", "only the licence of code in it",
+    "a link in place of the licence", "a text of a package that is gone",
+])
 func withoutTheNoticesNothingIsPackaged(flaw: String) throws {
     let scratch = try Scratch()
     let project = try project(scratch)
@@ -648,7 +653,18 @@ func withoutTheNoticesNothingIsPackaged(flaw: String) throws {
     case "no pins": try FileManager.default.removeItem(at: project.appendingPathComponent("Package.resolved"))
     case "no sources": try FileManager.default.removeItem(at: package)
     case "another version": try Data("bbbb\n".utf8).write(to: package.appendingPathComponent(".git/HEAD"))
-    case "no licence": try FileManager.default.removeItem(at: package.appendingPathComponent("LICENSE"))
+    case "no licence", "only a notice", "only the licence of code in it", "a link in place of the licence":
+        try FileManager.default.removeItem(at: package.appendingPathComponent("LICENSE"))
+        try Data("Names".utf8).write(to: package.appendingPathComponent(flaw == "no licence" ? "README" : "NOTICE.txt"))
+        if flaw.contains("code in it") {
+            try FileManager.default.createDirectory(
+                at: package.appendingPathComponent("Sources/C"), withIntermediateDirectories: true)
+            try Data("inner".utf8).write(to: package.appendingPathComponent("Sources/C/LICENSE"))
+        }
+        if flaw.contains("link") {
+            try FileManager.default.createSymbolicLink(
+                atPath: package.path + "/LICENSE", withDestinationPath: "NOTICE.txt")
+        }
     default: _ = try scratch.directory("project/Resources/notices/beta")
     }
     #expect(throws: Refusal.self) {
