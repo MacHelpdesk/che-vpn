@@ -110,9 +110,13 @@ package enum Installation {
             // Complete and checked before it gets the name of a version: a copy that was interrupted never has one.
             let pending = base + "/.che-vpn-" + UUID().uuidString.lowercased()
             defer { try? files.removeItem(atPath: pending) }
-            try files.copyItem(atPath: root.path, toPath: pending)
-            try check(URL(fileURLWithPath: pending))
-            guard rename(pending, destination) == 0 else { throw Refusal("無法放到 \(destination)") }
+            // A new directory around the copy: the copy itself has the date of what was copied, and removeLeftovers of
+            // another installation would take it for an old one.
+            try files.createDirectory(atPath: pending, withIntermediateDirectories: false)
+            let copy = pending + "/" + root.lastPathComponent
+            try files.copyItem(atPath: root.path, toPath: copy)
+            try check(URL(fileURLWithPath: copy))
+            guard rename(copy, destination) == 0 else { throw Refusal("無法放到 \(destination)") }
         }
         // As the launcher does: the link of the command leads through the other one and changes nothing by itself. When
         // it cannot be made, the version in use stays.

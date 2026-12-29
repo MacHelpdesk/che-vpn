@@ -276,7 +276,7 @@ func aRefusedInstallationChangesNothing(reason: String) throws {
     #expect(throws: (any Error).self) {
         try Installation.install(root, home: home) { copy in
             // Not under the name of a version yet.
-            #expect(!Links.isBuild(copy.lastPathComponent) && !reason.contains("file"))
+            #expect(copy.path != home + "/.local/libexec/" + root.lastPathComponent && !reason.contains("file"))
             if !shut { throw Refusal("the check") }
         }
     }
@@ -293,6 +293,14 @@ func aRefusedInstallationChangesNothing(reason: String) throws {
     for name in [old, ".che-vpn-download.1.abc", ".che-vpn-mine", "che-vpn-build-1111111111111111"] { _ = try scratch.directory(name) }
     Installation.removeLeftovers(scratch.url.path)
     #expect(scratch.remains(old))
+    // The copy of a layout that was built long ago is not old itself: another installation leaves it alone.
+    let source = try scratch.directory("source/che-vpn-build-2222222222222222")
+    try FileManager.default.setAttributes([.creationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: source.path)
+    try Installation.install(source, home: scratch.url.appendingPathComponent("home").path) { copy in
+        Installation.removeLeftovers(scratch.url.path + "/home/.local/libexec")
+        #expect(FileManager.default.fileExists(atPath: copy.path))
+    }
+    for name in ["source", "home"] { try FileManager.default.removeItem(at: scratch.url.appendingPathComponent(name)) }
     Installation.removeLeftovers(scratch.url.path, before: Date(timeIntervalSinceNow: 60))
     #expect(
         try FileManager.default.contentsOfDirectory(atPath: scratch.url.path).sorted()
