@@ -201,14 +201,21 @@ A certificate that is not accepted at an attempt to resume the session SHALL use
 | ---------- | ---------- | ------ |
 | has a certificate that nobody signed | a host name | certificate, at once |
 | has a certificate that nobody signed | an address | certificate, at once |
-| closes the connection, with a notification or without, or resets it | an address | lost transport, at once |
-| reports an error, or answers without TLS | an address | lost transport, at once |
-| closes the connection, reports an error or answers without TLS | a host name | the time limit of the attempt, which is a lost transport |
+| closes the connection, with a notification or without, or resets it | a host name or an address | lost transport, at once or at the time limit of the attempt |
+| reports an error, or answers without TLS | a host name or an address | lost transport, at once or at the time limit of the attempt |
 
 #### Scenario: An attempt meets a certificate that is not accepted
 
 - **WHEN** the attempts of a recovery end as in the Example
 - **THEN** the recovery goes on or ends as the Example says
+
+##### Example: how long an attempt takes
+
+| The attempt | Takes |
+| ----------- | ----- |
+| meets a certificate that is not accepted | the time limit less one second |
+| gets no answer | the time limit, which is 25 seconds |
+| loses the transport, or resumes the session | no longer than that takes |
 
 ##### Example: attempts with a certificate
 
