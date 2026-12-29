@@ -10,7 +10,7 @@ What the sign-in window writes into a web page from the keychain when the person
 
 The sign-in window SHALL fill in the account, the password or both from the keychain only after the person pressed 從鑰匙圈填入 and confirmed the site and the fields. The keychain SHALL be read after that confirmation only, and only for the fields that are filled in. The page SHALL be looked at again after the confirmation and before the filling; when it has changed, nothing is filled in.
 
-A login is one form of the page that is sent to the same site with POST, that can be seen, and that has at most one field for an account and one for a password. A field for a code, for a new password or for a repeated one SHALL NOT be filled in. A form without a password SHALL be taken only when its field is marked as `username` or says that it is for an account; a field that says only that it is for an e-mail address is not enough. A form or a field that is marked `autocomplete="off"` SHALL NOT be filled in, and neither SHALL a form whose password field is not empty. An account that is typed already SHALL be kept: when it is another one, nothing is filled in.
+A login is one form of the page that is sent to the same site with POST, that can be seen, and that has at most one field for an account and one for a password. A field for a code, for a new password or for a repeated one SHALL NOT be filled in. A form with a password goes before forms that ask for an account only: those are taken only when the page has no form with a password that can be filled in, because one of them can be for a forgotten password. A form with a password field for a code or a new password is not one without a password, and SHALL NOT be filled in. A form without a password SHALL be taken only when its field is marked as `username` or says that it is for an account; a field that says only that it is for an e-mail address is not enough. A form or a field that is marked `autocomplete="off"` SHALL NOT be filled in, and such an account field does not count as a second one, and neither SHALL a form whose password field is not empty. An account that is typed already SHALL be kept: when it is another one, nothing is filled in.
 
 The window SHALL NOT send the form, press a button of the page or choose a way to verify.
 
@@ -25,12 +25,22 @@ When nothing is filled in, the window SHALL say which of the reasons of the Exam
 
 | The page has | Reason |
 | ------------ | ------ |
-| two login forms, two accounts, or two passwords in one form | more than one |
+| two login forms, two forms that ask for an account only, two accounts, or two passwords in one form | more than one |
 | a login form that is sent with GET, or to another site | it is not sent back to this site in a safe way |
 | a login form or an account marked `autocomplete="off"` | the site asks not to fill it in |
 | a password that is not empty | there is something in the field |
 | no field for an account or a password that can be seen, also when there is one for a code or for a search | there is no such field; the person is told to choose a way to verify that uses a password |
-| only a field for an e-mail address, or a password without an account that is not marked `current-password` | it is not clear that this is a login |
+| the fields outside every form | nothing says where they are sent |
+| an account with a password field for a code or a new password, only a field for an e-mail address, or a password without an account that is not marked `current-password` | it is not clear that this is a login |
+
+##### Example: other forms beside the login
+
+| Beside the login the page has | Filled in |
+| ----------------------------- | --------- |
+| a form that asks for an account only, as for a forgotten password | the login only |
+| a form for signing up, or one with an account and a code | the login only |
+| a form for an e-mail address | the login only |
+| a form with an account that is sent with GET, to another site or to an address that cannot be read | the login only |
 
 ##### Example: a page that asks for the password later
 
