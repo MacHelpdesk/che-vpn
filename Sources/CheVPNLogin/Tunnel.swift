@@ -371,9 +371,7 @@ enum Tunnel {
                 }
             },
             resume: { link in
-                try await whileActive(worker, seconds: 25) {
-                    try await patiently(.seconds(24)) { try await link.session.resumed(matching: link.plan) }
-                }
+                try await attempt(worker) { try await link.session.resumed(matching: link.plan) }
             },
             restore: { link in NetworkControl.restore(channel, try link.plan.applied(to: scope)) })
     }
@@ -428,13 +426,18 @@ enum Tunnel {
         }
     }
 
-    /// An attempt that meets a certificate that is not accepted takes as long as one that gets no answer: the person can
-    /// be signing in at the page of a wireless network, and the next attempt then finds the gateway.
-    static func patiently<T: Sendable>(_ time: Duration, _ attempt: () async throws -> T) async throws -> T {
-        let end = ContinuousClock.now + time
-        do { return try await attempt() } catch PulseError.certificate {
-            try await Task.sleep(until: end, clock: .continuous)
-            throw PulseError.certificate
+    /// One attempt to resume the session. One that meets a certificate that is not accepted takes as long as one that gets
+    /// no answer, but for a second: the person can be signing in at the page of a wireless network, and the next attempt
+    /// then finds the gateway.
+    static func attempt<T: Sendable>(
+        _ worker: Worker, seconds: Int = 25, _ resume: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try await whileActive(worker, seconds: seconds) {
+            let end = ContinuousClock.now + .seconds(seconds - 1)
+            do { return try await resume() } catch PulseError.certificate {
+                try await Task.sleep(until: end, clock: .continuous)
+                throw PulseError.certificate
+            }
         }
     }
 
