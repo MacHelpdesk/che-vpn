@@ -21,6 +21,11 @@ private final class Script: @unchecked Sendable {
     var withdraws = true
     var restores = true
     var stopsAt: VPNState?
+    /// Whether the waits for a network are steps as well, and the one that finds none.
+    var showsWaits = false
+    var offlineAt: Int?
+    private var waits = 0
+    private var delay = 0
     /// How long each relay lasts, on a clock of its own.
     var lasts: Duration = .zero
     private var time = ContinuousClock.now
@@ -74,8 +79,17 @@ private final class Script: @unchecked Sendable {
                     }
                     if let error { throw error }
                 },
-                resume: { link, delay in
-                    self.note("resume after \(delay)")
+                pause: { delay in
+                    if self.showsWaits { self.note("wait for a network") }
+                    let wait = self.lock.withLock {
+                        self.waits += 1
+                        self.delay = delay
+                        return self.waits
+                    }
+                    if wait == self.offlineAt { throw PulseError.transport }
+                },
+                resume: { link in
+                    self.note("resume after \(self.lock.withLock { self.delay })")
                     if let error = self.lock.withLock({ self.resumptions.removeFirst() }) { throw error }
                     return link + 1
                 },
@@ -109,6 +123,50 @@ private final class Script: @unchecked Sendable {
         script.steps == [
             "connected", "relay 0", "reconnecting", "withdraw", "resume after 2", "resume after 5", "resume after 15",
         ])
+}
+
+// spectra-scenario: connection-recovery / The computer has no network when the tunnel is lost
+@Test func everyAttemptWaitsForANetwork() async {
+    let script = Script(relays: [.transport, nil], resumptions: [.timeout, .transport, nil])
+    script.showsWaits = true
+    #expect(await script.run() == nil)
+    #expect(
+        script.steps == [
+            "connected", "relay 0", "reconnecting", "withdraw", "wait for a network", "resume after 2",
+            "wait for a network", "resume after 5", "wait for a network", "resume after 15", "restore", "connected",
+            "relay 1",
+        ])
+    // None comes: the connection ends, without an attempt that could only fail.
+    let alone = Script(relays: [.transport], resumptions: [.timeout])
+    alone.showsWaits = true
+    alone.offlineAt = 2
+    #expect(await alone.run() as? PulseError == .transport)
+    #expect(
+        alone.steps == [
+            "connected", "relay 0", "reconnecting", "withdraw", "wait for a network", "resume after 2",
+            "wait for a network",
+        ])
+}
+
+// spectra-scenario: connection-recovery / The computer has no network when the tunnel is lost
+// spectra-scenario: connection-recovery / The computer has no network when the tunnel is lost / waiting for a network
+@Test func aNetworkIsWaitedForInABoundedTime() async throws {
+    // What the system reports, one after the other, and whether there is a network in the end.
+    for (reports, found) in [([true], true), ([false, false, true], true), ([false], false), ([], false)] {
+        let (changes, report) = AsyncStream.makeStream(of: Bool.self)
+        for present in reports { report.yield(present) }
+        // The system goes on reporting: the stream does not end.
+        let wait = { try await NetworkPresence.wait(for: changes, patience: found ? .seconds(60) : .milliseconds(50)) }
+        if found { try await wait() } else { await #expect(throws: PulseError.transport) { try await wait() } }
+        withExtendedLifetime(report) {}
+    }
+    #expect(NetworkPresence.patience == .seconds(600))
+    // The person disconnects while there is none.
+    let (changes, report) = AsyncStream.makeStream(of: Bool.self)
+    let waiting = Task { try await NetworkPresence.wait(for: changes, patience: .seconds(60)) }
+    waiting.cancel()
+    await #expect(throws: CancellationError.self) { try await waiting.value }
+    withExtendedLifetime(report) {}
 }
 
 @Test func anEndThatIsNotALostTransportDoesNotTouchTheNetworkHere() async {
