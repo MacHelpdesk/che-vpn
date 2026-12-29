@@ -11,6 +11,8 @@ import Testing
     let opened = ContinuousClock.now
     let end: ContinuousClock.Instant = AddDialog.deadline(from: opened)
     #expect(end - opened == .seconds(120))
+    // What the timer of the window asks each second.
+    #expect(!AddDialog.isOver(end, now: end - .milliseconds(1)) && AddDialog.isOver(end, now: end) && AddDialog.isOver(end, now: end + .seconds(1)))
     let items = MainMenu.make().items.compactMap(\.submenu).flatMap(\.items)
     let paste = items.first { $0.action == Selector(("paste:")) }
     #expect(paste?.keyEquivalent == "v" && paste?.keyEquivalentModifierMask == .command)
@@ -27,7 +29,7 @@ import Testing
 // spec-example: mcp-tools / texts of the dialog about the name
 @MainActor
 @Test func theDialogSaysWhatANameIsAndWhyOneWasRefused() {
-    for part in ["選填", "AI", "網址", "帳號", "密碼"] { #expect(AddDialog.nameNote.contains(part), "\(part)") }
+    #expect(AddDialog.nameNote == "名稱是選填的，會顯示給 AI，方便分辨是哪一組連線；請勿在名稱裡放網址、帳號或密碼。")
     #expect(AddDialog.nameRefusal.contains(ProfileName.rules))
     #expect(AddDialog.nameRefusal.contains("網址也還沒有儲存"))
 }
@@ -46,7 +48,7 @@ import Testing
 // spectra-scenario: mcp-tools / The dialog says what a name is and why one was refused / fields of the add dialog
 // spec-example: mcp-tools / fields of the add dialog
 @MainActor
-@Test func theFieldsOfTheAddDialogShowWhatTheyAreGiven() {
+@Test func theFieldsOfTheAddDialogShowWhatTheyAreGiven() throws {
     let fields = AddDialog.fields(address: "https://vpn.example.org/portal", name: "臺大")
     #expect(fields.address.stringValue == "https://vpn.example.org/portal")
     #expect(fields.address.placeholderString == "https://")
@@ -58,6 +60,15 @@ import Testing
     // The address takes the keyboard when the window opens, and stands above the name.
     #expect(fields.first === fields.address)
     #expect(fields.address.frame.minY > fields.name.frame.minY)
+    // Each has a label that stays when something is typed: above its field, and what VoiceOver reads.
+    for (field, title) in [(fields.address, "登入網址"), (fields.name, "名稱（選填，會顯示給 AI）")] {
+        let label = try #require(field.accessibilityTitleUIElement() as? NSTextField)
+        #expect(label.stringValue == title && !label.isEditable && label.superview === fields.view)
+        #expect(label.frame.minY >= field.frame.maxY && fields.view.bounds.contains(label.frame))
+        #expect(label.frame.width >= label.intrinsicContentSize.width)
+    }
+    let frames = fields.view.subviews.map(\.frame)
+    for (index, frame) in frames.enumerated() { #expect(!frames[..<index].contains { $0.intersects(frame) }) }
 }
 
 // spectra-scenario: mcp-tools / The dialog says what a name is and why one was refused / the dialog as it is put together

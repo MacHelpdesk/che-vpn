@@ -107,8 +107,8 @@ private func schema(_ tool: Tool) -> (properties: Set<String>, required: Set<Str
 @Test func theManagementToolsStateWhatTheyChange() {
     let expected: [String: [Bool]] = [
         "vpn_add": [false, false, false, false], "vpn_remove": [false, true, false, false],
-        "vpn_forget": [false, true, true, false], "vpn_remember": [false, false, true, false],
-        "vpn_preference": [true, false, true, false], "vpn_protocol": [false, false, true, false],
+        "vpn_forget": [false, true, true, false], "vpn_remember": [false, true, true, false],
+        "vpn_preference": [true, false, true, false], "vpn_protocol": [false, true, true, false],
     ]
     let tools = Dictionary(uniqueKeysWithValues: Operation.allCases.map { ($0.rawValue, $0.tool) })
     for (name, hints) in expected {
