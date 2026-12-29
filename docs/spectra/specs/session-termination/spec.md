@@ -64,7 +64,7 @@ tests:
 ---
 ### Requirement: Ended sessions map to their own failure codes and next actions
 
-The session-ended error SHALL map to a failure code by error type: 8 to `sessionTimedOut`, 6 to `sessionReplaced`, and every other value or an absent error type to `sessionEnded`. The mapping SHALL be the same whether the error was raised for an established session, while that session was being resumed, or during a first tunnel setup. The next action for a failed session SHALL be `retry` for `sessionTimedOut` and `sessionEnded`, and `review_failure` for `sessionReplaced`. Each of the three codes SHALL have a message that differs from the message of `gatewayDenied`. There is one exception: when the network settings of an established session are not restored, the failure is `networkCleanup`, and the code of the mapping is kept next to it (see the requirement on a failed network clean-up).
+The session-ended error SHALL map to a failure code by error type: 8 to `sessionTimedOut`, 6 to `sessionReplaced`, and every other value or an absent error type to `sessionEnded`. The mapping SHALL be the same whether the error was raised for an established session, while that session was being resumed, or during a first tunnel setup. The next action for a failed session SHALL be `retry` for `sessionTimedOut` and `sessionEnded`, and `review_failure` for `sessionReplaced`. Each of the three codes SHALL have a message that differs from the message of `gatewayDenied`. There are two exceptions. When the network settings of an established session are not restored, the failure is `networkCleanup`, and the code of the mapping is kept next to it (see the requirement on a failed network clean-up). When the person had asked to disconnect before the connection was there, there is no failure (see the requirement on the failure dialog).
 
 #### Scenario: An ended session is reported
 
@@ -146,7 +146,7 @@ The title of the failure dialog SHALL state that the connection has ended when t
 
 When the person asked to disconnect a session that had not been established, what ends it after that SHALL NOT be reported as a failure: the session is disconnected, and there is no dialog. A failure after which network settings may be left SHALL be reported also then: `networkCleanup`, and `configurationFailed`, which is what an unconfirmed set-up by the tunnel program gives. That code also stands for settings of the gateway that cannot be used, with which nothing was set up; it does not tell the two apart, so it is reported in both cases. The look at what the person asked and the record SHALL be one step.
 
-The message of a failure code that can come both before and after the connection was there SHALL NOT say whether it was there: the title does.
+The message of a failure code that can come both before and after the connection was there SHALL NOT say whether it was there: the title does. The three codes of an ended session are the exception: they have a text for each case (see the requirement on an end before the connection was there).
 
 Known limitation: what the gateway sends while the person is asked for the authorization is read when the data transfer begins. An end of the session that was sent then counts as one of an established session.
 
@@ -182,7 +182,7 @@ Known limitation: what the gateway sends while the person is asked for the autho
 | `gatewayRedirect` | 尚未, 沒有建立, 未提供, 連線已結束, 連線中斷 |
 | `protocolMismatch` | 尚未, 沒有建立, 未提供, 連線已結束, 連線中斷 |
 | `networkCleanup` | 尚未, 沒有建立, 未提供, 連線已結束, 連線中斷 |
-| `transportError` | 尚未, 沒有建立, 未提供, 連線已結束, 連線中斷 |
+| `transportError` | 尚未, 沒有建立, 未提供, 連線已結束, 連線中斷, 斷了 |
 | `unsupportedGateway` | 尚未, 沒有建立, 未提供, 連線已結束, 連線中斷 |
 
 #### Scenario: A failure is recorded with whether the session was established
