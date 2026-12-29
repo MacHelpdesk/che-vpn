@@ -483,9 +483,11 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             window?.contentMinSize = NSSize(width: 460, height: 110)
             window?.setContentSize(NSSize(width: 540, height: 110))
             refresh()
-            let currentWorker = worker
+            let (currentWorker, open) = (worker, open)
             Task.detached { [self] in
-                let outcome = await Tunnel.runSession(currentWorker, session: session, grant: grant)
+                let outcome = await Tunnel.runSession(currentWorker, session: session, grant: grant) {
+                    try await Tunnel.awaitingSignIn(currentWorker, open: open)
+                }
                 await finish(outcome)
             }
         }

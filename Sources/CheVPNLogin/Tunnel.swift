@@ -184,6 +184,13 @@ enum Tunnel {
         _ worker: Worker, open: @escaping @Sendable (Gateway) throws -> PulseSession
     ) async throws -> PulseSession {
         guard try worker.change(.connecting, phase: .eapStart) else { throw CancellationError() }
+        return try await awaitingSignIn(worker, open: open)
+    }
+
+    /// A new session, up to where the gateway asks for the sign-in.
+    static func awaitingSignIn(
+        _ worker: Worker, open: @escaping @Sendable (Gateway) throws -> PulseSession
+    ) async throws -> PulseSession {
         let gateway = try Gateway(
             origin: worker.entry.origin.absoluteString, path: worker.entry.url.path(percentEncoded: true))
         return try await whileActive(worker, seconds: 25) {
@@ -433,12 +440,39 @@ enum Tunnel {
         } catch { return abandon(setupError: error) }
     }
 
-    static func runSession(_ worker: Worker, session: PulseSession, grant: Data) async -> TunnelEvent {
-        defer { session.close() }
-        do {
+    /// Hands the sign-in to the session that waits for it. A gateway can close a session that waits for some minutes,
+    /// and that shows only now: then `reopen` makes another one, once, which gets the same sign-in. Not when the gateway
+    /// has answered it: what is lost after that is not the wait.
+    static func signedIn(
+        _ worker: Worker, session: PulseSession, grant: Data, reopen: () async throws -> PulseSession
+    ) async throws -> PulseSession {
+        func handOver(to session: PulseSession) async throws {
             try await whileActive(worker, seconds: 30) {
                 try await session.finishAuthentication(browserGrant: grant)
             }
+        }
+        do {
+            try await handOver(to: session)
+            return session
+        } catch let error as PulseError where lostTransport(error) {
+            session.close()
+            guard await !session.grantAnswered else { throw error }
+            let fresh = try await reopen()
+            do { try await handOver(to: fresh) } catch {
+                fresh.close()
+                throw error
+            }
+            return fresh
+        }
+    }
+
+    static func runSession(
+        _ worker: Worker, session waiting: PulseSession, grant: Data, reopen: () async throws -> PulseSession
+    ) async -> TunnelEvent {
+        defer { waiting.close() }
+        do {
+            let session = try await signedIn(worker, session: waiting, grant: grant, reopen: reopen)
+            defer { session.close() }
             guard try worker.change(.connecting, phase: .tunnelSetup) else { throw CancellationError() }
             let plan = try await whileActive(worker, seconds: 30) { try await session.receivePlan() }
             return await run(worker, session: session, plan: plan, authorize: connectHelper)

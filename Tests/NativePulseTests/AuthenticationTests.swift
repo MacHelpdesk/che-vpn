@@ -90,3 +90,13 @@ func beforeLogin(_ responses: [Data]) async throws -> (PulseSession, FixtureStre
     await #expect(throws: PulseError.additionalAuthentication) { try await session.startAuthentication() }
     #expect(await stream.sent.count == 4)
 }
+
+/// Whether another session may get the same sign-in depends on it.
+@Test func theSessionKnowsWhetherTheGatewayHasAnsweredTheSignIn() async throws {
+    for (answers, answered) in [([Data](), false), ([issued], true)] {
+        let (session, _) = try await beforeLogin(answers)
+        #expect(await !session.grantAnswered)
+        await #expect(throws: PulseError.disconnected) { try await session.finishAuthentication(browserGrant: loginFixture) }
+        #expect(await session.grantAnswered == answered)
+    }
+}

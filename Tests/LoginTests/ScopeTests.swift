@@ -504,17 +504,21 @@ private func refusing(_ worker: Worker) throws -> Int32 {
     return pair[0]
 }
 
-/// A gateway that agrees on the version and then ends the session.
+/// A gateway that agrees on the version and then ends the session, or does what `then` says.
 private actor Ending: PulseStream {
+    private let then: PulseError
+    private var sent = Data()
+    init(then: PulseError = .sessionEnded(errorType: 8)) { self.then = then }
+    func got(_ text: String) -> Bool { sent.range(of: Data(text.utf8)) != nil }
     private var answers = [
         Data("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: IF-T/TLS 1.0\r\n\r\n".utf8),
         Data([0, 0, 0x55, 0x97, 0, 0, 0, 2, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 2]),
     ]
     func read() async throws -> Data {
-        if answers.isEmpty { throw PulseError.sessionEnded(errorType: 8) }
+        if answers.isEmpty { throw then }
         return answers.removeFirst()
     }
-    func send(_ data: Data) async throws {}
+    func send(_ data: Data) async throws { sent += data }
     nonisolated func cancel() {}
 }
 
@@ -550,7 +554,10 @@ private actor Ending: PulseStream {
             gateway: try Gateway(origin: "https://vpn.example.org/", path: "/"), stream: Ending())
         _ = try await session.negotiate()
         await session.asked()
-        return await Tunnel.runSession(worker, session: session, grant: Data("DSID=grant".utf8))
+        return await Tunnel.runSession(worker, session: session, grant: Data("DSID=grant".utf8)) {
+            Issue.record("the gateway ended the session: there is nothing to open again")
+            throw PulseError.transport
+        }
     }
     #expect(signIn.0?.title == "Che VPN 無法完成連線")
     #expect(signIn.0?.text == Failure.sessionTimedOut.endedEarly)
@@ -642,5 +649,46 @@ extension PulseSession {
         try Data("{".utf8).write(to: file)
         while ends == 0, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
         #expect(ends == 1 && shown.last == (connected ? "Che VPN 連線已結束" : "Che VPN 無法完成連線"))
+    }
+}
+
+// spectra-scenario: tunnel-start / The gateway closed the session that waited for the sign-in
+// spectra-scenario: tunnel-start / The gateway closed the session that waited for the sign-in / what happens to the sign-in
+@Test func aSignInThatTookLongIsNotLost() async throws {
+    let gateway = try Gateway(origin: "https://vpn.example.org/", path: "/")
+    func waiting(_ stream: Ending) async throws -> PulseSession {
+        let session = PulseSession(gateway: gateway, stream: stream)
+        _ = try await session.negotiate()
+        await session.asked()
+        return session
+    }
+    // What the waiting session meets, what the next one meets (nil: it cannot be opened), how often one is opened, and
+    // the failure.
+    let rows: [(PulseError, PulseError?, Int, Failure)] = [
+        (.transport, .sessionEnded(errorType: 8), 1, .sessionTimedOut),
+        (.disconnected, .sessionEnded(errorType: 8), 1, .sessionTimedOut),
+        (.timeout, .sessionEnded(errorType: 8), 1, .sessionTimedOut),
+        (.transport, .transport, 1, .transportError),
+        (.transport, nil, 1, .certificateInvalid),
+        (.sessionEnded(errorType: 8), .denied, 0, .sessionTimedOut),
+        (.denied, .transport, 0, .gatewayDenied),
+    ]
+    for (first, second, opened, failure) in rows {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let worker = try attached(store, scope: nil)
+        let (old, new) = (Ending(then: first), Ending(then: second ?? .denied))
+        var opens = 0
+        let session = try await waiting(old)
+        let event = await Tunnel.runSession(worker, session: session, grant: Data("DSID=grant".utf8)) {
+            opens += 1
+            guard second != nil else { throw PulseError.certificate }
+            return try await waiting(new)
+        }
+        let report = FailureAlert.record(event, worker)
+        #expect(report?.failure == failure && report?.title == "Che VPN 無法完成連線", "\(first) \(String(describing: second))")
+        #expect(opens == opened)
+        #expect(await old.got("grant"))
+        #expect(await new.got("grant") == (opened == 1 && second != nil))
     }
 }
