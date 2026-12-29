@@ -66,13 +66,15 @@ final class TLSChannel: PulseStream, @unchecked Sendable {
 
     private func failure(_ error: NWError) -> PulseError { refusal.withLock { $0 } ?? Self.classify(error) }
 
+    private static let certificateErrors: Set<OSStatus> = [
+        errSSLXCertChainInvalid, errSSLBadCert, errSSLUnknownRootCert, errSSLNoRootCert, errSSLCertExpired,
+        errSSLCertNotYetValid, errSSLHostNameMismatch,
+    ]
+
     static func classify(_ error: NWError) -> PulseError {
-        if case .tls(let status) = error {
-            // The other side closed the connection during the handshake. The last one is what a notification of the end
-            // gives there (measured, docs/compatibility.md).
-            let closed = [errSSLClosedNoNotify, errSSLClosedGraceful, errSSLClosedAbort, errSSLHandshakeFail]
-            return closed.contains(status) ? .transport : .certificate
-        }
+        // Other errors of the handshake are not about the certificate: the other side closed the connection, is not able
+        // to answer, or does not speak TLS (measured, docs/compatibility.md).
+        if case .tls(let status) = error, certificateErrors.contains(status) { return .certificate }
         if case .posix(.ETIMEDOUT) = error { return .timeout }
         return .transport
     }
