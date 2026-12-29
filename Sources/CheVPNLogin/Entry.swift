@@ -65,6 +65,8 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var setup: Task<Void, Never>?
     private var ending = false
     private var lastState: VPNState?
+    /// The connection had been there.
+    private(set) var connected = false
     private var watcher: Task<Void, Never>?
     private var loginStart = ContinuousClock.now
     private var reminder = LoginReminder()
@@ -297,9 +299,10 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private func refresh() {
         guard !ending else { return }
         guard let state = try? worker.currentState() else {
-            finish(.failed(.transportError, established: false))
+            finish(.failed(.transportError, established: connected))
             return
         }
+        if state == .connected { connected = true }
         if !connecting && state == .disconnecting {
             finish(.disconnected)
             return
@@ -378,17 +381,12 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         webView?.configuration.websiteDataStore.httpCookieStore.remove(self)
         webView?.stopLoading()
         window?.orderOut(nil)
-        if let report = FailureAlert.report(result, transport: worker.entry.transport) {
-            _ = try? worker.change(
-                .failed, failure: report.failure, gatewayErrorType: report.gatewayErrorType,
-                endedBy: report.endedBy)
+        if let report = FailureAlert.record(result, worker) {
             let alert = NSAlert()
             alert.messageText = report.title
             alert.informativeText = report.text + "\n\n診斷代碼  " + report.diagnostic
             alert.addButton(withTitle: "好")
             _ = show(alert)
-        } else {
-            _ = try? worker.change(.disconnected)
         }
         quit()
     }

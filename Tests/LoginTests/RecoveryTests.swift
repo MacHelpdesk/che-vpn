@@ -126,7 +126,7 @@ private final class Script: @unchecked Sendable {
     #expect(error as? PulseError == .settingsChanged)
     #expect(script.steps == ["connected", "relay 0", "reconnecting", "withdraw", "resume after 2"])
     #expect(
-        Tunnel.conclude(transferError: error, restored: true)
+        Tunnel.conclude(transferError: error, restored: true, established: true)
             == .failed(.settingsChanged, gatewayErrorType: nil, established: true))
 }
 

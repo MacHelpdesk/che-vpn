@@ -40,9 +40,26 @@ enum WaitSeconds {
 extension Failure {
     /// The message of this failure and, when the gateway had ended the session before it, one sentence
     /// saying so and why.
-    package func explanation(endedBy: Failure?) -> String {
+    /// `established` is whether the connection had been there: an end of the session that came before is another
+    /// situation than the end of a connection.
+    package func explanation(endedBy: Failure?, established: Bool) -> String {
+        if !established, let early = endedEarly { return early }
         guard let reason = endedBy?.endedBefore else { return message }
         return message + "\n\n" + reason
+    }
+
+    /// For an ended-session code that came after the sign-in and before the connection was there. Signing in again can
+    /// end the same way each time, when the service does not allow this account or this client: the person is told whom
+    /// to ask. Nothing counts how often it happened.
+    var endedEarly: String? {
+        let start = "登入之後、連線建立之前，閘道就結束了工作階段"
+        let again = "請重新連線並登入。每次都停在這裡時，請向服務單位確認這個帳號能不能用這種方式連線。"
+        return switch self {
+        case .sessionTimedOut: start + "：工作階段已逾時。" + again
+        case .sessionReplaced: start + "：同一個帳號在別處建立了新的連線。重新連線可能中斷另一邊，請先確認。"
+        case .sessionEnded: start + "。" + again
+        default: nil
+        }
     }
 
     /// For an ended-session code: one sentence saying the gateway had ended the session, and why. It gives
@@ -56,26 +73,28 @@ extension Failure {
         }
     }
 
+    /// The message of a failure that can come both before and after the connection was there does not say which it was:
+    /// the title does. An end of the session has a text for each case (`endedEarly`).
     package var message: String {
         switch self {
         case .additionalAuthentication: "閘道要求額外的身分驗證，這個版本無法完成。"
-        case .networkCleanup: "連線已結束，但沒有收到網路設定還原的確認。"
+        case .networkCleanup: "沒有收到網路設定還原的確認。"
         case .workerStopped: "連線程式意外結束，請確認本機網路。"
         case .launchFailed, .helperUnavailable: "無法啟動連線程式，請確認已完整安裝 Che VPN。"
         case .notAuthorized: "未取得 macOS 網路設定授權。"
         case .signInFailed: "登入頁無法完成驗證，請檢查本機的登入網址與網路。"
         case .timeout: "登入或連線逾時，已停止。"
-        case .transportError: "連線中斷，請檢查網路後再要求重新連線。"
+        case .transportError: "無法和閘道傳輸資料，請檢查網路後再要求重新連線。"
         case .gatewayDenied: "閘道未接受本次通道驗證。請確認這組入口支援的連線方式。"
         case .httpForbidden: "閘道回覆 HTTP 403，未授權建立 VPN 通道。請確認支援的用戶端和連線方式。"
         case .sessionRejected: "Che VPN 未能使用這次登入建立通道，沒有收到可判讀的 HTTP 狀態。"
         case .deviceNegotiation: "閘道在 Network Connect 裝置交握階段回報錯誤。請確認用戶端相容性。"
         case .loginExpired: "閘道未接受這次登入或登入已到期，請重新驗證。"
-        case .pulseNegotiation: "Che VPN 未能完成 Pulse 協定版本交握，尚未建立 VPN。"
+        case .pulseNegotiation: "Che VPN 未能完成 Pulse 協定版本交握。"
         case .hostCheckRequired: "閘道要求裝置檢查，本版無法完成，已停止。"
-        case .unsupportedGateway: "閘道未提供可用的 VPN 通道，請確認服務支援第三方用戶端。"
-        case .gatewayRedirect: "閘道將 VPN 要求重新導向登入頁面或另一個入口，尚未連線。"
-        case .protocolMismatch: "Che VPN 無法解讀閘道的網路設定，尚未連線。"
+        case .unsupportedGateway: "閘道的回應不是這個版本支援的 VPN 通道，請確認服務支援第三方用戶端。"
+        case .gatewayRedirect: "閘道將 VPN 要求重新導向登入頁面或另一個入口。"
+        case .protocolMismatch: "Che VPN 無法解讀閘道的回覆。"
         case .tunnelRejected: "閘道未建立 VPN 通道，請確認服務支援 Network Connect 及目前的驗證方式。"
         case .configurationFailed: "無法確認虛擬網路介面已完成設定。"
         case .certificateInvalid: "伺服器憑證驗證失敗，連線已停止。"
@@ -461,7 +480,8 @@ struct API: Sendable {
         case .stop: return Reply("disconnect_requested", "已要求中斷連線，請等待確認。", [status])
         case .inProgress: return Reply("in_progress", "正在處理先前的要求，請勿重送。", [status])
         case .retryRequired:
-            let reason = status.failure?.explanation(endedBy: status.endedBy) ?? "上次連線失敗。"
+            let reason = status.failure?.explanation(endedBy: status.endedBy, established: status.established)
+                ?? "上次連線失敗。"
             return Reply("retry_required", reason + "請勿自動重試，僅在本人要求時呼叫 vpn_reconnect。", [status], error: true)
         case .unchanged: return Reply("unchanged", "已在指定狀態，未更動連線。", [status])
         default: return report(status)
@@ -649,7 +669,8 @@ struct API: Sendable {
             case .connected: "VPN 通道已建立。"
             case .disconnected: "VPN 已中斷。"
             case .authenticationRequired: "請本人在 che-vpn 視窗完成登入及第二步驗證。請勿在對話中提供帳密或驗證碼。"
-            case .failed: item.failure?.explanation(endedBy: item.endedBy) ?? "連線失敗。"
+            case .failed:
+                item.failure?.explanation(endedBy: item.endedBy, established: item.established) ?? "連線失敗。"
             case .connecting: "正在啟動登入或建立通道，請留意 macOS 授權視窗。"
             case .reconnecting: "Che VPN 正在恢復連線。"
             case .disconnecting: "正在中斷連線。"

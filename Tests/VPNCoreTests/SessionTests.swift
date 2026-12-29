@@ -214,3 +214,60 @@ import Testing
         }
     }
 }
+
+@Test func anEndOfSessionIsKeptOnlyWithAFailure() throws {
+    try temporaryStore { store in
+        let item = try store.add("https://one.example.org")
+        let run = try #require(try store.request(.connect, id: item.id).launch)
+        try store.attach(run).change(
+            .disconnected, failure: .networkCleanup, gatewayErrorType: 8, endedBy: .sessionTimedOut)
+        let stored = try #require(try store.read().session)
+        #expect(stored.endedCode == nil && stored.gatewayErrorType == nil)
+    }
+}
+
+// spectra-scenario: session-termination / The gateway ends the session before the connection was there
+// spectra-scenario: session-termination / The gateway ends the session before the connection was there / phase of the failure
+@Test func theRepliesSayWhetherAConnectionHadBeenThere() async throws {
+    // The state and the phase before the failure, whether the record keeps the phase, and the text.
+    let rows: [(VPNState, Phase?, Bool, Bool)] = [
+        (.connecting, .eapConfirm, true, false), (.connecting, .tunnelSetup, true, false),
+        (.connecting, .systemApproval, true, false), (.connecting, .tunnel, true, false), (.connected, nil, true, true),
+        (.reconnecting, nil, true, true), (.reconnecting, nil, false, true),
+    ]
+    for (state, phase, kept, established) in rows {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-end-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = Store(directory: folder)
+        let id = try store.add("https://one.example.org").id
+        let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+        try worker.change(state, phase: phase)
+        try worker.change(.failed, failure: .sessionEnded, gatewayErrorType: 7)
+        #expect(try store.status(id).established == established)
+        let text = established ? Failure.sessionEnded.message : try #require(Failure.sessionEnded.endedEarly)
+        let api = API(store: store, launch: { _ in Issue.record("nothing is started") })
+        if !kept {
+            // A record of a version that did not write the phase says nothing about it.
+            try store.update { $0.session?.phase = nil }
+            #expect(try store.status(id).phase == .unknown && store.status(id).established)
+        }
+        for tool in ["vpn_status", "vpn_wait", "vpn_connect"] {
+            let reply = await api.call(tool, ["profile_id": .string(id)]).structuredContent?.objectValue
+            guard case .string(let message)? = reply?["message"] else {
+                Issue.record("no message")
+                continue
+            }
+            #expect(message.hasPrefix(text), "\(tool) \(state) \(String(describing: phase))")
+        }
+    }
+}
+
+// spectra-scenario: session-termination / The failure dialog is shown / messages of failures that come before and after
+@Test func aMessageDoesNotSayWhetherTheConnectionHadBeenThere() {
+    for failure in [
+        Failure.pulseNegotiation, .gatewayRedirect, .protocolMismatch, .networkCleanup, .transportError,
+        .unsupportedGateway,
+    ] {
+        for word in ["尚未", "沒有建立", "未提供", "連線已結束", "連線中斷", "斷了"] { #expect(!failure.message.contains(word), "\(failure)") }
+    }
+}

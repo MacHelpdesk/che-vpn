@@ -10,7 +10,7 @@ Stored state covers how Che VPN reads and writes back the state file it shares w
 
 When the state file holds a session whose failure code is not one this version of Che VPN knows, the file SHALL still be read: every stored connection SHALL be listed, and that session's failure SHALL be reported as the generic code `unrecognized`. The file SHALL NOT be reported as having an invalid format for this reason alone. The next action for a failed session with the code `unrecognized` SHALL be `review_failure`, and its message SHALL say that another version of Che VPN recorded the cause, without claiming which version is the newer one. A failure code this version knows SHALL be read unchanged. The status of a session whose failure is `unrecognized` SHALL have no `gateway_error_type` field, also when the state file holds an error type for it.
 
-When this version writes the state file back for any reason that keeps the stored session (a new connection request replaces the session and its failure), the failure code it does not know SHALL be kept in the file exactly as it was read, together with its error type, and the text `unrecognized` SHALL NOT be written in its place, unless the file would then be larger than what is read (see the capability connection-scope).
+When this version writes the state file back for any reason that keeps the stored session (a new connection request replaces the session and its failure), the failure code it does not know SHALL be kept in the file exactly as it was read, together with its error type, and the text `unrecognized` SHALL NOT be written in its place. The code `unrecognized` is reported and not stored: recording it as the failure of a session SHALL leave the stored code as it is. The one exception to both sentences is a file that would be larger than what is read: there `unrecognized` takes the place of the code (see the capability connection-scope).
 
 #### Scenario: The state file holds a failure code this version does not know
 
@@ -31,6 +31,17 @@ When this version writes the state file back for any reason that keeps the store
 - **GIVEN** a state file whose failed session has the failure code `codeFromANewerVersion` and the error type 8
 - **WHEN** the status of that connection is encoded for a caller
 - **THEN** the encoded object has `failure` equal to `unrecognized` and `next_action` equal to `review_failure`, and has no key `gateway_error_type`
+
+#### Scenario: A failure that was read is given back
+
+- **WHEN** the reported failure of the stored session is recorded for that session again
+- **THEN** the code in the state file is the one it held
+
+##### Example: the generic code is not stored
+
+- **GIVEN** a state file whose session has the failure code `codeFromANewerVersion`
+- **WHEN** the failure that is read from it, `unrecognized`, is recorded again
+- **THEN** the file still holds `codeFromANewerVersion`
 
 #### Scenario: Other connections stay readable
 

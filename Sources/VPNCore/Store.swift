@@ -228,7 +228,8 @@ struct Registry: Codable, Sendable {
             value.endpoints[index].name = ProfileName.shown(value.endpoints[index].name)
             value.endpoints[index].scope = value.endpoints[index].scope?.legible()
         }
-        value.session?.failure = session?.failure
+        // Not through `failure`: that never stores the generic code, and here it takes the place of one of any length.
+        value.session?.failureCode = session?.failure?.rawValue
         value.session?.endedCode = session?.endedBy?.rawValue
         return value
     }
