@@ -162,7 +162,13 @@ struct Session: Codable, Sendable {
     let run: UUID
     let created: Date
     var attached = false
-    var state: VPNState = .connecting
+    /// The state, the phase and the protocol are kept as the state file holds them, for the same reason as the failure
+    /// code below. A value this version does not know is read as `unknown`, and an unknown protocol as none.
+    var stateCode: String
+    var state: VPNState {
+        get { VPNState(rawValue: stateCode) ?? .unknown }
+        set { stateCode = newValue.rawValue }
+    }
     /// The failure code exactly as the state file holds it, also when this version does not know it.
     /// Keeping the text means that writing the file back never replaces a code another version recorded.
     var failureCode: String?
@@ -176,8 +182,16 @@ struct Session: Codable, Sendable {
         set { if newValue != .unrecognized { failureCode = newValue?.rawValue } }
     }
     // Legacy sessions lacked phase information. Never guess the stage of a previous failure.
-    var phase: Phase?
-    var transport: VPNProtocol?
+    var phaseCode: String?
+    var phase: Phase? {
+        get { phaseCode.map { Phase(rawValue: $0) ?? .unknown } }
+        set { phaseCode = newValue?.rawValue }
+    }
+    var transportCode: String?
+    var transport: VPNProtocol? {
+        get { transportCode.flatMap(VPNProtocol.init) }
+        set { transportCode = newValue?.rawValue }
+    }
     /// The number the gateway gave when it ended this session. Never the text it sent with it.
     var gatewayErrorType: UInt32?
     /// With the failure `networkCleanup`: the code of the gateway's end of session that came before the
@@ -201,16 +215,19 @@ struct Session: Codable, Sendable {
         self.run = run
         self.created = created
         self.attached = attached
-        self.state = state
+        self.stateCode = state.rawValue
         self.failureCode = failure == .unrecognized ? nil : failure?.rawValue
-        self.phase = phase
-        self.transport = transport
+        self.phaseCode = phase?.rawValue
+        self.transportCode = transport?.rawValue
         self.gatewayErrorType = gatewayErrorType
     }
 
     /// `failureCode` is stored under the key `failure`: the file format is unchanged.
     private enum CodingKeys: String, CodingKey {
-        case id, run, created, attached, state, phase, transport, gatewayErrorType, loan
+        case id, run, created, attached, gatewayErrorType, loan
+        case stateCode = "state"
+        case phaseCode = "phase"
+        case transportCode = "transport"
         case failureCode = "failure"
         case endedCode = "endedBy"
     }
@@ -411,7 +428,8 @@ extension Store {
 
     /// Ends one borrow. Nil when no session holds it: then nothing is known about it and nothing is changed.
     /// The connection is ended in the same change, so that no borrow can come in between.
-    func giveBack(_ borrow: String, now: Date = Date()) throws -> (status: Status, stopped: Bool)? {
+    /// `unread`: the caller never got the identifier, so that nobody could return the borrow later.
+    func giveBack(_ borrow: String, unread: Bool = false, now: Date = Date()) throws -> (status: Status, stopped: Bool)? {
         struct Gone: Error {}
         do {
             return try update { value in
@@ -420,6 +438,8 @@ extension Store {
                     let index = value.endpoints.firstIndex(where: { $0.id == session.id })
                 else { throw Gone() }
                 let state = try snapshot(value, now: now)[index].state
+                // Whether the connection has to end cannot be told, and the borrow is the only record of that.
+                guard unread || state != .unknown else { throw VPNError.unavailable }
                 let left = loan.without(borrow)
                 value.session?.loan = left
                 let stops = left == nil && loan.opened && Self.inUse(state)

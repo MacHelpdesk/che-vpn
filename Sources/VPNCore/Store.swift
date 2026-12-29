@@ -157,7 +157,13 @@ package struct Endpoint: Codable, Sendable {
 
     package let key: UUID
     var loginPreference: Bool?
-    var selectedProtocol: VPNProtocol?
+    /// The protocol the person chose, exactly as the state file holds it, also when this version does not know it.
+    var protocolCode: String?
+    /// The stored choice as this version understands it. One that it does not know counts as no choice.
+    var selectedProtocol: VPNProtocol? {
+        get { protocolCode.flatMap(VPNProtocol.init) }
+        set { protocolCode = newValue?.rawValue }
+    }
     /// The name the person gave. Absent for a connection without one.
     package var name: String?
     /// Which addresses go through the VPN. Absent for a global connection.
@@ -169,7 +175,10 @@ package struct Endpoint: Codable, Sendable {
     var id: String { Profile.id(for: key.uuidString) }
     package var origin: URL { URL(string: "https://" + url.host! + (url.port.map { ":\($0)" } ?? "") + "/")! }
 
-    private enum CodingKeys: String, CodingKey { case key, loginPreference, selectedProtocol, name, scope, url }
+    private enum CodingKeys: String, CodingKey {
+        case key, loginPreference, name, scope, url
+        case protocolCode = "selectedProtocol"
+    }
 
     /// Written out for the name: a `name` that is not a text is read as no name. The synthesized form would refuse
     /// the whole file for it, and with it every connection.
@@ -177,7 +186,7 @@ package struct Endpoint: Codable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         key = try values.decode(UUID.self, forKey: .key)
         loginPreference = try values.decodeIfPresent(Bool.self, forKey: .loginPreference)
-        selectedProtocol = try values.decodeIfPresent(VPNProtocol.self, forKey: .selectedProtocol)
+        protocolCode = try values.decodeIfPresent(String.self, forKey: .protocolCode)
         url = try values.decode(URL.self, forKey: .url)
         name = (try? values.decodeIfPresent(String.self, forKey: .name)) ?? nil
         // Any value counts, `null` as well: only a file without the key means global.
@@ -227,6 +236,12 @@ struct Registry: Codable, Sendable {
         for index in value.endpoints.indices {
             value.endpoints[index].name = ProfileName.shown(value.endpoints[index].name)
             value.endpoints[index].scope = value.endpoints[index].scope?.legible()
+            value.endpoints[index].selectedProtocol = endpoints[index].selectedProtocol
+        }
+        if let session {
+            value.session?.state = session.state
+            value.session?.phase = session.phase
+            value.session?.transport = session.transport
         }
         // Not through `failure`: that never stores the generic code, and here it takes the place of one of any length.
         value.session?.failureCode = session?.failure?.rawValue

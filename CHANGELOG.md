@@ -24,6 +24,7 @@
 - 六種失敗的說明不再提連線有沒有建立過（`pulseNegotiation`、`gatewayRedirect`、`protocolMismatch`、`networkCleanup`、`transportError`、`unsupportedGateway`）：建立之前與之後都可能發生，以前有時會和視窗的標題矛盾。(#20)
 - 恢復連線時，閘道在版本交握或驗證階段送來結束通知，也回報成連線結束（`sessionTimedOut`、`sessionReplaced` 或 `sessionEnded`）。以前回報成協定或版本不相容。第一次連線時，本人登入之後的驗證階段也一樣。沒有對真的閘道測過。(#10)
 - 登入程式不正常結束之後，兩個要求剛好同時讀取狀態時，不再把已經結束的連線回報成仍在使用。(#30)
+- 之後的版本在狀態檔加入新的狀態、階段或通道協定時，升級後還在執行的這一版不會把所有連線都回報成設定檔格式不符。(#14)
 
 ### 變更
 
