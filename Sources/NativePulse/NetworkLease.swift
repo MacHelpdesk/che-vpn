@@ -244,8 +244,14 @@ package enum NetworkControl {
         _ = send(channel, &byte, 1, 0)
     }
 
+    /// How long the privileged program has for the set-up and for every later request. Each route takes a program of the
+    /// system, for the one as for the other, so they get the same time.
+    package static let patience: Duration = .seconds(60)
+
     /// Asks the privileged program to point the routes and the DNS away from the tunnel. True once it has.
-    package static func withdraw(_ channel: Int32) -> Bool { ask(withdrawal, channel) }
+    package static func withdraw(_ channel: Int32, within limit: Duration = patience) -> Bool {
+        ask(withdrawal, channel, within: limit)
+    }
 
     /// Asks the privileged program for the routes and the DNS of these settings, and for their address. It takes them
     /// only when they are the ones it was given, but for that address and the one of the gateway. True once they are there.
@@ -254,7 +260,9 @@ package enum NetworkControl {
         return ask(restoration, channel, with: settings)
     }
 
-    private static func ask(_ request: UInt8, _ channel: Int32, with settings: Data? = nil) -> Bool {
+    private static func ask(
+        _ request: UInt8, _ channel: Int32, with settings: Data? = nil, within limit: Duration = patience
+    ) -> Bool {
         var byte = request
         guard send(channel, &byte, 1, 0) == 1 else { return false }
         if let settings {
@@ -262,7 +270,7 @@ package enum NetworkControl {
                 return false
             }
         }
-        return answer(channel) == request
+        return answer(channel, within: limit) == request
     }
 
     /// Asks for the end. True once the routes and the DNS are gone.
@@ -277,7 +285,7 @@ package enum NetworkControl {
     }
 
     /// Nil when nothing came within the time, or the other side is gone.
-    private static func answer(_ channel: Int32, within limit: Duration = .seconds(30)) -> UInt8? {
+    private static func answer(_ channel: Int32, within limit: Duration = patience) -> UInt8? {
         let end = ContinuousClock.now + limit
         while true {
             let left = max(.zero, end - .now) / .milliseconds(1)
