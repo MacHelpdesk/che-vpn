@@ -38,16 +38,15 @@ final class NetworkLease {
         installed.removeAll()
     }
 
-    /// Only another address is taken: the rest is what the person authorized, whoever asks.
+    /// Only other addresses are taken, of this computer and of the gateway: the rest is what the person authorized,
+    /// whoever asks.
     func restore(_ next: TunnelPlan) throws {
-        guard let plan, installed.isEmpty, !hasDNS, next.differsOnlyInAddress(from: plan) else {
+        guard let plan, installed.isEmpty, !hasDNS, next.differsOnlyInAddresses(from: plan) else {
             throw PulseError.configuration
         }
         let prefixes = try next.routePrefixes()
-        if next.address != plan.address {
-            try backend.address(next)
-            self.plan = next
-        }
+        if next.address != plan.address { try backend.address(next) }
+        self.plan = next
         try apply(next, prefixes)
     }
 

@@ -178,7 +178,7 @@ extension PulseSession {
             try await replacement.startAuthentication()
             try await replacement.finishAuthentication(browserGrant: grant)
             let renewed = try await replacement.receivePlan(resuming: true)
-            guard renewed.differsOnlyInAddress(from: plan) else { throw PulseError.settingsChanged }
+            guard renewed.differsOnlyInAddresses(from: plan) else { throw PulseError.settingsChanged }
             resumedGrant = nil
             return (replacement, renewed)
         } catch let error as PulseError where error == .denied || error == .additionalAuthentication {

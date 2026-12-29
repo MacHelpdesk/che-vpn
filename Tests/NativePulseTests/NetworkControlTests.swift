@@ -134,7 +134,15 @@ private struct UncheckedBox<Value>: @unchecked Sendable {
     var wider = moved
     wider.include.append(AddressRange(start: 0xc000_0200, end: 0xc000_02ff))
     let there = "address 10.24.0.33"
-    let rows: [(TunnelPlan, [String]?)] = [(given, applied), (moved, [there] + applied), (wider, nil)]
+    // The gateway at another address, which lies in what goes through the tunnel: the routes leave that one out.
+    var elsewhere = given
+    elsewhere.peer = given.include[0].start
+    let around = try elsewhere.routePrefixes()
+    #expect(try around != given.routePrefixes())
+    let rows: [(TunnelPlan, [String]?)] = [
+        (given, applied), (moved, [there] + applied), (wider, nil),
+        (elsewhere, around.map { "add \($0)" } + applied.filter { !$0.hasPrefix("add") }),
+    ]
     for (plan, done) in rows {
         let bench = try Bench()
         #expect(NetworkControl.withdraw(bench.channel))
@@ -142,7 +150,10 @@ private struct UncheckedBox<Value>: @unchecked Sendable {
         #expect(NetworkControl.restore(bench.channel, AppliedPlan(plan: plan)) == (done != nil))
         #expect(bench.link.events == before + (done ?? []))
         #expect(bench.stop() == 68)
-        #expect(bench.link.events == before + (done.map { $0 + withdrawn } ?? []))
+        let undone = (done ?? []).reversed().compactMap { step in
+            step == "DNS" ? "clear DNS" : step.hasPrefix("add ") ? "remove " + step.dropFirst(4) : nil
+        }
+        #expect(bench.link.events == before + (done ?? []) + undone)
     }
 
     let limited = try Bench(scope: [0x0a18_0000...0x0a18_0000])

@@ -6,7 +6,13 @@ import Testing
 actor FixtureStream: PulseStream {
     private var segments: [Data]
     private(set) var sent: [Data] = []
-    init(_ segments: [Data]) { self.segments = segments }
+    private let other: String?
+    /// `peer` is the address of the gateway, as TLSChannel has it. Without one the stream does not say.
+    init(_ segments: [Data], peer: String? = nil) {
+        self.segments = segments
+        other = peer
+    }
+    nonisolated func peer() throws -> UInt32? { try other.flatMap { try TLSChannel.peer($0) } }
     func read() async throws -> Data {
         if segments.isEmpty { throw PulseError.disconnected }
         return segments.removeFirst()

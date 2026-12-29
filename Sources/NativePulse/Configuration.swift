@@ -121,11 +121,13 @@ package struct TunnelPlan: Codable, Equatable, Sendable {
         }
     }
 
-    /// A gateway may give another address when it takes a session back. Everything else decides which traffic goes
-    /// into the tunnel or how, and that is what the person allowed.
-    func differsOnlyInAddress(from other: Self) -> Bool {
+    /// A gateway may give another address when it takes a session back, and can itself be reached at another one from
+    /// another network: its certificate says that it is the same. Everything else decides which traffic goes into the
+    /// tunnel or how, and that is what the person allowed.
+    func differsOnlyInAddresses(from other: Self) -> Bool {
         var same = self
         same.address = other.address
+        same.peer = other.peer
         return same == other
     }
 
@@ -272,15 +274,7 @@ extension PulseSession {
             switch packet.type {
             case 0x8f:
                 guard var result = plan else { throw PulseError.configuration }
-                if let channel = stream as? TLSChannel {
-                    guard let peer = channel.remoteAddress else { throw PulseError.configuration }
-                    var ipv4 = in_addr()
-                    if inet_pton(AF_INET, peer, &ipv4) == 1 {
-                        result.peer = UInt32(bigEndian: ipv4.s_addr)
-                    } else if !peer.contains(":") {
-                        throw PulseError.configuration
-                    }
-                }
+                result.peer = try stream.peer()
                 return result
             case 1:
                 do {
