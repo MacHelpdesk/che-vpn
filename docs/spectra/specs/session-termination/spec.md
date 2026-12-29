@@ -144,7 +144,7 @@ code:
 
 The title of the failure dialog SHALL state that the connection has ended when the session had been established, and that the connection could not be completed when it had not, whatever the failure code is. A session had been established when its data transfer had begun, which is when its state became `connected`: a failure while data was being transferred, while the session was being resumed, or of the clean-up after that. A failure of any earlier step (the sign-in, the request for the network settings, the authorization, the set-up of the interface), and a failed clean-up when no transfer had begun, is one of a session that had not been established.
 
-When the person asked to disconnect a session that had not been established, what ends it after that SHALL NOT be reported as a failure: the session is disconnected, and there is no dialog. A failure after which network settings may be left SHALL be reported also then: `networkCleanup`, and `configurationFailed`, with which the tunnel program did not confirm the set-up. The look at what the person asked and the record SHALL be one step.
+When the person asked to disconnect a session that had not been established, what ends it after that SHALL NOT be reported as a failure: the session is disconnected, and there is no dialog. A failure after which network settings may be left SHALL be reported also then: `networkCleanup`, and `configurationFailed`, which is what an unconfirmed set-up by the tunnel program gives. That code also stands for settings of the gateway that cannot be used, with which nothing was set up; it does not tell the two apart, so it is reported in both cases. The look at what the person asked and the record SHALL be one step.
 
 The message of a failure code that can come both before and after the connection was there SHALL NOT say whether it was there: the title does.
 
@@ -178,10 +178,12 @@ Known limitation: what the gateway sends while the person is asked for the autho
 
 | Failure code | The message does not contain |
 | ------------ | ---------------------------- |
-| `pulseNegotiation` | 尚未, 沒有建立, 連線已結束 |
-| `gatewayRedirect` | 尚未, 沒有建立, 連線已結束 |
-| `protocolMismatch` | 尚未, 沒有建立, 連線已結束 |
-| `networkCleanup` | 尚未, 沒有建立, 連線已結束 |
+| `pulseNegotiation` | 尚未, 沒有建立, 未提供, 連線已結束, 連線中斷 |
+| `gatewayRedirect` | 尚未, 沒有建立, 未提供, 連線已結束, 連線中斷 |
+| `protocolMismatch` | 尚未, 沒有建立, 未提供, 連線已結束, 連線中斷 |
+| `networkCleanup` | 尚未, 沒有建立, 未提供, 連線已結束, 連線中斷 |
+| `transportError` | 尚未, 沒有建立, 未提供, 連線已結束, 連線中斷 |
+| `unsupportedGateway` | 尚未, 沒有建立, 未提供, 連線已結束, 連線中斷 |
 
 #### Scenario: A failure is recorded with whether the session was established
 
