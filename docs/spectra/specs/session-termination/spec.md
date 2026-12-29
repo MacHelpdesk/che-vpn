@@ -215,7 +215,7 @@ Known limitation: what the gateway sends while the person is asked for the autho
 ---
 ### Requirement: A session ended while it is being resumed is classified as ended
 
-When Che VPN resumes a session that was already established and the gateway answers the request for the network plan with a Juniper frame of type 0x93, the session-ended error SHALL be raised with the error type parsed as for the data plane, and the sign-in refusal error SHALL NOT be raised. When any step of the resumption is refused by the gateway (an HTTP 401 or 403 on the upgrade request, or a refusal during the EAP exchange that presents the stored session grant), the session-ended error SHALL be raised with no error type, and the sign-in refusal error SHALL NOT be raised. When a step of the resumption is answered with a fresh sign-in challenge, so that the additional-authentication error would be raised, the session-ended error SHALL be raised with no error type as well, and the stored session grant SHALL NOT be sent again. A device check requested while resuming SHALL keep its own error. When the network plan is requested for a session that has not been established yet, a 0x93 frame SHALL raise the session-ended error with the error type parsed in the same way, and SHALL NOT raise the sign-in refusal error. A refusal during a first connection SHALL keep raising the sign-in refusal error. A fresh challenge during a first sign-in SHALL keep raising the additional-authentication error.
+When Che VPN resumes a session that was already established and the gateway answers the request for the network plan with a Juniper frame of type 0x93, the session-ended error SHALL be raised with the error type parsed as for the data plane, and the sign-in refusal error SHALL NOT be raised. When any step of the resumption is refused by the gateway (an HTTP 401 or 403 on the upgrade request, or a refusal during the EAP exchange that presents the stored session grant), the session-ended error SHALL be raised with no error type, and the sign-in refusal error SHALL NOT be raised. When a step of the resumption is answered with a fresh sign-in challenge, so that the additional-authentication error would be raised, the session-ended error SHALL be raised with no error type as well, and the stored session grant SHALL NOT be sent again. A Juniper frame of type 0x93 in place of the answer to an earlier step of the resumption (the version exchange, the start of the authentication, the request for the sign-in, the answer to the grant, or its confirmation) SHALL raise the session-ended error with the error type parsed in the same way. A device check requested while resuming SHALL keep its own error. When the network plan is requested for a session that has not been established yet, a 0x93 frame SHALL raise the session-ended error with the error type parsed in the same way, and SHALL NOT raise the sign-in refusal error. The same SHALL hold for a 0x93 frame that comes on a first connection in place of the answer to the grant or of its confirmation. Before the grant of a first connection was sent there is no session that could end: a 0x93 frame there SHALL raise the error that any other unexpected answer to that step raises. A 0x93 frame that comes while the person signs in is read when the grant is sent, and counts as one in place of the answer to it. A refusal during a first connection SHALL keep raising the sign-in refusal error. A fresh challenge during a first sign-in SHALL keep raising the additional-authentication error.
 
 #### Scenario: The gateway ends a session during resumption
 
@@ -230,6 +230,21 @@ When Che VPN resumes a session that was already established and the gateway answ
 | resuming an established session | `garbage` | session ended, no error type |
 | first tunnel setup | `errorType=8 errorString=x\n` | session ended, error type 8 |
 | first tunnel setup | `garbage` | session ended, no error type |
+
+#### Scenario: The gateway ends the session before the plan request
+
+- **WHEN** a step before the plan request is answered with a 0x93 frame whose payload is `errorType=8 errorString=x\n`
+- **THEN** the step fails with the error of the Example
+
+##### Example: 0x93 in each earlier step
+
+| Step whose answer is replaced | Resuming | First connection |
+| ----------------------------- | -------- | ---------------- |
+| version exchange | session ended, error type 8 | unsupported version |
+| start of the authentication | session ended, error type 8 | unexpected frame |
+| request for the sign-in | session ended, error type 8 | unexpected frame |
+| answer to the grant | session ended, error type 8 | session ended, error type 8 |
+| confirmation | session ended, error type 8 | session ended, error type 8 |
 
 #### Scenario: The gateway refuses a resumption
 
@@ -396,7 +411,7 @@ The reader SHALL record an end-of-session frame it reads before it raises the se
 
 An error of the sender that is not one of those two transport errors SHALL be reported at once, and so SHALL an error of the reader that comes before any error of the sender: when the reader itself meets the closed connection, there is nothing to wait for.
 
-Known limitations: nothing in this requirement has been tested against a real gateway, so whether the network layer still delivers a frame that had arrived once a send has failed is not known. When the connection is reset in a way that discards the frame, the reader cannot read it and the transport error is reported. A send failure that the stream reports as a timeout or as a certificate error is not one of the two transport errors and is reported at once (issue #18). The moment the sending side catches its error is later than the moment the send failed in the transport by the time the task takes to resume; no test tells the two apart. When the reader fails with another error just before the sender but the failure of the sender is seen first, the transport error of the sender is reported, at once. A session runs one transfer: the recorded frame is not cleared, and a resumed connection uses a new session.
+Known limitations: nothing in this requirement has been tested against a real gateway, so whether the network layer still delivers a frame that had arrived once a send has failed is not known. When the connection is reset in a way that discards the frame, the reader cannot read it and the transport error is reported. A send failure that the stream reports as a timeout or as a certificate error is not one of the two transport errors and is reported at once. Measured on macOS 27 with a TLS server on the same computer, no way of closing the connection leads there: after a regular close, a close without the TLS notice, or a reset, a failed send is a transport failure, and after the TLS notice alone no send fails and the reader meets the end. The moment the sending side catches its error is later than the moment the send failed in the transport by the time the task takes to resume; no test tells the two apart. When the reader fails with another error just before the sender but the failure of the sender is seen first, the transport error of the sender is reported, at once. A session runs one transfer: the recorded frame is not cleared, and a resumed connection uses a new session.
 
 #### Scenario: The gateway sends an end-of-session frame and closes the connection
 
@@ -414,6 +429,7 @@ The transfer runs with a waiting time of 1000 ms unless a row says otherwise. Fr
 | connection closed | nothing | connection closed |
 | transport failure | nothing | transport failure |
 | transport failure | a frame of an unsupported type after 100 ms | transport failure |
+| transport failure | the end of the connection after 100 ms | transport failure, less than 700 ms after the failed send |
 | transport failure | `errorType=8 errorString=x\n` after 2000 ms | transport failure |
 | transport failure | nothing; the transfer is cancelled after 100 ms | transport failure, less than 700 ms after the failed send |
 | transport failure | nothing; no waiting time is given | transport failure, no earlier than 500 ms after the failed send; the caller is told 500 ms |
