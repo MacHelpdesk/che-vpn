@@ -298,7 +298,8 @@ enum Tunnel {
     /// was seen to have succeeded. The installation was checked before the sign-in, so a tunnel program that does not
     /// arrive is a timeout.
     static func acceptHelper(
-        _ listener: Int32, owner: uid_t, program: String, patience: Duration = .seconds(15), ended: () -> Int32?
+        _ listener: Int32, owner: uid_t, program: String, patience: Duration = .seconds(15),
+        record: (StartRecord) -> Void = StartRecord.write, ended: () -> Int32?
     ) throws -> Int32 {
         var last: ContinuousClock.Instant?
         while true {
@@ -307,12 +308,19 @@ enum Tunnel {
             var item = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
             if poll(&item, 1, 50) > 0 {
                 let fd = cv_accept(listener, owner, program, 0)
-                if fd >= 0 { return fd }
+                if fd >= 0 {
+                    record(.accepted)
+                    return fd
+                }
+                record(.notAccepted)
             }
             guard let status else { continue }
             guard status == 0 else { throw Failure.notAuthorized }
             let end = last ?? .now.advanced(by: patience)
-            guard ContinuousClock.now < end else { throw Failure.timeout }
+            guard ContinuousClock.now < end else {
+                record(.missing)
+                throw Failure.timeout
+            }
             last = end
         }
     }
