@@ -1,6 +1,6 @@
 # Che VPN
 
-在 macOS 用自然語言管理 Pulse VPN。Che VPN 自行處理 TLS、IF-T 訊息、EAP 驗證和 IPv4 通道。執行時無須安裝 Ivanti、OpenConnect 或 Homebrew。網站登入與兩步驟驗證留在 Mac 上。
+在 macOS 用自然語言管理 Pulse VPN。Che VPN 自行處理 TLS、IF-T 訊息、EAP 驗證和 IPv4 通道。執行時無須安裝 Ivanti、OpenConnect 或 Homebrew。它用的就是 Pulse 的協定，只是不經過 Pulse Secure（Ivanti）App：登入視窗裡是同一個閘道的網站登入，登入後由 Che VPN 建立 Pulse 通道，不需要另外開 Pulse Secure。網站登入與兩步驟驗證留在 Mac 上。
 
 目前的版本是 **0.6.0**，[發布檔](https://github.com/MacHelpdesk/che-vpn/releases/tag/v0.6.0)經過 Developer ID 簽章與 Apple 公證。0.3 系列已在一組獲授權的入口完成原生交握、網站登入、EAP 和雙向傳輸。伺服器的驗證方式可能不同，請先看 [支援範圍與實測結果](docs/compatibility.md)。
 
@@ -81,6 +81,7 @@ Codex 的註冊不受影響，兩邊可以同時使用同一份安裝。停用�
 | 記住網站登入 | 每組連線有自己的 WebKit 儲存區。網站若允許，可沿用登入狀態。選「不要記住」時使用私密視窗 |
 | 儲存帳號與固定密碼 | 選用 [che-keychain](https://github.com/PsychQuant/che-keychain) 的簽章版本，安裝到 `~/bin/che-keychain`。在該程式的原生視窗輸入帳密，程式分別驗證兩個項目 |
 | 從鑰匙圈填入 | 在 Che VPN 的登入視窗按「從鑰匙圈填入」，核對 VPN 入口與目前登入網站，再確認這一次的填入。登入頁一開始只有帳號欄時先填帳號；選了使用密碼的驗證方式、出現密碼欄之後，再按一次填密碼。不能填時，視窗下方會說明原因。若 macOS 詢問權限，可選擇單次允許。請自行按網站的登入按鈕 |
+| 登入頁的顯示 | 除了你要求填入的欄位，登入視窗照網站給的內容顯示，不修改網頁。實際見過一個 Pulse 閘道的登入頁，密碼欄的中文標籤是亂碼：那是閘道自己的程式把中文逐位元組寫進網頁，別的瀏覽器以中文開同一頁也會這樣，不影響登入 |
 | 第二步驗證 | 由服務單位決定是否重新驗證。程式不儲存驗證碼、不自動送出登入表單，也不會替使用者核准通知 |
 
 若帳密已經存在，Che VPN 不會覆寫。請在 Mac 的「鑰匙圈存取」管理現有項目。簽章驗證失敗、存取受限或資料不完整時，也會保留原有項目。

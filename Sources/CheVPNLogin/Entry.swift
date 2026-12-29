@@ -56,6 +56,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var item: NSStatusItem?
     private let menuStatus = NSMenuItem(title: "等待登入", action: nil, keyEquivalent: "")
     private let location = NSTextField(labelWithString: "")
+    private let about = NSTextField(wrappingLabelWithString: LoginWindow.about)
     private let hint = NSTextField(wrappingLabelWithString: "請在網站上登入並完成驗證。帳密不會傳給 AI。")
     private let button = NSButton(title: "取消登入", target: nil, action: nil)
     private let spinner = NSProgressIndicator()
@@ -188,24 +189,15 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         let config = WKWebViewConfiguration()
         config.websiteDataStore =
             remember ? WKWebsiteDataStore(forIdentifier: worker.entry.key) : .nonPersistent()
-        hint.stringValue =
-            remember
-            ? "已啟用記住登入。請在網站完成驗證，不要把密碼或驗證碼傳給 AI。"
-            : "本次使用私密視窗。請在網站完成驗證，不要把密碼或驗證碼傳給 AI。"
+        hint.stringValue = LoginWindow.note(remember: remember)
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.uiDelegate = self
         webView = web
 
-        let panel = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 760, height: 730),
-            styleMask: [.titled, .resizable, .closable, .miniaturizable],
-            backing: .buffered, defer: false)
-        panel.title = "Che VPN"
-        panel.isReleasedWhenClosed = false
+        let panel = LoginWindow.make(on: NSScreen.main?.visibleFrame.size ?? .zero)
         panel.delegate = self
-        panel.contentMinSize = NSSize(width: 480, height: 440)
         guard let root = panel.contentView else {
             finish(.failed(.signInFailed, established: false))
             return
@@ -221,9 +213,6 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         button.target = self
         button.action = #selector(stopRequest)
         button.bezelStyle = .rounded
-        button.setContentCompressionResistancePriority(.required, for: .horizontal)
-        hint.textColor = .secondaryLabelColor
-        hint.font = .systemFont(ofSize: 12)
         keyButton.bezelStyle = .rounded
         keyButton.target = self
         keyButton.action = #selector(fillFromKeychain)
@@ -233,8 +222,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         keyButton.toolTip = "先確認網站，再由你決定是否填入。程式不會送出表單。"
         let head = NSStackView(views: [icon, location, spinner, keyButton])
         head.spacing = 9
-        let foot = NSStackView(views: [hint, button])
-        foot.spacing = 15
+        let foot = LoginWindow.foot(about: about, hint: hint, button: button)
         for view in [head, web, foot] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
@@ -544,8 +532,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             web.removeFromSuperview()
             webView = nil
             hint.stringValue = "網站登入已完成。閘道核准連線後，macOS 才會詢問網路設定權限。"
-            window?.contentMinSize = NSSize(width: 460, height: 110)
-            window?.setContentSize(NSSize(width: 540, height: 110))
+            LoginWindow.withoutPage(window, about: about)
             refresh()
             let (currentWorker, open) = (worker, open)
             Task.detached { [self] in
