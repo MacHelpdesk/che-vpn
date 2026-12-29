@@ -347,6 +347,7 @@ enum Tunnel {
                     try await link.session.carry(device: device, channel: channel, plan: link.plan)
                 }
             },
+            online: { try await whileActive(worker, seconds: 0) { try await NetworkPresence.wait() } },
             resume: { link, delay in
                 try await whileActive(worker, seconds: delay + 25) {
                     try await Task.sleep(for: .seconds(delay))
@@ -362,12 +363,14 @@ enum Tunnel {
     /// back when the session is resumed: `restore` asks for those of the resumed one, and says whether they are there.
     /// Three attempts for each loss. A transport that is lost again within two minutes goes on counting, so that
     /// one that keeps failing comes to an end: when nothing is sent, a loss is noticed only after about one minute.
+    /// `online` returns when the computer has a network. An attempt without one could only fail, so none is spent.
     static func keep<Link>(
         _ initial: Link,
         channel: Int32,
         now: () -> ContinuousClock.Instant = { .now },
         change: (VPNState) throws -> Bool,
         relay: (Link) async throws -> Void,
+        online: () async throws -> Void,
         resume: (Link, Int) async throws -> Link,
         restore: (Link) throws -> Bool
     ) async throws {
@@ -385,6 +388,7 @@ enum Tunnel {
                 guard NetworkControl.withdraw(channel) else { throw Failure.configurationFailed }
                 while true {
                     guard attempts < 3 else { throw PulseError.transport }
+                    try await online()
                     let delay = [2, 5, 15][attempts]
                     attempts += 1
                     do {
