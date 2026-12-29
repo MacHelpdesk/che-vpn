@@ -239,7 +239,7 @@ struct Registry: Codable, Sendable {
 package final class Lease: Sendable {
     private let fd: Int32
     private let handedOver = OSAllocatedUnfairLock(initialState: false)
-    init(_ file: URL, wait: Bool = true) throws {
+    private static func opened(_ file: URL) throws -> Int32 {
         let handle = open(file.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o600)
         guard handle >= 0 else { throw VPNError.unsafeStorage }
         var info = stat()
@@ -247,6 +247,22 @@ package final class Lease: Sendable {
             close(handle)
             throw VPNError.unsafeStorage
         }
+        return handle
+    }
+    /// Whether someone holds the lock. It is only asked, never taken: a try to take it holds it for an instant, and two
+    /// that try at the same moment take each other for the holder.
+    static func isHeld(_ file: URL) throws -> Bool {
+        let handle = try opened(file)
+        defer { close(handle) }
+        // macOS keeps both kinds of advisory locks in one list, so this question sees those of `flock` as well.
+        var answer = Darwin.flock()
+        answer.l_type = Int16(F_WRLCK)
+        answer.l_whence = Int16(SEEK_SET)
+        guard fcntl(handle, F_GETLK, &answer) == 0 else { throw VPNError.unsafeStorage }
+        return answer.l_type != Int16(F_UNLCK)
+    }
+    init(_ file: URL, wait: Bool = true) throws {
+        let handle = try Self.opened(file)
         if flock(handle, LOCK_EX | (wait ? 0 : LOCK_NB)) != 0 {
             let locked = errno == EWOULDBLOCK
             close(handle)

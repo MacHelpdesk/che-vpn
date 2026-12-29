@@ -219,12 +219,7 @@ struct Session: Codable, Sendable {
 extension Store {
     private var workerFile: URL { directory.appendingPathComponent("worker.lock") }
 
-    private func workerRunning() throws -> Bool {
-        do {
-            _ = try Lease(workerFile, wait: false)
-            return false
-        } catch VPNError.busy { return true }
-    }
+    private func workerRunning() throws -> Bool { try Lease.isHeld(workerFile) }
 
     /// Whether the code is one of the three that say the gateway ended the session.
     static func endedSession(_ failure: Failure?) -> Bool {
