@@ -10,11 +10,11 @@ What the sign-in window writes into a web page from the keychain when the person
 
 The sign-in window SHALL fill in the account, the password or both from the keychain only after the person pressed 從鑰匙圈填入 and confirmed the site and the fields. The keychain SHALL be read after that confirmation only, and only for the fields that are filled in. The page SHALL be looked at again after the confirmation and before the filling; when it has changed, nothing is filled in.
 
-A login is one form of the page that is sent to the same site with POST, that can be seen, and that has at most one field for an account and one for a password. The fields that belong to no form count together as one such form: some pages send them with a program of their own. Nothing says then where they are sent, and the confirmation SHALL tell the person so. A field for a code, for a new password or for a repeated one SHALL NOT be filled in. A form with a password goes before forms that ask for an account only: those are taken only when no password field can be seen on the whole page, because one of them can be for a forgotten password. A form with a password field for a code or a new password is not one without a password, and SHALL NOT be filled in. A form without a password SHALL be taken only when its field is marked as `username` or says that it is for an account; a field that says only that it is for an e-mail address is not enough. A form whose password field is not empty SHALL NOT be filled in. `autocomplete="off"` is about what a browser does by itself and SHALL NOT keep a field from being filled in when the person asks; beside another account field, the one with that mark is not the account. An account that is typed already SHALL be kept: when it is another one, nothing is filled in.
+A login is one form of the page that is sent to the same site with POST, that can be seen, and that has at most one field for an account and one for a password. The fields that belong to no form count together as one such form: some pages send them with a program of their own. Nothing says then where they are sent, and the confirmation SHALL tell the person so. Where a form is sent SHALL be read from the form itself, also when one of its fields has the name of that property. A field for a code, for a new password or for a repeated one SHALL NOT be filled in. A form with a password goes before forms that ask for an account only: those are taken only when no password field can be seen on the whole page, because one of them can be for a forgotten password. A form with a password field for a code or a new password is not one without a password, and SHALL NOT be filled in. A form without a password SHALL be taken only when its field is marked as `username` or says that it is for an account; a field that says only that it is for an e-mail address is not enough. A form whose password field is not empty SHALL NOT be filled in. `autocomplete="off"` is about what a browser does by itself and SHALL NOT keep a field from being filled in when the person asks; beside another account field, the one with that mark is not the account. An account that is typed already SHALL be kept: when it is another one, nothing is filled in.
 
 The window SHALL NOT send the form, press a button of the page or choose a way to verify.
 
-When nothing is filled in, the window SHALL say which of the reasons of the Example it was, with nothing taken from the page. When only the account was filled in, it SHALL say that the button can be pressed again when there is a field for the password.
+When nothing is filled in, the window SHALL say which of the reasons of the Example it was, with nothing taken from the page. When only the account was filled in, it SHALL say that no password field can be seen, which is not that the page has none, and that the button can be pressed again when there is a field for the password.
 
 #### Scenario: The person asks for the login to be filled in
 
@@ -52,6 +52,13 @@ When nothing is filled in, the window SHALL say which of the reasons of the Exam
 | --------------------------- | --------- |
 | the form | both |
 | the account and the password | both |
+
+##### Example: names that a form uses itself
+
+| The form | Has fields named | Result |
+| -------- | ---------------- | ------ |
+| is sent to another site, or with GET | `loose`, `action` or `method` | not filled in: it is not sent back to this site in a safe way |
+| is sent to this site with POST | `loose`, `action`, `method`, `target` and `elements` | both filled in, and the confirmation does not say that the destination is unknown |
 
 ##### Example: the button is pressed again
 
