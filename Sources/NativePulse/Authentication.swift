@@ -140,7 +140,9 @@ extension PulseSession {
         ])
         defer { body.resetBytes(in: body.startIndex..<body.endIndex) }
         try await sendFrame(Frame.tcg, 6, try EAP.response(id: id, body: body))
-        let (confirmation, fields) = try EAP.challenge(try await answer(signedIn: true))
+        let reply = try await answer(signedIn: true)
+        grantAnswered = true
+        let (confirmation, fields) = try EAP.challenge(reply)
         let grants = fields.filter { $0.domain == EAP.vendor && $0.code == 0xd53 }
         guard grants.count == 1, let issued = grants.first?.value, EAP.checkGrant(issued)
         else { throw PulseError.additionalAuthentication }
