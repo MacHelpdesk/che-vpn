@@ -71,14 +71,28 @@ private func onlineSession() async throws -> (PulseSession, TunnelPlan) {
         #expect(renewed.address.ipv4 == expected && renewed == wanted, "\(name)")
         next.close()
     }
-    // The address of the gateway comes from the connection, not from the settings: this stream has none, so it is
-    // another one than the session had.
-    let (session, given) = try await onlineSession()
-    var plan = given
-    plan.peer = 0xcb00_7101
-    let stream = FixtureStream([upgradeReply, versionReply, authIntro, initialInfo] + configChunks())
-    await #expect(throws: PulseError.settingsChanged, "the address of the gateway") {
-        try await session.resume(matching: plan, transport: stream)
+    // The address of the gateway comes from the connection, not from the settings. From another network it can be
+    // another one, also of the other kind. Only the one of IPv4 is noted: the tunnel carries nothing else.
+    for (before, after) in [
+        ("203.0.113.1", "203.0.113.2"), ("203.0.113.1", "2001:db8::1"), ("2001:db8::1", "203.0.113.2"),
+    ] {
+        let (session, given) = try await onlineSession()
+        var plan = given
+        plan.peer = try TLSChannel.peer(before)
+        let stream = FixtureStream([upgradeReply, versionReply, authIntro, initialInfo] + configChunks(), peer: after)
+        let (next, renewed) = try await session.resume(matching: plan, transport: stream)
+        #expect(renewed.peer == (after.contains(":") ? nil : 0xcb00_7102), "\(before) \(after)")
+        plan.peer = renewed.peer
+        #expect(renewed == plan)
+        next.close()
+    }
+    // Changed settings, and something unknown before the gateway has said that this was all: they are not compared.
+    let unfinished = Frame(vendor: 0xa4c, type: 0x55, sequence: 9, payload: Data([0, 0])).encoded
+    let (session, plan) = try await onlineSession()
+    let changed = FixtureStream(
+        [upgradeReply, versionReply, authIntro, initialInfo] + configChunks([dns: 2]).dropLast() + [unfinished])
+    await #expect(throws: PulseError.configuration, "an answer that is not complete") {
+        try await session.resume(matching: plan, transport: changed)
     }
     // Too short to say what it is; and something else than settings, which is not a change of the settings.
     for (type, expected) in [(1, PulseError.settingsChanged), (0x55, .configuration), (0x8f, .configuration)] {

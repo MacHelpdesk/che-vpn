@@ -42,6 +42,14 @@ final class TLSChannel: PulseStream, @unchecked Sendable {
     }
     var localAddress: String? { address(connection.currentPath?.localEndpoint) }
     var remoteAddress: String? { address(connection.currentPath?.remoteEndpoint) }
+    func peer() throws -> UInt32? { try Self.peer(remoteAddress) }
+    static func peer(_ address: String?) throws -> UInt32? {
+        guard let address else { throw PulseError.configuration }
+        var ipv4 = in_addr()
+        if inet_pton(AF_INET, address, &ipv4) == 1 { return UInt32(bigEndian: ipv4.s_addr) }
+        guard address.contains(":") else { throw PulseError.configuration }
+        return nil
+    }
     func cancel() { connection.cancel() }
     deinit { connection.cancel() }
 

@@ -121,11 +121,13 @@ package struct TunnelPlan: Codable, Equatable, Sendable {
         }
     }
 
-    /// A gateway may give another address when it takes a session back. Everything else decides which traffic goes
-    /// into the tunnel or how, and that is what the person allowed.
-    func differsOnlyInAddress(from other: Self) -> Bool {
+    /// A gateway may give another address when it takes a session back, and can itself be reached at another one from
+    /// another network: its certificate says that it is the same. Everything else decides which traffic goes into the
+    /// tunnel or how, and that is what the person allowed.
+    func differsOnlyInAddresses(from other: Self) -> Bool {
         var same = self
         same.address = other.address
+        same.peer = other.peer
         return same == other
     }
 
@@ -237,9 +239,12 @@ extension TunnelPlan {
         // Entries that overlap must not count twice: the number of ranges is limited.
         let wanted = Self.joined(scope.map { AddressRange(start: $0.lowerBound, end: $0.upperBound).span })
         var narrow = self
-        // The exclusions of the gateway are taken out here already.
+        // The exclusions of the gateway are taken out here already. Its own address is not: it stays in `peer`, because
+        // it can be another one after a recovery, and the ranges have to be the same then. `routed` takes it out.
         narrow.exclude = []
-        narrow.include = routed().flatMap { range in
+        var whole = self
+        whole.peer = nil
+        narrow.include = whole.routed().flatMap { range in
             wanted.compactMap { entry in
                 let part = range.clamped(to: entry)
                 return part.isEmpty
@@ -247,7 +252,7 @@ extension TunnelPlan {
             }
         }
         // Without this, an empty list would be read as "no ranges given", and that means all traffic.
-        guard !narrow.include.isEmpty else { throw PulseError.outsideScope }
+        guard !narrow.include.isEmpty, !narrow.routed().isEmpty else { throw PulseError.outsideScope }
         // Names are looked up as without the VPN. The servers of the gateway may not even be in the scope.
         narrow.dns = []
         narrow.domains = []
@@ -272,15 +277,7 @@ extension PulseSession {
             switch packet.type {
             case 0x8f:
                 guard var result = plan else { throw PulseError.configuration }
-                if let channel = stream as? TLSChannel {
-                    guard let peer = channel.remoteAddress else { throw PulseError.configuration }
-                    var ipv4 = in_addr()
-                    if inet_pton(AF_INET, peer, &ipv4) == 1 {
-                        result.peer = UInt32(bigEndian: ipv4.s_addr)
-                    } else if !peer.contains(":") {
-                        throw PulseError.configuration
-                    }
-                }
+                result.peer = try stream.peer()
                 return result
             case 1:
                 do {

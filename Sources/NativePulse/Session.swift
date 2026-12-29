@@ -5,6 +5,11 @@ protocol PulseStream: Sendable {
     func read() async throws -> Data
     func send(_ data: Data) async throws
     func cancel()
+    /// The address of the other end, when it is one of IPv4. The traffic to it must not go into the tunnel.
+    func peer() throws -> UInt32?
+}
+extension PulseStream {
+    func peer() throws -> UInt32? { nil }
 }
 
 package struct Gateway: Sendable {
