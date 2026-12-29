@@ -428,7 +428,8 @@ extension Store {
 
     /// Ends one borrow. Nil when no session holds it: then nothing is known about it and nothing is changed.
     /// The connection is ended in the same change, so that no borrow can come in between.
-    func giveBack(_ borrow: String, now: Date = Date()) throws -> (status: Status, stopped: Bool)? {
+    /// `unread`: the caller never got the identifier, so that nobody could return the borrow later.
+    func giveBack(_ borrow: String, unread: Bool = false, now: Date = Date()) throws -> (status: Status, stopped: Bool)? {
         struct Gone: Error {}
         do {
             return try update { value in
@@ -438,7 +439,7 @@ extension Store {
                 else { throw Gone() }
                 let state = try snapshot(value, now: now)[index].state
                 // Whether the connection has to end cannot be told, and the borrow is the only record of that.
-                guard state != .unknown else { throw VPNError.unavailable }
+                guard unread || state != .unknown else { throw VPNError.unavailable }
                 let left = loan.without(borrow)
                 value.session?.loan = left
                 let stops = left == nil && loan.opened && Self.inUse(state)

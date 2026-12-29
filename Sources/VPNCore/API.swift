@@ -463,7 +463,7 @@ struct API: Sendable {
         let status = receipt.status
         if let borrow = receipt.borrow {
             if Task.isCancelled {
-                _ = try store.giveBack(borrow)
+                _ = try store.giveBack(borrow, unread: true)
                 throw CancellationError()
             }
             return status.state == .connected
@@ -567,14 +567,14 @@ struct API: Sendable {
     /// it starts: the start does not belong to this call, and a call that is cancelled only gives its own borrow back.
     /// A borrow whose identifier is not in the reply is not left behind.
     private func lend(_ borrow: String, run: UUID, id: String, asked: Status) async throws -> Reply {
-        let result = await started(run, id: id, cancelled: { try store.giveBack(borrow)?.stopped == true })
+        let result = await started(run, id: id, cancelled: { try store.giveBack(borrow, unread: true)?.stopped == true })
         do {
             if let refusal = try result.get() {
-                _ = try store.giveBack(borrow)
+                _ = try store.giveBack(borrow, unread: true)
                 return refusal
             }
         } catch {
-            _ = try? store.giveBack(borrow)
+            _ = try? store.giveBack(borrow, unread: true)
             throw error
         }
         let status: Status
@@ -589,8 +589,9 @@ struct API: Sendable {
             status = asked
         }
         // Cancelled after the window was opened: nobody gets this reply, so nobody would give the borrow back.
-        if Task.isCancelled || !Store.inUse(status.state) {
-            _ = try store.giveBack(borrow)
+        // In a state that a newer version wrote the session may well be in use: the caller gets the identifier.
+        if Task.isCancelled || (!Store.inUse(status.state) && status.state != .unknown) {
+            _ = try store.giveBack(borrow, unread: true)
             return status.state == .failed
                 ? report(status, asError: true) : Reply("cancelled", "這次連線已經取消，沒有借到。", [status])
         }

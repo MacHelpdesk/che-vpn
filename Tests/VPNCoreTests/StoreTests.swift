@@ -303,8 +303,8 @@ private func stateFile(
     // The program gets its lock at every moment, also while the others ask.
     let read = try store.read()
     try await withThrowingTaskGroup(of: Void.self) { group in
-        for _ in 0..<8 { group.addTask { for _ in 0..<2000 { _ = try store.snapshot(read) } } }
         group.addTask { for _ in 0..<2000 { try Lease(lock, wait: false).release() } }
+        for _ in 0..<8 { group.addTask { for _ in 0..<2000 { _ = try store.snapshot(read) } } }
         try await group.waitForAll()
     }
 }
