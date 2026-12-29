@@ -127,6 +127,15 @@ struct WebLoginTests {
             ("<form method='post' action='https://other.example.org/'>\(account)\(password)<input type='hidden' name='action' value='/login'></form>", .destination),
             ("<form method='get'>\(account)\(password)<input type='hidden' name='method' value='post'></form>", .destination),
             ("<form method='post' target='elsewhere'>\(account)\(password)<input type='hidden' name='target' value='_self'></form>", .destination),
+            // A button that would send the login elsewhere, or into the address.
+            ("<form method='post'>\(account)\(password)<input type='image' formaction='https://other.example.org/' alt='go'></form>", .destination),
+            ("<form method='post'>\(account)\(password)<button formaction='https://other.example.org/'>go</button></form>", .destination),
+            ("<form method='post'>\(account)\(password)<button formmethod='get'>go</button></form>", .destination),
+            ("<form method='post'>\(account)\(password)<button formtarget='elsewhere'>go</button></form>", .destination),
+            ("<form method='post' id='f'>\(account)\(password)</form><button form='f' formmethod='get'>go</button>", .destination),
+            // What cannot be seen, also when a button has the name of the way up from the form.
+            ("<div style='opacity:0'><form method='post' id='f'>\(account)\(password)</form></div><button form='f' name='parentElement'>go</button>", .nothing),
+            ("<div style='opacity:0'><form method='post'><input name='parentElement'>\(account)\(password)</form></div>", .nothing),
             // The login itself is not filled in: then the form for a forgotten password is not either.
             ("<form method='post'>\(account)<input type='password' name='password' value='x'></form>\(forgot)", .filled),
             ("<form method='get'>\(account)\(password)</form>\(forgot)", .destination),
@@ -240,7 +249,7 @@ struct WebLoginTests {
     @Test func aLoginWithFieldsNamedLikeAPropertyIsFilledIn() async throws {
         let web = try await page(
             example.replacingOccurrences(
-                of: "<button>", with: ["loose", "action", "method", "target", "elements"].map { "<input type='hidden' name='\($0)'>" }.joined() + "<button>"))
+                of: "<button>", with: ["loose", "action", "method", "target", "elements", "parentElement"].map { "<input type='hidden' name='\($0)'>" }.joined() + "<button formmethod='post' formaction='/login'>"))
         let filled = try await SecureFill.perform(
             web, confirm: { site, fields in site.statesDestination && fields == .both },
             read: { _ in ["username": "fictional-user", "password": "synthetic"] })
