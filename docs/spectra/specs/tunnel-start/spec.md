@@ -87,3 +87,36 @@ Until the person has signed in, cancelling with the button or the menu, or closi
 | closes the window | 要取消這次登入嗎？ | cancel | failed, `loginCancelled` |
 | quits the program | none | | failed, `loginCancelled` |
 | cancels at the question about remembering the sign-in | none | | failed, `loginCancelled` |
+
+---
+### Requirement: The log of the system tells why no tunnel program was accepted
+
+The tunnel program, when it is started for a connection, and the sign-in program that waits for it SHALL write each step of the Examples to the log of the system, with the subsystem `org.psychquant.che-vpn`. From these records a tunnel program that did not start, one that ended by itself and one that connected but was not accepted SHALL be told apart. The failure stays `timeout` for all three, because what the person does is the same.
+
+A record SHALL be one of a fixed list of sentences. It SHALL NOT hold an address, an account, a path, a number or anything the server gave.
+
+No executable check: that a record is kept by the log of the system, and that one of a program that runs as root is. The tests see what is handed over to be written.
+
+#### Scenario: The tunnel program did not arrive
+
+- **WHEN** the sign-in program waits for the tunnel program after the authorization
+- **THEN** both write what the Examples say
+
+##### Example: what the tunnel program writes
+
+| The tunnel program | Records after that it started |
+| ------------------ | ----------------------------- |
+| has other arguments, or does not run as root | it was not started in the way the authorization starts it |
+| cannot turn off core files | that |
+| does not reach the sign-in program | that |
+| connects | that it connected, and that it ended when it does |
+
+##### Example: what the sign-in program writes
+
+| What arrives | Records |
+| ------------ | ------- |
+| nothing, until the time is over | no tunnel program arrived in time |
+| the tunnel program, which left before it was accepted | a program was not accepted or had left; no tunnel program arrived in time |
+| another program | a program was not accepted or had left; no tunnel program arrived in time |
+| another program, and then the tunnel program | a program was not accepted or had left; the tunnel program was accepted |
+| nothing, because the person did not allow it | none |
