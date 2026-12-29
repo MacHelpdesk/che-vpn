@@ -139,21 +139,37 @@ private final class Script: @unchecked Sendable {
         #expect(await script.run() as? PulseError == end, "\(attempts)")
         #expect(script.steps.last == "resume after 15", "\(attempts)")
     }
-    // The person has as long as with an attempt that gets no answer.
-    let start = ContinuousClock.now
-    await #expect(throws: PulseError.certificate) {
-        try await Tunnel.patiently(.milliseconds(300)) { () async throws -> Int in throw PulseError.certificate }
-    }
-    #expect(start.duration(to: .now) >= .milliseconds(300))
-    // Anything else is not held up.
-    let other = ContinuousClock.now
-    await #expect(throws: PulseError.transport) {
-        try await Tunnel.patiently(.seconds(60)) { () async throws -> Int in throw PulseError.transport }
-    }
-    #expect(((try? await Tunnel.patiently(.seconds(60)) { 1 }) == 1) && other.duration(to: .now) < .seconds(30))
     // Not the loss itself: nothing was tried yet.
     let first = Script(relays: [.certificate])
     #expect(await first.run() as? PulseError == .certificate)
+}
+
+// spectra-scenario: connection-recovery / An attempt meets a certificate that is not accepted / how long an attempt takes
+@Test func anAttemptThatMeetsACertificateTakesAsLongAsOneWithoutAnAnswer() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = Store(directory: root)
+    let id = try store.add("https://vpn.example.org").id
+    let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+    func ending(_ seconds: Int, _ resume: @escaping @Sendable () async throws -> Int) async -> (PulseError?, Duration) {
+        let start = ContinuousClock.now
+        do {
+            _ = try await Tunnel.attempt(worker, seconds: seconds, resume)
+            return (nil, start.duration(to: .now))
+        } catch { return (error as? PulseError, start.duration(to: .now)) }
+    }
+    let refused = await ending(3) { throw PulseError.certificate }
+    #expect(refused.0 == .certificate && refused.1 >= .seconds(2), "\(refused)")
+    let silent = await ending(1) {
+        try await Task.sleep(for: .seconds(60))
+        return 1
+    }
+    #expect(silent.0 == .timeout && silent.1 < .seconds(30), "\(silent)")
+    // Anything else is not held up.
+    let lost = await ending(60) { throw PulseError.transport }
+    #expect(lost.0 == .transport && lost.1 < .seconds(30), "\(lost)")
+    let back = await ending(60) { 1 }
+    #expect(back.0 == nil && back.1 < .seconds(30), "\(back)")
 }
 
 // spectra-scenario: connection-recovery / The computer has no network when the tunnel is lost

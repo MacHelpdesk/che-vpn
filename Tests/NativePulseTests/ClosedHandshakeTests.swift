@@ -147,13 +147,17 @@ private func ending(_ origin: String, within limit: Duration) async throws -> Pu
             _ = setsockopt($0, SOL_SOCKET, SO_LINGER, &now, socklen_t(MemoryLayout<linger>.size))
         }),
     ]
-    for (name, end) in endings {
-        // With an address the system says so at once.
-        #expect(try await ending("https://127.0.0.1:\(try closingServer(end))/", within: .seconds(10)) == .transport, "\(name)")
+    // The system says so at once, or waits: with a host name always, and with an address when the handshake failed before
+    // there was something to send. The attempt then ends at its time limit, which is a lost transport as well.
+    for host in ["127.0.0.1", "gateway.localhost"] {
+        for (name, end) in endings {
+            let result = try await ending("https://\(host):\(try closingServer(end))/", within: .milliseconds(700))
+            #expect(result == .transport || result == nil, "\(host), \(name)")
+        }
     }
-    // With a host name it waits. The attempt then ends at its time limit, which is a lost transport as well.
-    for (name, end) in endings.dropFirst() {
-        #expect(try await ending("https://gateway.localhost:\(try closingServer(end))/", within: .milliseconds(700)) == nil, "\(name)")
+    // What was measured for them, and the other ways in which the system says that it was closed.
+    for status in [errSSLClosedNoNotify, errSSLHandshakeFail, errSSLPeerHandshakeFail, errSSLPeerProtocolVersion, errSSLPeerInternalError, errSSLClosedGraceful, errSSLClosedAbort] {
+        #expect(TLSChannel.classify(.tls(status)) == .transport, "\(status)")
     }
     for status in [errSSLXCertChainInvalid, errSSLUnknownRootCert, errSSLNoRootCert, errSSLCertExpired, errSSLCertNotYetValid, errSSLHostNameMismatch, errSSLBadCert] {
         #expect(TLSChannel.classify(.tls(status)) == .certificate, "\(status)")
