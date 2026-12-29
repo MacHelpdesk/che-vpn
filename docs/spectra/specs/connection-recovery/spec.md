@@ -186,9 +186,9 @@ A network is there when the system has a route to other networks. Whether the ga
 ---
 ### Requirement: A TLS handshake that does not succeed is reported as what it is
 
-When macOS does not accept the certificate of the gateway, the connection SHALL be ended at once with the failure `certificateInvalid`, also when the system itself would go on waiting. When the other side closes the connection during the handshake, the transport is lost. Nothing of the person SHALL be sent in either case. Any other error of the handshake SHALL count as a certificate that is not accepted.
+When macOS does not accept the certificate of the gateway, the connection SHALL be ended at once with the failure `certificateInvalid`, also when the system itself would go on waiting. When the handshake ends for another reason, because the other side closes the connection, reports an error or does not speak TLS, the transport is lost. Nothing of the person SHALL be sent in either case.
 
-A certificate that is not accepted at an attempt to resume the session SHALL use up that attempt and not end the recovery: the sign-in page of a wireless network can answer in place of the gateway until the person has signed in there. When the last attempt met it, the connection SHALL end with `certificateInvalid`.
+A certificate that is not accepted at an attempt to resume the session SHALL use up that attempt and not end the recovery, and the attempt SHALL take about 25 seconds, as one without an answer does: the sign-in page of a wireless network can answer in place of the gateway until the person has signed in there. When the last attempt met it, the connection SHALL end with `certificateInvalid`.
 
 #### Scenario: A TLS handshake does not succeed
 
@@ -202,7 +202,8 @@ A certificate that is not accepted at an attempt to resume the session SHALL use
 | has a certificate that nobody signed | a host name | certificate, at once |
 | has a certificate that nobody signed | an address | certificate, at once |
 | closes the connection, with a notification or without, or resets it | an address | lost transport, at once |
-| closes the connection | a host name | the time limit of the attempt, which is a lost transport |
+| reports an error, or answers without TLS | an address | lost transport, at once |
+| closes the connection, reports an error or answers without TLS | a host name | the time limit of the attempt, which is a lost transport |
 
 #### Scenario: An attempt meets a certificate that is not accepted
 
