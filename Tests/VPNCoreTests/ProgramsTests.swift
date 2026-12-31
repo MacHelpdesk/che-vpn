@@ -6,7 +6,8 @@ import Testing
 // spectra-scenario: packaging / The command starts the other programs
 // spectra-scenario: packaging / The command starts the other programs / where the other programs are
 @Test func theOtherProgramsAreFoundFromTheCommand() throws {
-    let root = URL(fileURLWithPath: "/private/tmp/che-vpn-programs-\(UUID().uuidString)")
+    // As links are resolved: Foundation leaves out /private.
+    let root = URL(fileURLWithPath: "/tmp/che-vpn-programs-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: root) }
     let link = root.appendingPathComponent("bin/che-vpn")
     func lead(to program: URL) throws -> Command.Programs {

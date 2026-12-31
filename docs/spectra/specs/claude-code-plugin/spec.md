@@ -139,7 +139,7 @@ code:
 ---
 ### Requirement: A release is installed only after every check
 
-Before it installs a release the launcher SHALL check that the archive contains only the application `Che VPN.app`, without links, with names made only of ASCII letters, digits, the space and the characters `.`, `_`, `+` and `-`, without a part `.` or `..`, and without a name that stands for two items, capital and small letters being the same; that the three programs are present; that each carries a Developer ID signature of the publisher's team `6W377FS7BS` under its own identifier; that the application is notarized, which covers the programs in it; and that both the program `che-vpn` and the application are of the version that was asked for, because an older part can carry a good signature too. It SHALL do all this in a directory for temporary files that only the account can use, before anything of the release is run. Nobody but the owner SHALL be able to change an installed file, and the three programs SHALL be executable: the permissions in the archive are covered by no signature and SHALL NOT be kept. The download SHALL use HTTPS only. A check that cannot be done to its end counts as failed, also when it printed something that looks like a good result. When a check fails, the launcher SHALL end with exit status 1, SHALL start no program, an older installed one included, SHALL leave the installation as it was, SHALL remove what it downloaded and SHALL say what failed, where the manual installation is described, and that it needs a Swift toolchain. There SHALL be no setting of the launcher that skips a check, and neither personal settings of the tools the launcher uses nor functions and start files of the shell in the environment SHALL change what a check sees.
+Before it installs a release the launcher SHALL check that the archive contains only the application `Che VPN.app`, without links, with names made only of ASCII letters, digits, the space and the characters `.`, `_`, `+` and `-`, without a part `.` or `..`, and without a name that stands for two items, capital and small letters being the same; that the three programs are present; that each carries a Developer ID signature of the publisher's team `6W377FS7BS` under its own identifier; that the application is notarized, and so are `che-vpn` and `che-vpn-tunnel` in it; and that the application and all three programs, each asked with `--version`, are of the version that was asked for. The signature of the application says of the programs in it only who made them, so an older one of the publisher in it passes every check of signatures; one of them later runs with administrator rights. A program that does not answer SHALL count as one of another version. It SHALL do all this in a directory for temporary files that only the account can use, before anything of the release is run. Nobody but the owner SHALL be able to change an installed file, and the three programs SHALL be executable: the permissions in the archive are covered by no signature and SHALL NOT be kept. The download SHALL use HTTPS only. A check that cannot be done to its end counts as failed, also when it printed something that looks like a good result. When a check fails, the launcher SHALL end with exit status 1, SHALL start no program, an older installed one included, SHALL leave the installation as it was, SHALL remove what it downloaded and SHALL say what failed, where the manual installation is described, and that it needs a Swift toolchain. There SHALL be no setting of the launcher that skips a check, and neither personal settings of the tools the launcher uses nor functions and start files of the shell in the environment SHALL change what a check sees.
 
 A signal SHALL end the launcher without a server. While it downloads or checks, that is at once, and nothing stays. While the release installs itself, the launcher SHALL wait until that is done and then end. After KILL the directory with the download MAY stay; it is where the system removes old files.
 
@@ -171,6 +171,9 @@ No executable check: that a release of the publisher passes these checks is not 
 | the program `che-vpn` is missing |
 | the program is of another version |
 | the application is of another version |
+| `che-vpn-tunnel` is of another version |
+| `che-vpn-login` is of another version |
+| `che-vpn-tunnel` does not say its version |
 | the version of the application is read, and then the check fails |
 | not signed |
 | validly signed, but by someone else |
@@ -185,9 +188,9 @@ No executable check: that a release of the publisher passes these checks is not 
 
 | Program | Identifier | Team | Notarization checked |
 | ------- | ---------- | ---- | -------------------- |
-| `che-vpn` inside the application | `org.psychquant.che-vpn.cli` | `6W377FS7BS` | with the application |
+| `che-vpn` inside the application | `org.psychquant.che-vpn.cli` | `6W377FS7BS` | yes |
 | `Che VPN.app` | `org.psychquant.che-vpn.login` | `6W377FS7BS` | yes |
-| `che-vpn-tunnel` inside the application | `org.psychquant.che-vpn.tunnel` | `6W377FS7BS` | with the application |
+| `che-vpn-tunnel` inside the application | `org.psychquant.che-vpn.tunnel` | `6W377FS7BS` | yes |
 
 #### Scenario: The archive carries permissions of its own
 
@@ -297,10 +300,36 @@ code:
   - Makefile
 -->
 
+
+<!-- @trace
+source: idd-108-fix1
+updated: 2027-01-01
+code:
+  - Sources/CheVPNTunnel/main.swift
+  - Sources/Packaging/Release.swift
+  - scripts/check-version.sh
+  - Sources/VPNCore/Command.swift
+  - Package.swift
+  - CHANGELOG.md
+  - Sources/CheVPNLogin/Entry.swift
+  - Sources/Packaging/Layout.swift
+  - Tests/PackagingTests/InstallerTests.swift
+  - Sources/Version/Version.swift
+  - docs/security.md
+  - Tests/VPNCoreTests/ProgramsTests.swift
+  - Tests/PackagingTests/PackagingTests.swift
+  - plugin/scripts/serve.sh
+  - Tests/NativePulseTests/ChannelTests.swift
+  - Tests/VPNCoreTests/PluginTests.swift
+  - README.md
+  - Sources/Installing/Installer.swift
+  - Sources/Packaging/BundleCheck.swift
+-->
+
 ---
 ### Requirement: The launcher replaces only what Che VPN installed
 
-The launcher SHALL use a program only when the link `~/.local/bin/che-vpn` leads to `Contents/Helpers/che-vpn` in `/Applications/Che VPN.app` or `~/Applications/Che VPN.app`, or to the layout of the versions before 0.9.0: through the link `~/.local/libexec/che-vpn` to a directory `che-vpn-build-` followed by sixteen hexadecimal digits in `~/.local/libexec`. It SHALL decide this before it runs, downloads or changes anything; something else in the place of one of these links SHALL NOT be run, even when it says that it is a version that is new enough. A link of the command that leads to one of these places where nothing is SHALL count as none. The links SHALL be recognised whatever characters the path of the home directory has: the launcher SHALL read that path as the installation writes it, without empty and `.` parts, with `..` and with a line break at the end of a name. The launcher SHALL change nothing of an installation itself: only the release that passed every check does, as the packaging specification says. Before the launcher runs the installed program for the first time, be it only to ask for its version, and before it installs, it SHALL check that no other account owns or can write the home directory, `~/.local`, `~/.local/bin`, the directory that holds the installed version or anything in that version, which SHALL hold no link and no other disk, by permissions or by access rules, and that no other account can exchange an item on the way to them: it SHALL follow each path from the root through every link and check each directory it passes, also the one it goes up from for a part `..`. The system counts as trusted, and so does a directory on the way that is like `/tmp`, in which accounts can change only their own items. `/Applications` is the only directory for which one more thing counts as trusted: its group, the administrators, can write it, as macOS sets it up, and administrators can become the system anyway; that everyone can write it, or that an access rule lets others write it, SHALL NOT be trusted there either. The home directory SHALL NOT be like that, because others could make what is missing in it. Only APFS and HFS disks, NFS disks of another computer and the places where homes from a server are mounted, with owners kept, SHALL count as keeping owners; every other kind of disk, on which this computer or a program makes up owners and permissions (SMB, WebDAV, AFP, FAT, exFAT, FUSE), SHALL count as changeable by others. The launcher SHALL check the same path that the system uses, also when a name ends with a line break. A rule that denies something, gives rights to the person, or lets others only read SHALL NOT stop the launcher. When a check itself fails, the place SHALL count as changeable. The message SHALL name the place and say how to take the permission away, whatever the language of the person; for a link that leads nowhere it SHALL say so. Otherwise it SHALL end with exit status 1, run nothing and install nothing. It SHALL NOT ask for a signature of an installed program, because one built with `make install` has none of the publisher.
+The launcher SHALL use a program only when the link `~/.local/bin/che-vpn` leads to `Contents/Helpers/che-vpn` in `/Applications/Che VPN.app` or `~/Applications/Che VPN.app`, or to the layout of the versions before 0.9.0: through the link `~/.local/libexec/che-vpn` to a directory `che-vpn-build-` followed by sixteen hexadecimal digits in `~/.local/libexec`. It SHALL decide this before it runs, downloads or changes anything; something else in the place of one of these links SHALL NOT be run, even when it says that it is a version that is new enough. A link of the command that leads to one of these places where nothing is SHALL count as none. The links SHALL be recognised whatever characters the path of the home directory has: the launcher SHALL read that path as the installation writes it, without empty and `.` parts, with `..` and with a line break at the end of a name. The launcher SHALL change nothing of an installation itself: only the release that passed every check does, as the packaging specification says. Before the launcher runs the installed program for the first time, be it only to ask for its version, and before it installs, it SHALL check that no other account owns or can write the home directory, `~/.local`, `~/.local/bin`, the directory that holds the installed version or anything in that version, which SHALL hold no link and no other disk, by permissions or by access rules, and that no other account can exchange an item on the way to them: it SHALL follow each path from the root through every link and check each directory it passes, also the one it goes up from for a part `..`. The system counts as trusted, and so does a directory on the way that is like `/tmp`, in which accounts can change only their own items. `/Applications` is the only directory for which one more thing counts as trusted: the group of the administrators can write it, as macOS sets it up, and administrators can become the system anyway; that everyone or another group can write it, or that an access rule lets others write it, SHALL NOT be trusted there either. The home directory SHALL NOT be like that, because others could make what is missing in it. Only APFS and HFS disks, NFS disks of another computer and the places where homes from a server are mounted, with owners kept, SHALL count as keeping owners; every other kind of disk, on which this computer or a program makes up owners and permissions (SMB, WebDAV, AFP, FAT, exFAT, FUSE), SHALL count as changeable by others. The launcher SHALL check the same path that the system uses, also when a name ends with a line break. A rule that denies something, gives rights to the person, or lets others only read SHALL NOT stop the launcher. When a check itself fails, the place SHALL count as changeable. The message SHALL name the place and say how to take the permission away, whatever the language of the person; for a link that leads nowhere it SHALL say so. Otherwise it SHALL end with exit status 1, run nothing and install nothing. Before it downloads anything, the launcher SHALL ask the same of the folder that the release would go into: `~/Applications` when Che VPN is there, or `/Applications`. It SHALL NOT ask for a signature of an installed program, because one built with `make install` has none of the publisher.
 
 #### Scenario: Something else is in the place of a link
 
@@ -406,6 +435,7 @@ Version 0.3.2 or 0.4.0 is installed in `/Applications`, or, where the Example sa
 | -------------- | -- | ------- |
 | `/Applications` | administrators | 0.4.0 |
 | `/Applications` | everyone | nothing |
+| `/Applications` | another group | nothing |
 | `/Applications` | everyone, by an access rule | nothing |
 | the application | everyone | nothing |
 | the program `che-vpn` | everyone | nothing |
@@ -413,6 +443,22 @@ Version 0.3.2 or 0.4.0 is installed in `/Applications`, or, where the Example sa
 | the application | its group | nothing |
 | the application is a link | nobody else | nothing |
 | `~/Applications` | its group | nothing |
+
+#### Scenario: Other accounts can write where the release would go
+
+- **WHEN** the launcher of version 0.4.0 has to install, and the folder of the Example can be written by others
+- **THEN** it ends with exit status 1 and names the folder, and nothing is downloaded or changed
+
+##### Example: where a release is not installed
+
+| Installed | Folder | Can be written by |
+| --------- | ------ | ----------------- |
+| nothing | `/Applications` | everyone |
+| nothing | `/Applications` | everyone, by an access rule |
+| nothing | `/Applications` | a group that is not the administrators |
+| nothing, and the link of the command leads nowhere | `/Applications` | everyone |
+| 0.3.2, in the layout from before 0.9.0 | `/Applications` | everyone |
+| 0.3.2 in `~/Applications`, without a link of the command | `~/Applications` | everyone |
 
 #### Scenario: A check fails after it printed its result
 
@@ -474,6 +520,32 @@ code:
   - Package.swift
   - plugin/scripts/serve.sh
   - Makefile
+-->
+
+
+<!-- @trace
+source: idd-108-fix1
+updated: 2027-01-01
+code:
+  - Sources/CheVPNTunnel/main.swift
+  - Sources/Packaging/Release.swift
+  - scripts/check-version.sh
+  - Sources/VPNCore/Command.swift
+  - Package.swift
+  - CHANGELOG.md
+  - Sources/CheVPNLogin/Entry.swift
+  - Sources/Packaging/Layout.swift
+  - Tests/PackagingTests/InstallerTests.swift
+  - Sources/Version/Version.swift
+  - docs/security.md
+  - Tests/VPNCoreTests/ProgramsTests.swift
+  - Tests/PackagingTests/PackagingTests.swift
+  - plugin/scripts/serve.sh
+  - Tests/NativePulseTests/ChannelTests.swift
+  - Tests/VPNCoreTests/PluginTests.swift
+  - README.md
+  - Sources/Installing/Installer.swift
+  - Sources/Packaging/BundleCheck.swift
 -->
 
 ---

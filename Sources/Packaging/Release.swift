@@ -85,8 +85,12 @@ package enum Release {
     }
 
     package static func verifyNotarized(_ root: URL) throws {
-        let app = Layout.application(root).path
-        try Tool.run("/usr/bin/codesign", ["--verify", "--strict", "--check-notarization", "-R", "=notarized", app])
+        // The programs one by one as well: the application says of them only who made them.
+        let app = Layout.application(root)
+        let programs = ["Contents/MacOS/che-vpn-tunnel", Installer.command].map { app.appendingPathComponent($0) }
+        for item in [app] + programs {
+            try Tool.run("/usr/bin/codesign", ["--verify", "--strict", "--check-notarization", "-R", "=notarized", item.path])
+        }
     }
 
     /// The same check for an archive that Apple has just accepted. It asks Apple also when the ticket is attached, and

@@ -28,9 +28,9 @@ package enum Signing: Equatable {
 /// The layout that is installed and released: the application `Che VPN.app`, with the program `che-vpn` in it.
 package enum Layout {
     static let programs = [
-        "che-vpn": ["VPNCore", "CheVPN", "Installing"],
-        "che-vpn-login": ["VPNCore", "CheVPNLogin", "NativePulse", "LocalChannel", "Installing"],
-        "che-vpn-tunnel": ["CheVPNTunnel", "NativePulse", "LocalChannel"],
+        "che-vpn": ["VPNCore", "CheVPN", "Installing", "Version"],
+        "che-vpn-login": ["VPNCore", "CheVPNLogin", "NativePulse", "LocalChannel", "Installing", "Version"],
+        "che-vpn-tunnel": ["CheVPNTunnel", "NativePulse", "LocalChannel", "Version"],
     ]
 
     /// What the system is told about the background service: it is started when it is asked for.

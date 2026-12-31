@@ -215,7 +215,7 @@ private func signature(_ item: URL) throws -> String {
     let scratch = try Scratch()
     let files = FileManager.default
     let products = try scratch.directory("products")
-    for module in ["VPNCore", "CheVPN", "CheVPNLogin", "CheVPNTunnel", "NativePulse", "LocalChannel", "Installing"] {
+    for module in ["VPNCore", "CheVPN", "CheVPNLogin", "CheVPNTunnel", "NativePulse", "LocalChannel", "Installing", "Version"] {
         try Data().write(to: try scratch.directory("Sources/" + module).appendingPathComponent("a.swift"))
     }
     let old = Date(timeIntervalSinceNow: -600)

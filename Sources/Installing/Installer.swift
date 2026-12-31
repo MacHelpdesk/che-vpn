@@ -24,10 +24,11 @@ package struct Installer {
     let home: String
     /// The Applications folder of all accounts. The tests have their own.
     let shared: String
-    /// The paths of the programs that run now, those of other accounts included.
+    /// The paths of the programs of this account and of the system that run now.
     var running: () -> [String] = Installer.runningPrograms
-    /// Asked of a copy before it comes to its place, and of what would be exchanged.
+    /// Asked of a copy before it comes to its place. `known` is asked of what would be exchanged.
     var signed: (String) throws -> Void = Installer.signed
+    var known: (String) throws -> Void = Installer.known
     var exchange: (String, String, UInt32) -> Int32 = { renamex_np($0, $1, $2) }
     var owner: (String) -> uid_t? = Installer.owner
     var patience: TimeInterval = 60
@@ -75,6 +76,8 @@ package struct Installer {
 
     private func place() throws -> Outcome {
         var found = places.filter { Self.kind($0) != nil }
+        // The second folder can be a link to the first one.
+        if found.count == 2, let real = Self.real(found[0]), real == Self.real(found[1]) { found.removeLast() }
         // The one of another account is no second one of this account.
         if found.count == 2, owner(found[0]) != getuid() { found.removeFirst() }
         guard found.count < 2 else {
@@ -93,28 +96,41 @@ package struct Installer {
             }
             if inUse(target) { return .busy(target) }
         }
+        // A connection of a version before 0.9.0 keeps its own directory, and is not to end up beside another version.
+        if let used = oldLayoutPrograms().first(where: { $0.contains(Self.inside) }), let end = used.range(of: Self.inside) {
+            return .busy(String(used[..<end.lowerBound]) + "/" + Self.application)
+        }
         guard access(folder, W_OK) == 0 else { throw noPermission(folder, old: old) }
+        guard !othersCanWrite(folder) else {
+            throw Refusal("其他帳號可以改寫 \(folder)，也就能換掉裡面的程式，所以沒有安裝。請用 chmod go-w 拿掉寫入權限。")
+        }
         removeLeftovers(folder)
         // In a directory of its own on the same disk: complete and checked before it comes to its place.
         let own = folder + "/.che-vpn-" + UUID().uuidString.lowercased()
-        guard mkdir(own, 0o700) == 0 else { throw noPermission(folder, old: old) }
-        defer { try? FileManager.default.removeItem(atPath: own) }
-        let copy = own + "/" + Self.application
-        try FileManager.default.copyItem(atPath: source, toPath: copy)
-        try letNobodyElseWrite(copy)
-        try signed(copy)
+        // This takes a second or two. Ended in the middle it would leave its directory.
         return try withoutInterruption {
+            guard mkdir(own, 0o700) == 0 else { throw noPermission(folder, old: old) }
+            var keep = false
+            defer { if !keep { try? FileManager.default.removeItem(atPath: own) } }
+            let copy = own + "/" + Self.application
+            try FileManager.default.copyItem(atPath: source, toPath: copy)
+            try letNobodyElseWrite(copy)
+            try signed(copy)
             guard exchange(copy, target, UInt32(old ? RENAME_SWAP : RENAME_EXCL)) == 0 else {
                 throw errno == EPERM ? notAllowed(target) : Refusal("無法放到 \(target)：\(String(cString: strerror(errno)))")
             }
-            func back() { _ = old ? exchange(copy, target, UInt32(RENAME_SWAP)) : exchange(target, copy, UInt32(RENAME_EXCL)) }
+            func back() throws {
+                guard (old ? exchange(copy, target, UInt32(RENAME_SWAP)) : exchange(target, copy, UInt32(RENAME_EXCL))) != 0 else { return }
+                keep = old
+                throw Refusal("安裝沒有完成，也換不回原本的版本。\(target) 是新的版本" + (old ? "，原本的在 \(copy)。" : "。"))
+            }
             // Started after the first look: a program knows its file by where it is now.
             if old, inUse(copy) {
-                back()
+                try back()
                 return .busy(target)
             }
             do { try Links.put(link, to: target + "/" + Self.command, permitted: isOurs) } catch {
-                back()
+                try back()
                 throw error
             }
             return .installed(target)
@@ -132,7 +148,7 @@ package struct Installer {
         guard owner(target) == getuid() else {
             throw Refusal("\(target) 是另一個帳號安裝的，沒有覆寫。" + byHand)
         }
-        do { try signed(target) } catch { throw Refusal("\(target) 不是完整的 Che VPN，沒有覆寫。請移走它再試。") }
+        do { try known(target) } catch { throw Refusal("\(target) 不是完整的 Che VPN，沒有覆寫。請移走它再試。") }
     }
 
     /// Takes the right to write from the group and everyone else: a build has it when its maker gives it to new files,
@@ -141,9 +157,27 @@ package struct Installer {
         for path in [app] + (try FileManager.default.subpathsOfDirectory(atPath: app)).map({ app + "/" + $0 }) {
             var info = stat()
             guard lstat(path, &info) == 0 else { throw Refusal("無法讀取 \(path)。") }
+            // Rules come along with a copy, or from the folder. None is needed.
+            if let rules = acl_get_link_np(path, ACL_TYPE_EXTENDED) {
+                acl_free(UnsafeMutableRawPointer(rules))
+                guard let none = acl_init(0) else { throw Refusal("無法設定 \(path) 的權限。") }
+                defer { acl_free(UnsafeMutableRawPointer(none)) }
+                guard acl_set_link_np(path, ACL_TYPE_EXTENDED, none) == 0 else { throw Refusal("無法設定 \(path) 的權限。") }
+            }
             guard info.st_mode & S_IFMT != S_IFLNK, info.st_mode & 0o022 != 0 else { continue }
             guard chmod(path, info.st_mode & 0o7755) == 0 else { throw Refusal("無法設定 \(path) 的權限。") }
         }
+    }
+
+    /// Whether an account that is neither this one nor an administrator can exchange what is in the folder. The group of
+    /// the administrators can write the folder of all accounts, as macOS sets it up. The launcher looks at rules too.
+    private func othersCanWrite(_ folder: String) -> Bool {
+        var info = stat()
+        guard stat(folder, &info) == 0 else { return true }
+        // As in /tmp: only their own items.
+        if info.st_mode & S_ISVTX != 0 { return false }
+        let administrators = folder == shared && info.st_gid == 80
+        return info.st_mode & (administrators ? 0o002 : 0o022) != 0
     }
 
     /// Whether its window is open, or a tunnel of it is there. The programs of AI clients do not count: they only ask.
@@ -179,8 +213,8 @@ package struct Installer {
         return try step()
     }
 
-    /// Between the exchange and the link nothing ends this program, except KILL. After that the new version is in its
-    /// place and the next installation makes the link.
+    /// From the copy to the link nothing ends this program, except KILL. When that comes after the exchange, the new
+    /// version is in its place and the next installation makes the link.
     private func withoutInterruption<T>(_ step: () throws -> T) rethrows -> T {
         let signals = [SIGHUP, SIGINT, SIGTERM, SIGPIPE]
         let before = signals.map { signal($0, SIG_IGN) }
@@ -189,6 +223,27 @@ package struct Installer {
     }
 
     // MARK: What earlier installations left
+
+    private static let inside = "/" + application + "/Contents/MacOS/"
+
+    /// The programs that run from the versions before 0.9.0.
+    private func oldLayoutPrograms() -> [String] {
+        guard let real = Self.real(base) else { return [] }
+        return running().filter { path in
+            guard path.hasPrefix(real + "/") else { return false }
+            return Links.isBuild(String(path.dropFirst(real.count + 1).prefix { $0 != "/" }))
+        }
+    }
+
+    /// Whether a program of a version before 0.9.0 runs on although the command leads to the application now: the server
+    /// of an AI client. It looks for the sign-in program beside the command, does not find it there, and cannot connect
+    /// until that client starts it again.
+    package func oldLayoutIsInUse() -> Bool {
+        guard let held = try? FileManager.default.destinationOfSymbolicLink(atPath: link),
+            !Links.same(held, base + "/che-vpn/che-vpn")
+        else { return false }
+        return !oldLayoutPrograms().isEmpty
+    }
 
     /// Removes the versions before 0.9.0, which had a directory each, as far as nothing runs from there. The sign-in
     /// program of a connection starts the tunnel program beside it, so its directory stays until it ends.
@@ -270,12 +325,24 @@ package struct Installer {
     static func signed(_ app: String) throws {
         try Tool.run("/usr/bin/codesign", ["--verify", "--strict", "--deep", "-R", "=identifier \"\(identifier)\"", app])
     }
-    /// The same for two copies of one build. Nil without a signature.
-    static func code(_ app: String) -> String? {
-        let said = try? Tool.run("/usr/bin/codesign", ["--display", "--verbose=4", app]).messages
-        return said?.split(separator: "\n").first { $0.hasPrefix("CDHash=") }.map(String.init)
+    /// The same without a look at what the Finder adds to a file: a colour that the person gave the application makes the
+    /// strict check fail, and changes nothing in it.
+    static func known(_ app: String) throws {
+        try Tool.run("/usr/bin/codesign", ["--verify", "--strict=symlinks", "--deep", "-R", "=identifier \"\(identifier)\"", app])
+    }
+    /// The same for two copies of one build. Nil without a signature. Of each program as well: the application says of
+    /// them only who made them.
+    static func code(_ app: String) -> [String]? {
+        let items = ["", "/" + command, "/Contents/MacOS/che-vpn-login", "/Contents/MacOS/che-vpn-tunnel"]
+        let codes = items.compactMap { item -> String? in
+            let said = try? Tool.run("/usr/bin/codesign", ["--display", "--verbose=4", app + item]).messages
+            return said?.split(separator: "\n").first { $0.hasPrefix("CDHash=") }.map(String.init)
+        }
+        return codes.count == items.count ? codes : nil
     }
 
+    /// Those of other accounts do not count: the background service works only for the account that owns the
+    /// application, so none of them is a connection, and otherwise any account could hold back every update.
     static func runningPrograms() -> [String] {
         let count = proc_listallpids(nil, 0)
         guard count > 0 else { return [] }
@@ -284,7 +351,10 @@ package struct Installer {
         let filled = proc_listallpids(&numbers, Int32(numbers.count * MemoryLayout<pid_t>.stride))
         var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         return numbers.prefix(Int(max(filled, 0))).compactMap { number in
-            guard number > 0, proc_pidpath(number, &path, UInt32(path.count)) > 0 else { return nil }
+            var about = proc_bsdshortinfo()
+            let size = Int32(MemoryLayout<proc_bsdshortinfo>.size)
+            guard number > 0, proc_pidinfo(number, PROC_PIDT_SHORTBSDINFO, 0, &about, size) == size,
+                about.pbsi_uid == getuid() || about.pbsi_uid == 0, proc_pidpath(number, &path, UInt32(path.count)) > 0 else { return nil }
             return String(decoding: path.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
         }
     }

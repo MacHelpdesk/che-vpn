@@ -56,10 +56,10 @@ private final class Place {
     ) throws -> String {
         let app = path ?? url.path + "/made-\(version)\(mark)/Che VPN.app"
         for (name, identifier) in [("MacOS/che-vpn-login", "a.login"), ("MacOS/che-vpn-tunnel", "a.tunnel"), ("Helpers/che-vpn", "a.cli")] {
-            let program = app + "/Contents/" + name
-            try FileManager.default.createDirectory(atPath: Links.parent(program), withIntermediateDirectories: true)
-            try FileManager.default.copyItem(atPath: try waiting(), toPath: program)
-            if signs { try Tool.run("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", identifier, program]) }
+            let item = app + "/Contents/" + name
+            try FileManager.default.createDirectory(atPath: Links.parent(item), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(atPath: try program(), toPath: item)
+            if signs { try Tool.run("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", identifier, item]) }
         }
         let info = [
             "CFBundleShortVersionString": version, "CFBundleExecutable": "che-vpn-login", "CFBundleIdentifier": identifier,
@@ -72,10 +72,11 @@ private final class Place {
     }
 
     /// A program that does nothing until it is ended.
-    private func waiting() throws -> String {
-        let made = url.path + "/made-program"
+    func program(_ mark: String = "") throws -> String {
+        let made = url.path + "/made-program" + mark
         if !FileManager.default.fileExists(atPath: made) {
-            try Data("#include <unistd.h>\nint main(void) { for (;;) pause(); }\n".utf8).write(to: URL(fileURLWithPath: made + ".c"))
+            try Data("#include <unistd.h>\nconst char *mark = \"\(mark)\";\nint main(void) { for (;;) pause(); return mark[0]; }\n".utf8)
+                .write(to: URL(fileURLWithPath: made + ".c"))
             try Tool.run("/usr/bin/cc", ["-o", made, made + ".c"])
         }
         return made
@@ -102,13 +103,16 @@ private func started(_ program: String) throws -> Process {
     return process
 }
 
-@Suite struct InstallerTests {
+/// One after another: what happens to a signal is the same for the whole program.
+@Suite(.serialized) struct InstallerTests {
     // spectra-scenario: packaging / The application is installed
     // spectra-scenario: packaging / The application is installed / where the application goes
     @Test(arguments: [
         ("nothing", "shared"), ("an older version in the first", "shared"), ("an older version in the second", "personal"),
         ("another build of the same version in the first", "shared"),
         ("an older version in the second, and one of another account in the first", "personal"),
+        ("an older version in the first, and the second is a link to the first", "shared"),
+        ("the same application with a program of an older build in it", "shared"),
     ])
     func theApplicationGoesToOnePlace(before: String, place: String) throws {
         let test = try Place()
@@ -116,9 +120,23 @@ private func started(_ program: String) throws -> Process {
         // As a build is whose maker lets the group write what is new.
         for item in ["", "/Contents", "/Contents/Info.plist", "/Contents/Helpers/che-vpn"] { chmod(source + item, 0o775) }
         if before.hasPrefix("an older version in the first") { try test.make("0.8.9", at: test.app) }
+        if before.hasSuffix("a link to the first") {
+            try FileManager.default.createSymbolicLink(atPath: test.home + "/Applications", withDestinationPath: test.shared)
+        }
+        if before.hasPrefix("the same application") {
+            // The seal of an application asks a program in it only for its name and its maker.
+            try FileManager.default.copyItem(atPath: source, toPath: test.app)
+            let tunnel = test.app + "/Contents/MacOS/che-vpn-tunnel"
+            try FileManager.default.removeItem(atPath: tunnel)
+            try FileManager.default.copyItem(atPath: try test.program("older"), toPath: tunnel)
+            try Tool.run("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", "a.tunnel", tunnel])
+        }
         if before.hasPrefix("another build") { try test.make("0.9.0", at: test.app, mark: "x") }
         if before.hasPrefix("an older version in the second") { try test.make("0.8.9", at: test.personal) }
         var installer = test.installer(source)
+        // A seal of this Mac holds the content of each program. One of a publisher holds only its name and its maker, and
+        // passes here.
+        if before.hasPrefix("the same application") { installer.known = { _ in } }
         if before.contains("another account") {
             try test.make("0.9.5", at: test.app)
             installer.owner = { $0 == test.app ? 4_000 : Installer.owner($0) }
@@ -127,6 +145,7 @@ private func started(_ program: String) throws -> Process {
         #expect(try installer.run() == .installed(target))
         #expect(test.leads() == target + "/Contents/Helpers/che-vpn")
         #expect(Installer.code(target) != nil && Installer.code(target) == Installer.code(source))
+        guard !before.hasSuffix("a link to the first") else { return }
         let other = place == "shared" ? test.personal : test.app
         #expect(FileManager.default.fileExists(atPath: other) == before.contains("another account"))
         // Nothing that was begun stays, and only the owner can write what was installed.
@@ -162,13 +181,15 @@ private func started(_ program: String) throws -> Process {
     // spectra-scenario: packaging / The application cannot be installed / what an installation is refused for
     @Test(arguments: [
         ("both places have one", "有兩份 Che VPN"), ("the folder cannot be written", "不能寫入"),
+        ("everyone can write the folder", "其他帳號可以改寫"), ("another group can write the folder", "其他帳號可以改寫"),
+        ("a group can write the folder of the person", "其他帳號可以改寫"),
         ("the folder cannot be written, and has an older version", "不能更新"),
         ("of another account", "是另一個帳號安裝的"), ("a file", "不是應用程式"), ("a link", "不是應用程式"),
         ("changed after it was signed", "不是完整的 Che VPN"), ("another application", "不是完整的 Che VPN"),
         ("not signed", "不是完整的 Che VPN"), ("without a version", "沒有三段數字的版本"),
         ("the new one is damaged", "codesign"), ("the system does not allow the exchange", "App 管理"),
         ("the command is a file", "保留原有檔案"), ("the command leads elsewhere", "保留原有連結"),
-        ("the command cannot be written", ""), ("no home directory", "沒有設定家目錄"),
+        ("the command cannot be written", ".local/bin"), ("no home directory", "沒有設定家目錄"),
     ])
     func nothingChangesWhenItIsRefused(reason: String, message: String) throws {
         let test = try Place()
@@ -180,6 +201,13 @@ private func started(_ program: String) throws -> Process {
             try test.make("0.8.1", at: test.app)
             try test.make("0.8.2", at: test.personal)
         case "the folder cannot be written": chmod(test.shared, 0o555)
+        case "everyone can write the folder": chmod(test.shared, 0o777)
+        case "another group can write the folder":
+            chown(test.shared, getuid(), 20)
+            chmod(test.shared, 0o775)
+        case "a group can write the folder of the person":
+            try test.make("0.8.9", at: test.personal)
+            chmod(test.home + "/Applications", 0o775)
         case "the folder cannot be written, and has an older version":
             try test.make("0.8.9", at: test.app)
             chmod(test.shared, 0o555)
@@ -225,7 +253,7 @@ private func started(_ program: String) throws -> Process {
         #expect {
             try installer.run()
         } throws: { error in
-            (error as? Refusal)?.description.contains(message) == true || message.isEmpty
+            ((error as? Refusal)?.description ?? "\(error)").contains(message)
         }
         chmod(test.home + "/.local/bin", 0o755)
         chmod(test.shared, 0o755)
@@ -298,14 +326,19 @@ private func started(_ program: String) throws -> Process {
         }
         var installer = test.installer(try test.make("0.9.0"))
         let used = test.base + "/che-vpn-build-2222222222222222"
-        installer.running = { [used + "/Che VPN.app/Contents/MacOS/che-vpn-login"] }
+        // The server of an AI client. A connection would hold the installation back.
+        installer.running = { [used + "/che-vpn"] }
+        #expect(!installer.oldLayoutIsInUse())
         #expect(try installer.run() == .installed(test.app))
+        // The person is told to start that client again: the old program does not find the others any more.
+        #expect(installer.oldLayoutIsInUse())
         #expect(test.leads() == test.app + "/Contents/Helpers/che-vpn")
         func left() throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: test.base).sorted() }
         #expect(try left() == ["che-vpn-build-2222222222222222", "che-vpn-build-mine", "other"])
         // The next start of the server removes the rest.
         installer.running = { [] }
         installer.removeOldLayout()
+        #expect(!installer.oldLayoutIsInUse())
         #expect(try left() == ["che-vpn-build-mine", "other"])
     }
 
@@ -320,6 +353,85 @@ private func started(_ program: String) throws -> Process {
         let installer = test.installer(try test.make("0.9.0"))
         if when == "the installation is refused" { #expect(throws: Refusal.self) { try installer.run() } } else { installer.removeOldLayout() }
         #expect(try test.state() == before)
+    }
+
+    // spectra-scenario: packaging / Che VPN is in use / a version from before 0.9.0 in use
+    @Test(arguments: ["che-vpn-login", "che-vpn-tunnel"]) func aConnectionOfTheOldLayoutHoldsTheUpdateBack(program: String) throws {
+        let test = try Place()
+        try test.makeOld("1", "2")
+        var installer = test.installer(try test.make("0.9.0"))
+        let before = try test.state()
+        // Also from a version that is not the one in use: a connection keeps the version it began with.
+        let old = test.base + "/che-vpn-build-1111111111111111/Che VPN.app"
+        installer.running = { [old + "/Contents/MacOS/" + program] }
+        #expect(try installer.run() == .busy(old))
+        #expect(try test.state() == before)
+        installer.running = { [] }
+        #expect(try installer.run() == .installed(test.app))
+    }
+
+    // spectra-scenario: packaging / A version is there already / an application with a colour
+    @Test func aColourOfTheFinderDoesNotHoldAnUpdateBack() throws {
+        let test = try Place()
+        try test.make("0.8.9", at: test.app)
+        var colour = [UInt8](repeating: 0, count: 32)
+        colour[9] = 0x0c
+        #expect(setxattr(test.app, "com.apple.FinderInfo", colour, colour.count, 0, XATTR_NOFOLLOW) == 0)
+        #expect(try test.installer(try test.make("0.9.0")).run() == .installed(test.app))
+    }
+
+    // spectra-scenario: packaging / The application cannot be installed / the old one cannot be put back
+    @Test func theOldApplicationIsKeptWhenItCannotBePutBack() throws {
+        let test = try Place()
+        try test.make("0.8.9", at: test.app)
+        let code = Installer.code(test.app)
+        var installer = test.installer(try test.make("0.9.0"))
+        let exchange = installer.exchange
+        var times = 0
+        installer.exchange = {
+            times += 1
+            if times == 1 {
+                // The link cannot be made after this.
+                chmod(test.home + "/.local/bin", 0o555)
+                return exchange($0, $1, $2)
+            }
+            errno = EIO
+            return -1
+        }
+        defer { chmod(test.home + "/.local/bin", 0o755) }
+        var said = ""
+        do { _ = try installer.run() } catch { said = (error as? Refusal)?.description ?? "\(error)" }
+        let kept = try FileManager.default.contentsOfDirectory(atPath: test.shared).filter { $0 != "Che VPN.app" }
+        try #require(kept.count == 1)
+        let old = test.shared + "/" + kept[0] + "/Che VPN.app"
+        #expect(said.contains(old), "\(said)")
+        #expect(Installer.code(old) == code)
+    }
+
+    // spectra-scenario: packaging / An installation was ended by force / signals
+    @Test func signalsWaitUntilTheInstallationIsDone() throws {
+        let test = try Place()
+        var installer = test.installer(try test.make("0.9.0"))
+        func ignored() -> Bool {
+            [SIGHUP, SIGINT, SIGTERM, SIGPIPE].allSatisfy {
+                var now = sigaction()
+                sigaction($0, nil, &now)
+                return unsafeBitCast(now.__sigaction_u.__sa_handler, to: Int.self) == unsafeBitCast(SIG_IGN, to: Int.self)
+            }
+        }
+        #expect(!ignored())
+        var seen: [Bool] = []
+        let (signed, exchange) = (installer.signed, installer.exchange)
+        installer.signed = {
+            seen.append(ignored())
+            try signed($0)
+        }
+        installer.exchange = {
+            seen.append(ignored())
+            return exchange($0, $1, $2)
+        }
+        #expect(try installer.run() == .installed(test.app))
+        #expect(seen == [true, true] && !ignored())
     }
 
     // spectra-scenario: packaging / Two installations at the same time
@@ -425,6 +537,32 @@ private func started(_ program: String) throws -> Process {
         #expect(Array(Links.name(path).utf8) == Array("\u{301}b".utf8))
         #expect(Array(Links.parent(path).utf8) == Array("/home/\u{301}a".utf8))
         #expect(Array(Installer.tidy("//house/./\u{301}a//").utf8) == Array("//house/\u{301}a".utf8))
+    }
+
+    // spectra-scenario: packaging / Che VPN is in use / whose programs count
+    @Test func onlyProgramsOfThisAccountAndTheSystemCount() throws {
+        let all = try Tool.run("/bin/ps", ["-axo", "uid=,comm="]).text.split(separator: "\n").compactMap { line -> (UInt32, String)? in
+            let parts = line.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
+            guard parts.count == 2, let uid = UInt32(parts[0]), parts[1].hasPrefix("/") else { return nil }
+            return (uid, String(parts[1]))
+        }
+        let ours = Set(all.filter { $0.0 == getuid() || $0.0 == 0 }.map(\.1))
+        let others = Set(all.map(\.1)).subtracting(ours)
+        let running = Set(Installer.runningPrograms())
+        #expect(running.contains("/sbin/launchd") && !others.isEmpty)
+        #expect(running.isDisjoint(with: others), "\(running.intersection(others))")
+    }
+
+    // spectra-scenario: packaging / The application is installed / who can change what was installed
+    @Test func accessRulesDoNotComeAlong() throws {
+        let test = try Place()
+        let source = try test.make("0.9.0")
+        // One on the build itself, and one that everything new in the folder takes over.
+        try Tool.run("/bin/chmod", ["+a", "everyone allow write,append", source + "/Contents/Helpers/che-vpn"])
+        try Tool.run("/bin/chmod", ["+a", "everyone allow add_file,write,file_inherit,directory_inherit", test.shared])
+        #expect(try test.installer(source).run() == .installed(test.app))
+        let rules = try Tool.run("/usr/bin/find", [test.app, "-acl"]).text
+        #expect(rules.isEmpty, "\(rules)")
     }
 
     @Test func theApplicationOfAProgramIsFound() {

@@ -44,10 +44,12 @@ package enum BundleCheck {
             ready.status == 0 && ready.text.trimmingCharacters(in: .whitespacesAndNewlines) == "Che VPN login ready",
             "登入程式無法啟動")
         let version = info["CFBundleShortVersionString"] as? String ?? ""
-        let reported = try Tool.result(cli.path, ["--version"], limit: 8)
-        try need(
-            reported.status == 0 && reported.text.trimmingCharacters(in: .whitespacesAndNewlines) == "che-vpn " + version,
-            "che-vpn 的版本與應用程式不同")
+        for program in [cli, login, tunnel] {
+            let (name, reported) = (program.lastPathComponent, try Tool.result(program.path, ["--version"], limit: 8))
+            try need(
+                reported.status == 0 && reported.text.trimmingCharacters(in: .whitespacesAndNewlines) == name + " " + version,
+                "\(name) 的版本與應用程式不同")
+        }
         try need(try Tool.result(login.path, ["--session", "invalid"], limit: 8).status != 0, "登入程式接受了無效的工作階段")
 
         for program in [cli, login, tunnel] {

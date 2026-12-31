@@ -23,11 +23,16 @@ private final class Home: Sendable {
     init() throws {
         // Without a link in the path: the launcher compares the text of its links.
         url = URL(fileURLWithPath: "/private/tmp/che-vpn-plugin-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try prepare()
     }
     init(inside: URL) throws {
         url = inside
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try prepare()
+    }
+    private func prepare() throws {
+        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+        // As macOS has it: administrators can write there.
+        try FileManager.default.setAttributes([.posixPermissions: 0o775, .groupOwnerAccountID: 80], ofItemAtPath: shared.path)
     }
     deinit { try? FileManager.default.removeItem(at: url) }
 
@@ -84,8 +89,6 @@ private final class Home: Sendable {
             try write(program ?? Self.program(version), to: item)
             try files.createSymbolicLink(atPath: command.path, withDestinationPath: item.path)
         }
-        // As macOS has it: administrators can write there.
-        if layout == .shared { try files.setAttributes([.posixPermissions: 0o775], ofItemAtPath: shared.path) }
     }
 
     static let cli = "Che VPN.app/Contents/Helpers/che-vpn"
@@ -94,7 +97,8 @@ private final class Home: Sendable {
         let package = url.appendingPathComponent("package")
         try write(Self.program(version), to: package.appendingPathComponent(Self.cli))
         for name in ["che-vpn-login", "che-vpn-tunnel"] {
-            try write("#!/bin/sh\n", to: package.appendingPathComponent("Che VPN.app/Contents/MacOS/\(name)"))
+            try write(
+                "#!/bin/sh\necho \(name) \(version)\n", to: package.appendingPathComponent("Che VPN.app/Contents/MacOS/\(name)"))
         }
         try write(
             """
@@ -322,7 +326,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         "first check of the names ends badly after its count", "second check of the names ends badly after its count",
         "a name twice", "a name twice, in other letters", "a name with a dot segment",
         "a name with a letter outside ASCII", "extra file", "link inside", "path out of the directory", "program missing", "command missing",
-        "another version inside", "application of another version",
+        "another version inside", "application of another version", "che-vpn-tunnel of another version",
+        "che-vpn-login of another version", "che-vpn-tunnel does not know its version",
         "version of the application is read, and then the check fails", "not signed", "signed by someone else", "signed, not notarized",
     ])
     func aReleaseThatFailsACheckIsNotInstalled(_ flaw: String) throws {
@@ -352,6 +357,10 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             case "path out of the directory":
                 try home.write("x", to: package.appendingPathComponent("Che VPN.app/xx/xx/outside"))
             case "program missing": try files.removeItem(at: package.appendingPathComponent(login))
+            case "che-vpn-tunnel of another version", "che-vpn-login of another version", "che-vpn-tunnel does not know its version":
+                let name = String(flaw.prefix { $0 != " " })
+                let answer = flaw.hasSuffix("another version") ? "echo \(name) 0.3.9" : "exit 64"
+                try home.write("#!/bin/sh\n\(answer)\n", to: package.appendingPathComponent("Che VPN.app/Contents/MacOS/\(name)"))
             case "command missing": try files.removeItem(at: package.appendingPathComponent(Home.cli))
             case "signed by someone else", "signed, not notarized":
                 // Real programs with a valid signature that is only not the publisher's.
@@ -466,7 +475,9 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             #expect(check?.contains("certificate leaf[subject.OU] = \"6W377FS7BS\"") == true, "\(name)")
             #expect(check?.contains("anchor apple generic") == true, "\(name)")
         }
-        #expect(checks.contains { $0.hasPrefix("Che VPN.app|") && $0.contains("--check-notarization") })
+        for name in ["Che VPN.app", "che-vpn", "che-vpn-tunnel"] {
+            #expect(checks.contains { $0.hasPrefix(name + "|") && $0.contains("--check-notarization") }, "\(name)")
+        }
     }
 
     // spectra-scenario: claude-code-plugin / Something else is in the place of a link / files that belong to someone else
@@ -726,6 +737,38 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         #expect(try home.run().output == "SERVING 0.4.0\n")
     }
 
+    // spectra-scenario: claude-code-plugin / Other accounts can write where the release would go
+    // spectra-scenario: claude-code-plugin / Other accounts can write where the release would go / where a release is not installed
+    @Test(arguments: [
+        ("nothing", "everyone", "Shared"), ("nothing", "a rule", "Shared"), ("nothing", "another group", "Shared"),
+        ("a link that leads nowhere", "everyone", "Shared"), ("0.3.2 in the old layout", "everyone", "Shared"),
+        ("an application in the folder of the person, without a link", "everyone", "Applications"),
+    ])
+    func nothingIsDownloadedForAFolderThatOthersCanWrite(there: String, who: String, folder: String) throws {
+        let home = try Home()
+        switch there {
+        case "a link that leads nowhere":
+            try home.install("0.3.2")
+            try FileManager.default.removeItem(at: home.application(.shared))
+        case "0.3.2 in the old layout": try home.install("0.3.2", .old)
+        case "nothing": break
+        default:
+            try home.install("0.3.2", .personal)
+            try FileManager.default.removeItem(at: home.command)
+        }
+        let place = home.url.appendingPathComponent(folder)
+        switch who {
+        case "everyone": try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: place.path)
+        case "a rule": try allowEveryone("add_file,delete_child", on: place)
+        default: try FileManager.default.setAttributes([.groupOwnerAccountID: 20], ofItemAtPath: place.path)
+        }
+        let before = home.installed
+        let result = try home.run(delivers(try home.archive("0.4.0")) + accepts)
+        #expect(result.status == 1 && result.output.isEmpty)
+        #expect(result.messages.contains("其他帳號可以改寫 \(place.path) 或"), "\(result.messages)")
+        #expect(home.asked() == nil && home.installed == before)
+    }
+
     // spectra-scenario: claude-code-plugin / A check fails after it printed its result / a check that fails after its result
     // spec-example: claude-code-plugin / a check that fails after its result
     @Test func anAccountNumberThatIsNotCertainIsNone() throws {
@@ -830,6 +873,9 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
                 try FileManager.default.createSymbolicLink(
                     atPath: link.path, withDestinationPath: given + target.dropFirst(home.url.path.count))
             }
+            // The folder that stands for /Applications is reached through .. here, which the real one never is. So it does not
+            // count as that one, and must not be open to its group.
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: home.shared.path)
             let result = try home.run(delivers(try home.archive("0.4.0")) + accepts, environment: ["HOME": given])
             #expect(result.status == 0 && result.output == "SERVING 0.4.0\n", "\(result.messages)")
             return
@@ -942,7 +988,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: volume.path)
             try link(local, to: target)
         case "the build directory holds a link to an open file", "the build directory holds a link to a private file":
-            let shared = outside.url.appendingPathComponent("shared")
+            let shared = outside.url.appendingPathComponent("theirs")
             try home.write("#!/bin/sh\ntouch \"$HOME/ran\"\necho che-vpn \(installed)\n", to: shared)
             try FileManager.default.setAttributes(
                 [.posixPermissions: place.contains("open") ? 0o777 : 0o755], ofItemAtPath: shared.path)
@@ -961,7 +1007,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             try open(home.url)
         case "a link on the way lies in an open directory":
             let target = outside.url.appendingPathComponent("local")
-            let shared = outside.url.appendingPathComponent("shared")
+            let shared = outside.url.appendingPathComponent("theirs")
             try FileManager.default.moveItem(at: local, to: target)
             try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
             try link(shared.appendingPathComponent("hop"), to: target)
@@ -1028,6 +1074,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
     // spectra-scenario: claude-code-plugin / Other accounts can write what would be run / others can write an application
     @Test(arguments: ["0.3.2", "0.4.0"], [
         ("the folder of all accounts, for administrators", true), ("the folder of all accounts, for everyone", false),
+        ("the folder of all accounts, for another group", false),
         ("the folder of all accounts, by an access rule", false), ("the application", false), ("the program", false),
         ("another file", false), ("the application, for its group", false), ("the application is a link", false),
         ("the folder of the person, for its group", false),
@@ -1046,6 +1093,8 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         }
         switch row.place {
         case "the folder of all accounts, for everyone": try open(home.shared)
+        case "the folder of all accounts, for another group":
+            try FileManager.default.setAttributes([.groupOwnerAccountID: 20], ofItemAtPath: home.shared.path)
         case "the folder of all accounts, by an access rule": try allowEveryone("add_file,delete_child", on: home.shared)
         case "the application": try open(app)
         case "the program": try open(home.command.resolvingSymlinksInPath())

@@ -76,11 +76,11 @@ user_id() { printf '%s' "$ME"; }
 wanted_version() { plutil -extract version raw -o - "$PLUGIN/.claude-plugin/plugin.json" 2>/dev/null; }
 
 # The version of the program at the path, or nothing when it cannot be read.
-program_version() {
-    local out
+program_version() { # path [name]
+    local out name="${2:-che-vpn}"
     [ -x "$1" ] && [ ! -d "$1" ] || return 0
     out="$("$1" --version 2>/dev/null </dev/null 3>&- 5<&-)" || return 0
-    if [[ "$out" =~ ^che-vpn\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
+    if [[ "$out" =~ ^"$name"\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
 }
 
 # True when the first version is lower than the second.
@@ -151,7 +151,8 @@ notarized() { codesign --verify --strict --check-notarization -R '=notarized' "$
 # The three programs carry the Developer ID signature of the publisher, each under its own name, and are notarized.
 verify() { # application
     signed_as "$1/$COMMAND" org.psychquant.che-vpn.cli && signed_as "$1" org.psychquant.che-vpn.login &&
-        signed_as "$1/Contents/MacOS/che-vpn-tunnel" org.psychquant.che-vpn.tunnel && notarized "$1"
+        signed_as "$1/Contents/MacOS/che-vpn-tunnel" org.psychquant.che-vpn.tunnel && notarized "$1" &&
+        notarized "$1/$COMMAND" && notarized "$1/Contents/MacOS/che-vpn-tunnel"
 }
 
 application_version() { # application
@@ -205,12 +206,13 @@ private_to_person() { # path [find option...]
 # True when nobody else can exchange what is in the directory: it belongs to the person or the system, and others
 # cannot write it or, as in /tmp, only their own items.
 holds_its_items() { # directory
-    local found seen others=022
+    local found seen
+    local others=(-perm +022)
     for seen in ${SEEN[@]+"${SEEN[@]}"}; do [ "$seen" != "$1" ] || return 0; done
     # Administrators can write the Applications folder of all accounts, as macOS sets it up. They can become the system
-    # anyway. Everyone else must not, there as well.
-    [ "$1" != "$SHARED" ] || others=002
-    found="$(find "$1" -maxdepth 0 \( \( ! -user "$ME" ! -user 0 \) -o \( -perm +$others ! -perm -1000 \) \))" &&
+    # anyway. Everyone else must not, there as well: 80 is the number of their group.
+    [ "$1" != "$SHARED" ] || others=(-perm +002 -o -perm +020 ! -group 80)
+    found="$(find "$1" -maxdepth 0 \( \( ! -user "$ME" ! -user 0 \) -o \( \( "${others[@]}" \) ! -perm -1000 \) \))" &&
         [ -z "$found" ] && keeps_owners "$1" && no_rule_lets_others_write "$1" -maxdepth 0 && SEEN+=("$1")
 }
 # Walks the path from the root as the system does, through every link on it, and checks each directory that is passed:
@@ -254,8 +256,12 @@ accept() { # application version
     [ -d "$1" ] && [ ! -L "$1" ] || { say "應用程式是連結，或不是目錄。"; return 1; }
     walk "$1" && private_to_person "$REAL" || { say "裡面有連結，或其他帳號可以改寫。"; return 1; }
     verify "$1" || { say "沒有通過簽章或公證檢查。"; return 1; }
+    # All three programs are asked: the signature of the application says who made them, not which version they are, and
+    # one of them later runs with administrator rights. An older one does not know the question and ends.
     [ "$(program_version "$1/$COMMAND")" = "$2" ] && application="$(application_version "$1")" &&
-        [ "$application" = "$2" ] || {
+        [ "$application" = "$2" ] &&
+        [ "$(program_version "$1/Contents/MacOS/che-vpn-login" che-vpn-login)" = "$2" ] &&
+        [ "$(program_version "$1/Contents/MacOS/che-vpn-tunnel" che-vpn-tunnel)" = "$2" ] || {
         say "內容不是 $2 版。"
         return 1
     }
@@ -308,6 +314,16 @@ installation_is_private() {
     # The folder of all accounts belongs to the system; what is on the way to it is asked below.
     [ "$item" = "$SHARED" ] || { walk "$item" && private_to_person "$REAL" -maxdepth 0; } || others_can_write "$item"
     [ ! -L "$INSTALLED" ] && walk "$INSTALLED" && private_to_person "$REAL" || others_can_write "$INSTALLED"
+}
+# The same for the folder that the release will go into, before anything is downloaded: ~/Applications when Che VPN is
+# there, or that of all accounts.
+destination_is_private() {
+    SEEN=()
+    if [ -e "$PERSON/Applications/$APPLICATION" ]; then
+        walk "$PERSON/Applications" && private_to_person "$REAL" -maxdepth 0 || others_can_write "$PERSON/Applications"
+    else
+        walk "$SHARED" && holds_its_items "$REAL" || others_can_write "$SHARED"
+    fi
 }
 others_can_write() { # path
     if [ -L "$1" ] && [ ! -e "$1" ]; then fail "$1 是指向不存在位置的連結。請移除或修正它。"; fi
@@ -363,6 +379,7 @@ main() {
     installation_is_private
     installed="$(program_version "$CLI")"
     if [ -z "$installed" ] || older "$installed" "$wanted"; then
+        destination_is_private
         mask="$(umask)"
         install_release "$wanted" || status=$?
         umask "$mask"

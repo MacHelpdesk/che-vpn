@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import NativePulse
+import Version
 
 func prepare() async -> Int32 {
     guard getuid() != 0, geteuid() == getuid(), isatty(STDIN_FILENO) == 0 else { return 64 }
@@ -35,6 +36,7 @@ func prepare() async -> Int32 {
 switch Array(CommandLine.arguments.dropFirst()) {
 case ["--prepare-pulse"]: exit(await prepare())
 case ["--check"]: print(TunnelSettings.answer)
+case ["--version"]: print("che-vpn-tunnel \(cheVPNVersion)")
 case ["--service"]:
     exit(
         TunnelProgram.serve(asRoot: getuid() == 0 && geteuid() == 0) {

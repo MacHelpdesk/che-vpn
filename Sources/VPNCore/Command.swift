@@ -2,9 +2,10 @@ import Darwin
 import Foundation
 import CheMCPKit
 import Installing
+import Version
 
 public enum Command {
-    static let version = "0.8.0"
+    static let version = cheVPNVersion
     static let usage = """
         che-vpn \(version) · macOS 獨立 VPN
           che-vpn serve                        啟動本機 MCP（預設）
@@ -178,8 +179,13 @@ public enum Command {
             return 1
         }
         do {
-            switch try Installer(source: source).run() {
-            case .installed(let place): print("已安裝 \(place)")
+            let installer = Installer(source: source)
+            switch try installer.run() {
+            case .installed(let place):
+                print("已安裝 \(place)")
+                if installer.oldLayoutIsInUse() {
+                    say("還有 AI 用戶端在用更新前的程式，重新啟動之前不能連線。請重新啟動 Codex 與 Claude Code。")
+                }
             case .kept(let place): print("已經是這個版本或更新的版本：\(place)")
             case .busy(let place):
                 say("Che VPN 正在使用中，沒有更新 \(place)。中斷連線並關閉登入視窗後，再試一次。")
