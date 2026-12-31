@@ -421,7 +421,7 @@ The application SHALL hold a file `THIRD-PARTY-NOTICES.txt` with the licences an
 
 It SHALL make the link `~/.local/bin/che-vpn` to the program in the application. A file there SHALL never be replaced, and a link only when it leads to `Contents/Helpers/che-vpn` in one of the two places, or to `~/.local/libexec/che-vpn/che-vpn`, where versions before 0.9.0 were. This SHALL be known before anything is changed. The home directory SHALL be written into the link as the launcher of the plugin reads it, taken apart at each byte that is a slash; without an absolute home directory other than `/` nothing SHALL be installed.
 
-What is in the place of the application SHALL be exchanged only when it is a directory of this account, is signed as Che VPN and unchanged since, and has a version of three numbers. What the Finder adds to it, such as a colour, SHALL NOT count as a change. A newer version, or the same build, with each program in it the same, SHALL stay, and the link SHALL be made to it. The new one SHALL be copied into a directory of its own in the same folder, and be complete and checked there, before it takes the place of the old one in a single step. Nobody but the owner SHALL be able to change what is installed: rights to write of the group and of everyone, and all access rules, SHALL be taken away from the copy. A folder in which others can exchange what is there SHALL be refused: one that everyone or a group can write, unless each account can change only its own items there; the group of the administrators SHALL be allowed in `/Applications` and nowhere else. From the beginning of the copy until the link is made, the signals HUP, INT, TERM and PIPE SHALL NOT end the installation. When the link cannot be made, the old application SHALL be put back; when that fails too, it SHALL be kept where it is, and the message SHALL name both places.
+What is in the place of the application SHALL be exchanged only when it is a directory of this account, is signed as Che VPN and unchanged since, and has a version of three numbers. What the Finder adds to it, such as a colour, SHALL NOT count as a change. A newer version, or the same build, with each program in it the same, SHALL stay, and the link SHALL be made to it. The new one SHALL be copied into a directory of its own in the same folder, and be complete and checked there, before it takes the place of the old one in a single step. Nobody but the owner SHALL be able to change what is installed: rights to write of the group and of everyone, and all access rules, SHALL be taken away from the copy. A folder in which others can exchange what is there SHALL be refused: one that belongs to an account other than this one and the system, that an access rule lets someone else change, or that everyone or a group can write, unless each account can change only its own items there; a rule that cannot be read SHALL count as one that lets others; the group of the administrators SHALL be allowed in `/Applications` and nowhere else. From the beginning of the copy until the link is made, the signals HUP, INT, TERM and PIPE SHALL NOT end the installation. When the link cannot be made, the old application SHALL be put back; when that fails too, it SHALL be kept where it is, and the message SHALL name both places.
 
 While a program from `Contents/MacOS` of the installed application runs, of this account or of the system, Che VPN is in use: a sign-in window is open or a connection is there. Then nothing SHALL be changed and the exit status SHALL be 75. The same SHALL hold for `Che VPN.app/Contents/MacOS` in the directory of any version before 0.9.0. This SHALL be looked at before anything is done, and once more after the exchange, because a program can be started meanwhile; the old application SHALL then be put back. A server for an AI client, which runs from `Contents/Helpers`, SHALL NOT count. A program that another account started SHALL NOT count either: the background service works only for the account that owns the application, so it is no connection, and otherwise any account could hold back every update.
 
@@ -453,7 +453,7 @@ No executable check: whether macOS asks the person for the permission "App Manag
 | Before | Installed |
 | ------ | --------- |
 | the build lets its group write | only the owner can write |
-| the build, or the folder, has an access rule that lets everyone write | no access rule |
+| the build has an access rule that lets everyone write, or the folder hands on one of its owner | no access rule |
 
 #### Scenario: A version is there already
 
@@ -489,6 +489,8 @@ No executable check: whether macOS asks the person for the permission "App Manag
 | the one that is there belongs to another account |
 | everyone, or a group that is not the administrators, can write `/Applications` |
 | a group can write `~/Applications`, where Che VPN is |
+| an access rule lets everyone add to `/Applications`, or remove from it |
+| `/Applications` belongs to another account that is not the system |
 | a file or a link is in the place of the application |
 | the one that is there was changed after it was signed, is not signed, or is another application |
 | the one that is there has no version of three numbers |
@@ -686,4 +688,10 @@ code:
   - Sources/Packaging/BundleCheck.swift
 -->
 
----
+<!-- @trace
+source: idd-108-fix2
+updated: 2027-01-01
+code:
+  - Sources/Installing/Installer.swift
+  - Tests/PackagingTests/InstallerTests.swift
+-->

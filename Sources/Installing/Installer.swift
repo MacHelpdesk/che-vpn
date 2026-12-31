@@ -1,4 +1,5 @@
 import Darwin
+import Darwin.membership
 import Foundation
 
 /// Puts the application into the Applications folder and makes the command lead to it. The program in a new version does
@@ -112,6 +113,7 @@ package struct Installer {
             guard mkdir(own, 0o700) == 0 else { throw noPermission(folder, old: old) }
             var keep = false
             defer { if !keep { try? FileManager.default.removeItem(atPath: own) } }
+            try removeRules(own)
             let copy = own + "/" + Self.application
             try FileManager.default.copyItem(atPath: source, toPath: copy)
             try letNobodyElseWrite(copy)
@@ -157,27 +159,59 @@ package struct Installer {
         for path in [app] + (try FileManager.default.subpathsOfDirectory(atPath: app)).map({ app + "/" + $0 }) {
             var info = stat()
             guard lstat(path, &info) == 0 else { throw Refusal("無法讀取 \(path)。") }
-            // Rules come along with a copy, or from the folder. None is needed.
-            if let rules = acl_get_link_np(path, ACL_TYPE_EXTENDED) {
-                acl_free(UnsafeMutableRawPointer(rules))
-                guard let none = acl_init(0) else { throw Refusal("無法設定 \(path) 的權限。") }
-                defer { acl_free(UnsafeMutableRawPointer(none)) }
-                guard acl_set_link_np(path, ACL_TYPE_EXTENDED, none) == 0 else { throw Refusal("無法設定 \(path) 的權限。") }
-            }
+            try removeRules(path)
             guard info.st_mode & S_IFMT != S_IFLNK, info.st_mode & 0o022 != 0 else { continue }
             guard chmod(path, info.st_mode & 0o7755) == 0 else { throw Refusal("無法設定 \(path) 的權限。") }
         }
     }
 
+    /// Access rules come along with a copy, or from the folder. None is needed.
+    private func removeRules(_ path: String) throws {
+        guard let rules = acl_get_link_np(path, ACL_TYPE_EXTENDED) else { return }
+        acl_free(UnsafeMutableRawPointer(rules))
+        guard let none = acl_init(0) else { throw Refusal("無法設定 \(path) 的權限。") }
+        defer { acl_free(UnsafeMutableRawPointer(none)) }
+        guard acl_set_link_np(path, ACL_TYPE_EXTENDED, none) == 0 else { throw Refusal("無法設定 \(path) 的權限。") }
+    }
+
     /// Whether an account that is neither this one nor an administrator can exchange what is in the folder. The group of
-    /// the administrators can write the folder of all accounts, as macOS sets it up. The launcher looks at rules too.
+    /// the administrators can write the folder of all accounts, as macOS sets it up. The launcher asks the same.
     private func othersCanWrite(_ folder: String) -> Bool {
         var info = stat()
-        guard stat(folder, &info) == 0 else { return true }
+        guard stat(folder, &info) == 0, let owner = owner(Self.real(folder) ?? folder), owner == getuid() || owner == 0,
+            !Self.ruleLetsOthersWrite(folder)
+        else { return true }
         // As in /tmp: only their own items.
         if info.st_mode & S_ISVTX != 0 { return false }
         let administrators = folder == shared && info.st_gid == 80
         return info.st_mode & (administrators ? 0o002 : 0o022) != 0
+    }
+
+    /// Whether an access rule lets someone else change the folder or what is in it. One that cannot be read counts as one.
+    private static func ruleLetsOthersWrite(_ folder: String) -> Bool {
+        errno = 0
+        guard let rules = acl_get_file(folder, ACL_TYPE_EXTENDED) else { return errno != ENOENT }
+        defer { acl_free(UnsafeMutableRawPointer(rules)) }
+        var person = [UInt8](repeating: 0, count: 16)
+        guard mbr_uid_to_uuid(getuid(), &person) == 0 else { return true }
+        let rights = [
+            ACL_WRITE_DATA, ACL_APPEND_DATA, ACL_DELETE, ACL_DELETE_CHILD, ACL_WRITE_ATTRIBUTES, ACL_WRITE_EXTATTRIBUTES,
+            ACL_WRITE_SECURITY, ACL_CHANGE_OWNER,
+        ]
+        var entry: acl_entry_t?
+        var next = ACL_FIRST_ENTRY.rawValue
+        while acl_get_entry(rules, next, &entry) == 0, let entry {
+            next = ACL_NEXT_ENTRY.rawValue
+            var tag = ACL_UNDEFINED_TAG
+            guard acl_get_tag_type(entry, &tag) == 0 else { return true }
+            if tag == ACL_EXTENDED_DENY { continue }
+            var set: acl_permset_t?
+            guard let who = acl_get_qualifier(entry), acl_get_permset(entry, &set) == 0, let set else { return true }
+            defer { acl_free(who) }
+            if memcmp(who, person, person.count) == 0 { continue }
+            if rights.contains(where: { acl_get_perm_np(set, $0) != 0 }) { return true }
+        }
+        return false
     }
 
     /// Whether its window is open, or a tunnel of it is there. The programs of AI clients do not count: they only ask.

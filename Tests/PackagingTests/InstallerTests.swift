@@ -183,6 +183,8 @@ private func started(_ program: String) throws -> Process {
         ("both places have one", "有兩份 Che VPN"), ("the folder cannot be written", "不能寫入"),
         ("everyone can write the folder", "其他帳號可以改寫"), ("another group can write the folder", "其他帳號可以改寫"),
         ("a group can write the folder of the person", "其他帳號可以改寫"),
+        ("a rule lets everyone add to the folder", "其他帳號可以改寫"), ("a rule lets everyone remove from the folder", "其他帳號可以改寫"),
+        ("the folder belongs to another account", "其他帳號可以改寫"),
         ("the folder cannot be written, and has an older version", "不能更新"),
         ("of another account", "是另一個帳號安裝的"), ("a file", "不是應用程式"), ("a link", "不是應用程式"),
         ("changed after it was signed", "不是完整的 Che VPN"), ("another application", "不是完整的 Che VPN"),
@@ -205,6 +207,14 @@ private func started(_ program: String) throws -> Process {
         case "another group can write the folder":
             chown(test.shared, getuid(), 20)
             chmod(test.shared, 0o775)
+        case "a rule lets everyone add to the folder":
+            try Tool.run("/bin/chmod", ["+a", "everyone allow add_file", test.shared])
+        case "a rule lets everyone remove from the folder":
+            try Tool.run("/bin/chmod", ["+a", "everyone allow delete_child", test.shared])
+        case "the folder belongs to another account":
+            // Also as in /tmp: its owner can exchange what is there all the same.
+            chmod(test.shared, 0o1777)
+            installer.owner = { $0 == test.shared ? 4_000 : Installer.owner($0) }
         case "a group can write the folder of the person":
             try test.make("0.8.9", at: test.personal)
             chmod(test.home + "/Applications", 0o775)
@@ -557,9 +567,12 @@ private func started(_ program: String) throws -> Process {
     @Test func accessRulesDoNotComeAlong() throws {
         let test = try Place()
         let source = try test.make("0.9.0")
-        // One on the build itself, and one that everything new in the folder takes over.
+        // One on the build itself, and one of this account that everything new in the folder takes over. One that denies and
+        // one that lets others read are on many folders.
+        for rule in ["user:\(NSUserName()) allow add_file,write,file_inherit,directory_inherit", "everyone allow list,search", "everyone deny delete"] {
+            try Tool.run("/bin/chmod", ["+a", rule, test.shared])
+        }
         try Tool.run("/bin/chmod", ["+a", "everyone allow write,append", source + "/Contents/Helpers/che-vpn"])
-        try Tool.run("/bin/chmod", ["+a", "everyone allow add_file,write,file_inherit,directory_inherit", test.shared])
         #expect(try test.installer(source).run() == .installed(test.app))
         let rules = try Tool.run("/usr/bin/find", [test.app, "-acl"]).text
         #expect(rules.isEmpty, "\(rules)")
