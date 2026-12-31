@@ -21,7 +21,8 @@ When the person presses it, the window SHALL show the gateway, the site and what
 | a login, on a confirmed site | no |
 | a login, on a confirmed site, after one was sent and the site asks again | yes |
 | the site begins again with the account after the login was sent | yes |
-| the account is still there after the login was sent, or beside a field for a code | no |
+| the account beside a field for a code, before the site had a login | yes |
+| after the site had a login, the account is still there or is beside a field for a code | no |
 | the login failed and the page keeps the password in its field | no, until the field is empty |
 | a login, on a confirmed site, in the connection after one that failed | yes |
 | a login, on a confirmed site, after the keychain could not be read | yes |
