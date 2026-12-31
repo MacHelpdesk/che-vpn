@@ -225,7 +225,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         keyButton.image = NSImage(systemSymbolName: "key.fill", accessibilityDescription: nil)
         keyButton.imagePosition = .imageLeading
         keyButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        keyButton.toolTip = "先確認網站，再由你決定是否填入。程式不會送出表單。"
+        keyButton.toolTip = "先確認網站，再由你決定是否填入。這一次由你按登入。"
         permitButton.bezelStyle = .rounded
         permitButton.target = self
         permitButton.action = #selector(permit)
@@ -312,10 +312,10 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                             "VPN 入口　" + gateway + "\n登入網站　" + site.origin
                             + "\n\n" + warning
                             + (site.statesDestination ? "" : "這一頁沒有寫明這些欄位會送到哪裡，由網頁自己的程式送出。\n\n")
-                            + "網站可以讀取填入的欄位。Che VPN 不會送出表單，也不會填入驗證碼。若 macOS 詢問鑰匙圈權限，可選擇單次允許。"
+                            + "網站可以讀取填入的欄位。這一次 Che VPN 不會送出表單，由你按登入；驗證碼也由你填。若 macOS 詢問鑰匙圈權限，可選擇單次允許。"
                         prompt.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
                         prompt.addButton(withTitle: "確認填入")
-                        let was = self.worker.entry.autoLogin?.sites.contains(site.origin) == true
+                        let was = self.worker.autoLoginSites.contains(site.origin)
                         SignInChoice.add(to: prompt, on: was, statesDestination: site.statesDestination)
                         let result = await prompt.beginSheetModal(for: window)
                         choice = (site.origin, prompt.suppressionButton?.state == .on)
@@ -425,7 +425,11 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private func confirmsCancelling() -> Bool {
         guard !asking else { return false }
         asking = true
-        defer { asking = false }
+        signIn.held = true
+        defer {
+            asking = false
+            signIn.held = false
+        }
         let question = NSAlert()
         question.messageText = "要取消這次登入嗎？"
         question.informativeText = "取消後不會連上 VPN。要再連線時，需要重新開始登入。"

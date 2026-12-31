@@ -48,8 +48,13 @@ extension Store {
 }
 
 extension Worker {
+    /// The choice as it is now: a terminal or the window can have changed it since the connection began.
+    private var autoLogin: AutoLogin? {
+        (try? store.read())?.endpoints.first { $0.key == entry.key }?.autoLogin
+    }
+    package var autoLoginSites: [String] { autoLogin?.sites ?? [] }
     /// Whether the logins sent so far leave this connection free to send one.
-    package var maySendLogin: Bool { entry.autoLogin?.mayStart(run) == true }
+    package var maySendLogin: Bool { autoLogin?.mayStart(run) == true }
 
     private func changing(_ change: (inout Endpoint) throws -> Void) throws {
         try store.update { value in
@@ -80,6 +85,13 @@ extension Worker {
                 throw VPNError.busy
             }
             entry.autoLogin?.unproven = run
+        }
+    }
+
+    /// Nothing was sent after all.
+    package func withdrawAutoLogin() throws {
+        try changing { entry in
+            if entry.autoLogin?.unproven == run { entry.autoLogin?.unproven = nil }
         }
     }
 

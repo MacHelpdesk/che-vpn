@@ -47,7 +47,8 @@ private let site = "https://login.example.org"
     #expect(throws: VPNError.busy) { try worker.startAutoLogin(on: site) }
     try worker.allowAutoLogin(true, on: site)
     try worker.allowAutoLogin(true, on: site)
-    #expect(try store.read().endpoints[0].autoLogin?.sites == [site])
+    // The window shows this in its check box, also when it was changed in the same connection.
+    #expect(worker.autoLoginSites == [site])
     for text in ["http://login.example.org", "https://login.example.org/x", "login.example.org"] {
         #expect(throws: VPNError.invalidArguments) { try worker.allowAutoLogin(true, on: text) }
     }

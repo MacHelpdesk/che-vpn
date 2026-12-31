@@ -81,7 +81,12 @@ struct SignInTests {
             ("two that sign in", form("<button id='a'>登入</button><button id='b'>Log in</button>"), ""),
             ("two that say nothing", form("<button id='a'>A</button><button id='b'>B</button>"), ""),
             ("only a cancel button", form("<button id='a'>取消</button>"), ""),
+            ("only a button for a forgotten password", form("<button id='a'>忘記密碼</button>"), ""),
+            ("one that signs in by a program, beside another", form("<button type='button' id='a' onclick='own(\"a\")'>登入</button><button id='b'>忘記密碼</button>"), "own a"),
+            ("one of two that say so sends", form("<button type='button' id='b' onclick='own(\"b\")'>登入說明</button><button id='a'>登入</button>"), "form a"),
             ("no button", form(""), ""),
+            ("an empty text", form("<textarea name='why'></textarea><button id='a'>登入</button>"), ""),
+            ("a list without a choice", form("<select name='realm' required><option value=''>請選擇</option></select><button id='a'>登入</button>"), ""),
             ("a hidden button", form("<button id='a' style='display:none'>登入</button>"), ""),
             ("a code to type", form("<input name='otp' id='otp'><button id='a'>登入</button>"), ""),
             ("a code further down", form("<button id='a'>登入</button><div style='height:3000px'></div><input name='otp' id='otp'>"), ""),
@@ -208,14 +213,51 @@ struct SignInTests {
             try worker.change(.disconnected)
             #expect(try store.status(id).autoLogin == .on)
         }
+        // The person refuses the keychain. It would ask again and again.
+        do {
+            let (store, folder) = scratch()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            var reads = 0
+            let signIn = SignIn(try next(store, try allowed(store))) { _ in
+                reads += 1
+                throw FillError.cancelled
+            }
+            let web = try await page(login)
+            #expect(await signIn.look(web) == .failed(.cancelled))
+            #expect(await signIn.look(web) == .nothing)
+            #expect(reads == 1)
+        }
+        // Nothing is sent when another account is typed already, or when a code is left to type.
+        for (html, typed, outcome) in [
+            (login, "document.getElementById('who').value='someone-else'", SignIn.Outcome.failed(.otherAccount)),
+            (login.replacingOccurrences(of: "<button>", with: "<input name='otp'><button>"), "1", .filled),
+        ] {
+            let (store, folder) = scratch()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let id = try allowed(store)
+            let worker = try next(store, id)
+            let web = try await page(html)
+            _ = try await web.evaluateJavaScript(typed)
+            #expect(await SignIn(worker, read: { _ in secret }).look(web) == outcome)
+            try worker.change(.disconnected)
+            #expect(try store.status(id).autoLogin == .on, "\(outcome)")
+        }
         let (store, folder) = scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
         let id = try allowed(store)
         let worker = try next(store, id)
         let signIn = SignIn(worker, read: { _ in secret })
-        // Switched off in a terminal while the window is there.
-        try store.stopAutoLogin(id)
         let web = try await page(login)
+        // The person is asked whether to cancel.
+        signIn.held = true
+        #expect(await signIn.look(web) == .nothing)
+        signIn.held = false
+        // Switched off in a terminal while the window is there. The account is not filled in either.
+        try store.stopAutoLogin(id)
+        #expect(worker.autoLoginSites.isEmpty && !worker.maySendLogin)
+        let named = try await page("<form method='post' action='/login'><label>帳號 <input name='account' id='who'></label></form>")
+        #expect(await signIn.look(named) == .nothing)
+        #expect(try await value(named, "who") == "")
         #expect(await signIn.look(web) == .nothing)
         #expect(try await sent(web) == "")
         #expect(try await value(web, "pw") == "")

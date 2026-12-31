@@ -172,19 +172,20 @@ enum SecureFill {
         if (chosen.user && chosen.user.value && chosen.user.value!==values.username) return 'other';
         // Not without the password, and not when the person still has to type something, as a code.
         let send=null;
-        const rest = Array.from(chosen.form ? own(chosen.form,'elements') : loose.elements).filter(x=>
-            x instanceof HTMLInputElement && x!==chosen.user && x!==chosen.pass && !x.value && visible(x,true) &&
-            !['checkbox','radio','button','submit','image','reset','file'].includes(x.type));
+        const rest = Array.from(document.querySelectorAll('input,textarea,select[required]')).filter(x=>
+            (chosen.form ? x.form===chosen.form : !x.form) && x!==chosen.user && x!==chosen.pass && !x.value &&
+            visible(x,true) && !['checkbox','radio','button','submit','image','reset','file'].includes(x.type));
         if (sending && chosen.pass && !rest.length) {
             const text = b => [b.value,b.innerText,b.getAttribute('aria-label'),b.title].join(' ').toLowerCase();
-            const signs = b => /登入|登錄|sign[\s-]*in|log[\s-]*in/.test(text(b)) &&
-                !/忘記|註冊|申請|取消|清除|重設|切換|其他|使用者|qr|forg[eo]t|register|sign[\s-]*up|cancel|reset|clear|other|another|\bwith\b/.test(text(b));
+            const signs = b => /登入|登錄|sign[\s-]*in|log[\s-]*in/.test(text(b));
+            const other = b => /忘記|註冊|申請|取消|清除|重設|切換|其他|使用者|qr|forg[eo]t|register|sign[\s-]*up|cancel|reset|clear|other|another|\bwith\b/.test(text(b));
             const all=Array.from(document.querySelectorAll('button,input[type=button],input[type=submit],input[type=image]'))
-                .filter(b=>visible(b,true) && (chosen.form ? b.form===chosen.form : !b.form));
+                .filter(b=>visible(b,true) && !other(b) && (chosen.form ? b.form===chosen.form : !b.form));
             const sends=chosen.form ? all.filter(b=>['submit','image'].includes(b.type) && b.formMethod!=='dialog') : [];
-            const fits=all.filter(signs);
-            if (sends.length===1 && !/取消|cancel/.test(text(sends[0]))) send=sends[0];
+            const fits=all.filter(signs), both=fits.filter(b=>sends.includes(b));
+            if (both.length===1) send=both[0];
             else if (fits.length===1) send=fits[0];
+            else if (!fits.length && sends.length===1) send=sends[0];
         }
         const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
         if (chosen.user) set.call(chosen.user,values.username);

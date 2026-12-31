@@ -31,6 +31,10 @@ final class SignIn {
     private(set) var stopped = false
     /// An AI tool asked for the connection: nothing is done before the person allows this one.
     private(set) var permitted: Bool
+    /// The person is asked whether to cancel: nothing is done until they have answered.
+    var held = false
+    /// A login was sent in this connection.
+    private var sentOne = false
 
     init(_ worker: Worker, read: SecureFill.Read? = nil) {
         self.worker = worker
@@ -51,27 +55,36 @@ final class SignIn {
 
     /// Looks at the page once. Called again and again, because a page can show its fields later.
     func look(_ web: WKWebView) async -> Outcome {
-        guard isOn, permitted, let allowed = worker.entry.autoLogin, !web.isLoading, let url = web.url,
-            let site = try? FillSite(url).origin, allowed.sites.contains(site)
+        guard isOn, permitted, !held, !web.isLoading, let url = web.url,
+            let site = try? FillSite(url).origin, worker.autoLoginSites.contains(site)
         else { return .nothing }
         guard worker.maySendLogin else {
             stop()
             return .paused
         }
-        var again = false
+        var again = false, refused = false, recorded = false
+        // What was recorded for a login that was not sent must not keep the next connection from it.
+        defer { if recorded && !sentOne { try? worker.withdrawAutoLogin() } }
         do {
             let result = try await SecureFill.send(
                 web,
                 confirm: { place, fields in
                     if fields == .username { return !self.named.contains(place.origin) }
                     again = self.done.contains(place.origin)
-                    return !again && !self.stopped
+                    return !again && !self.stopped && !self.held
                 },
                 read: { fields in
-                    let values = try self.read(fields)
-                    guard !self.stopped else { throw FillError.cancelled }
+                    let values: [String: String]
+                    do { values = try self.read(fields) } catch FillError.cancelled {
+                        refused = true
+                        throw FillError.cancelled
+                    }
+                    guard !self.stopped, !self.held else { throw FillError.cancelled }
                     // Recorded before anything is sent. An account alone is not sent.
-                    if fields != .username { try self.worker.startAutoLogin(on: site) }
+                    if fields != .username {
+                        try self.worker.startAutoLogin(on: site)
+                        recorded = true
+                    }
                     return values
                 })
             guard result.fields != .username else {
@@ -79,8 +92,13 @@ final class SignIn {
                 return .account
             }
             done.insert(site)
+            if result.sent { sentOne = true }
             return result.sent ? .sent : .filled
         } catch let error as FillError {
+            if refused {
+                stop()
+                return .failed(.cancelled)
+            }
             if again {
                 stop()
                 return .paused
@@ -92,7 +110,9 @@ final class SignIn {
             case .unsafeSite, .unsupportedForm, .cancelled, .pageChanged: return .nothing
             }
         } catch {
-            // Not allowed any more, or the connection is over.
+            // Not allowed any more, or the connection is over, or the page ended while it was filled in: then it is not
+            // known whether the login was sent, and the record stays.
+            if recorded { sentOne = true }
             stop()
             return .nothing
         }
