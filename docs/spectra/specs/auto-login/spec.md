@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change 'idd-45-sign-in-by-itself'. Update Purpose after archive.
+Auto login covers when the sign-in window fills in and sends a login without being asked each time: who can allow it, on which site, how often, and what stays with the person.
 
 ## Requirements
 

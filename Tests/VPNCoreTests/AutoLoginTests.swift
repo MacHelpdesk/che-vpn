@@ -17,7 +17,7 @@ private let site = "https://login.example.org"
 @Test func aChoiceThatCannotBeReadIsNoChoice() throws {
     let rows: [(String, Bool)] = [
         (#"{"sites":["https://login.example.org"]}"#, true),
-        (#"{"sites":["https://login.example.org:8443"],"unproven":"6F9619FF-8B86-D011-B42D-00C04FC964FF"}"#, true),
+        (#"{"sites":["https://login.example.org:8443"],"unproven":"00000000-0000-0000-0000-000000000000"}"#, true),
         (#"{"sites":[]}"#, false), (#"{"sites":["http://login.example.org"]}"#, false),
         (#"{"sites":["https://login.example.org/path"]}"#, false), (#"{"sites":["https://a@login.example.org"]}"#, false),
         (#"{"sites":["https://a.example","https://b.example","https://c.example","https://d.example","https://e.example"]}"#, false),

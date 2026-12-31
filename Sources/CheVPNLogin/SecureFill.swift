@@ -178,13 +178,14 @@ enum SecureFill {
         if (sending && chosen.pass && !rest.length) {
             const text = b => [b.value,b.innerText,b.getAttribute('aria-label'),b.title].join(' ').toLowerCase();
             const signs = b => /登入|登錄|sign[\s-]*in|log[\s-]*in/.test(text(b));
-            const other = b => /忘記|註冊|申請|取消|清除|重設|切換|其他|使用者|qr|forg[eo]t|register|sign[\s-]*up|cancel|reset|clear|other|another|\bwith\b/.test(text(b));
+            const other = b => /忘記|註冊|申請|取消|清除|重設|切換|其他|說明|幫助|顯示|隱藏|qr|forg[eo]t|register|sign[\s-]*up|cancel|reset|clear|other|another|help|\b(show|hide|with)\b/.test(text(b));
             const all=Array.from(document.querySelectorAll('button,input[type=button],input[type=submit],input[type=image]'))
                 .filter(b=>visible(b,true) && !other(b) && (chosen.form ? b.form===chosen.form : !b.form));
             const sends=chosen.form ? all.filter(b=>['submit','image'].includes(b.type) && b.formMethod!=='dialog') : [];
             const fits=all.filter(signs), both=fits.filter(b=>sends.includes(b));
             if (both.length===1) send=both[0];
-            else if (fits.length===1) send=fits[0];
+            // One that says 登入 and sends nothing can be about the login; beside one that sends it is not certain which.
+            else if (fits.length===1 && !sends.length) send=fits[0];
             else if (!fits.length && sends.length===1) send=sends[0];
         }
         const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
