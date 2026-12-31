@@ -48,7 +48,7 @@ When the person presses 從鑰匙圈填入, the window SHALL do nothing by itsel
 #### Scenario: A login did not lead to a sign-in
 
 - **WHEN** a login was sent, and the site asks again or the connection ends before the person is signed in
-- **THEN** nothing is sent again, in this connection and in the next, until the person has signed in once, or has switched it off and allowed the site again in the dialog
+- **THEN** nothing is sent again, in this connection and in the next, until the person has signed in once, or has switched it off on every site and then allowed one in the dialog
 
 #### Scenario: An AI tool asks for the connection
 
