@@ -380,6 +380,21 @@ struct SignInTests {
     }
 
     // spectra-scenario: auto-login / A login did not lead to a sign-in
+    @Test func aFailureInThisConnectionPausesTheOtherSitesToo() async throws {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let other = "https://sso.example.org"
+        let signIn = SignIn(try next(store, try allowed(store, on: [site, other])), read: { _ in secret })
+        #expect(await signIn.look(try await page(login)) == .sent)
+        let again = try await page(login)
+        #expect(await signIn.look(again) == .paused)
+        #expect(await signIn.begin(again) { _, _ in true } == .sent)
+        let elsewhere = try await page(login, on: other + "/")
+        #expect(await signIn.look(elsewhere) == .paused)
+        #expect(try await sent(elsewhere) == "")
+    }
+
+    // spectra-scenario: auto-login / A login did not lead to a sign-in
     @Test func thePauseStaysWhenNothingWasSentAfterAll() async throws {
         let code = login.replacingOccurrences(of: "<button>", with: "<input name='otp'><button>")
         for (html, error, outcome) in [
@@ -399,6 +414,34 @@ struct SignInTests {
             #expect(await signIn.begin(try await page(html)) { _, _ in true } == outcome)
             try second.change(.disconnected)
             #expect(try store.status(id).autoLogin == .paused, "\(outcome)")
+        }
+    }
+
+    // spectra-scenario: auto-login / A page asks for the login in parts
+    @Test func aStepAfterTheLoginIsNotAFailedLogin() async throws {
+        let account = "<label>帳號 <input name='account' id='who'></label>"
+        let hide = "document.getElementById('pw').style.display='none';"
+        // What the page does when 登入 is pressed, a page that comes after it, and what that is.
+        let rows: [(String, String?, SignIn.Outcome)] = [
+            (hide + "document.getElementById('otp').style.display='inline'", nil, .nothing), (hide, nil, .nothing),
+            ("", account + "<label>驗證碼 <input name='otp'></label>", .nothing), ("", account, .paused),
+            ("", account.replacingOccurrences(of: "id=", with: "value='fictional-user' id="), .paused),
+        ]
+        for (index, (press, then, outcome)) in rows.enumerated() {
+            let (store, folder) = scratch()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let signIn = SignIn(try next(store, try allowed(store)), read: { _ in secret }, isStored: { true })
+            let web = try await page(
+                account + "<input name='password' id='pw' type='password'><input name='otp' id='otp' style='display:none'>"
+                    + "<input type='button' value='登入' onclick=\"own('x');\(press)\">")
+            // The account is filled in also beside a field for a code, as long as nothing was sent.
+            let first = try await page(account + "<input name='otp'>")
+            #expect(await signIn.look(first) == .account)
+            #expect(await signIn.look(web) == .sent, "row \(index + 1)")
+            #expect(try await sent(web) == "own x")
+            let after = if let then { try await page(then) } else { web }
+            #expect(await signIn.look(after) == outcome, "row \(index + 1)")
+            #expect(await signIn.needsThePerson(after) == (outcome == .paused), "row \(index + 1)")
         }
     }
 

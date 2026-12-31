@@ -51,6 +51,8 @@ struct FillSite: Equatable {
     let origin: String
     /// False when the fields belong to no form: a program of the page sends them, and nothing says where.
     var statesDestination = true
+    /// The account is there, and what is asked for is something else: a code, or what follows a login that was sent.
+    var isPastAccount = false
     init(_ url: URL) throws {
         guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
             let name = url.host?.lowercased(), name.count <= 253,
@@ -146,7 +148,10 @@ enum SecureFill {
         const chosen=choices[0], kind=chosen.user && chosen.pass?'both':(chosen.user?'username':'password');
         if (phase==='prepare') {
             globalThis.cheVPNPending = { ...chosen, scope:nonce, href:location.href, kind };
-            return chosen.form ? kind : kind+' loose';
+            const past = kind==='username' && ((chosen.user.value && globalThis.cheVPNSent) ||
+                all.some(x=>x!==chosen.user && ['text','tel','number','password'].includes(x.type) &&
+                    reserved.test(description(x)) && visible(x)));
+            return kind + (past ? ' past' : '') + (chosen.form ? '' : ' loose');
         }
         const before = globalThis.cheVPNPending;
         if (!before || before.scope!==nonce || before.href!==location.href || before.kind!==kind ||
@@ -179,6 +184,7 @@ enum SecureFill {
         if (chosen.user) set.call(chosen.user,values.username);
         if (chosen.pass) set.call(chosen.pass,values.password);
         if (!send) return 'done';
+        globalThis.cheVPNSent = true;
         // After the answer: the press can end the page, and the answer with it.
         setTimeout(()=>send.click(),0);
         return 'sent';
@@ -186,11 +192,17 @@ enum SecureFill {
 
     /// Whether the page has a login, or one that cannot be filled in: then the person is told why when they ask for it.
     static func hasLogin(_ web: WKWebView) async -> Bool {
+        var past = false
         do {
-            _ = try await send(web, confirm: { _, _ in false }, read: { _ in throw FillError.cancelled })
+            _ = try await send(
+                web,
+                confirm: { site, _ in
+                    past = site.isPastAccount
+                    return false
+                }, read: { _ in throw FillError.cancelled })
             return false
         } catch FillError.unsupportedForm(let obstacle) { return obstacle != .nothing } catch {
-            return error as? FillError == .cancelled
+            return error as? FillError == .cancelled && !past
         }
     }
 
@@ -213,6 +225,10 @@ enum SecureFill {
         if answer.hasSuffix(" loose") {
             origin.statesDestination = false
             answer.removeLast(" loose".count)
+        }
+        if answer.hasSuffix(" past") {
+            origin.isPastAccount = true
+            answer.removeLast(" past".count)
         }
         guard let kind = LoginFields(rawValue: answer) else {
             throw FillObstacle(rawValue: answer).map(FillError.unsupportedForm) ?? .unsafeSite

@@ -98,11 +98,14 @@ final class SignIn {
         var again = false
         let outcome = await fill(web) { place, fields in
             // Also when it begins with the account again.
-            again = self.done.contains(place.origin)
-            if fields == .username && self.named.contains(place.origin) { return false }
+            let sent = self.done.contains(place.origin)
+            again = sent && !place.isPastAccount
+            if fields == .username && (sent || self.named.contains(place.origin)) { return false }
             return !again && !self.stopped && !self.held
         }
         if again {
+            // The login can be wrong for the other sites as well.
+            paused = true
             stopped = true
             return .paused
         }
@@ -157,7 +160,10 @@ final class SignIn {
         } catch {
             // Not allowed any more, or the connection is over, or the page ended while it was filled in: then it is not
             // known whether the login was sent, and the record stays.
-            if recorded { sentOne = true }
+            if recorded {
+                sentOne = true
+                done.insert(place)
+            }
             stopped = true
             return .nothing
         }

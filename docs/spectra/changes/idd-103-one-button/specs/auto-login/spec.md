@@ -21,6 +21,8 @@ When the person presses it, the window SHALL show the gateway, the site and what
 | a login, on a confirmed site | no |
 | a login, on a confirmed site, after one was sent and the site asks again | yes |
 | the site begins again with the account after the login was sent | yes |
+| the account is still there after the login was sent, or beside a field for a code | no |
+| the login failed and the page keeps the password in its field | no, until the field is empty |
 | a login, on a confirmed site, in the connection after one that failed | yes |
 | a login, on a confirmed site, after the keychain could not be read | yes |
 
@@ -32,7 +34,7 @@ The person SHALL be able to have the window fill in and send the login by itself
 
 From then on the window SHALL fill in the login of a page of an allowed site, under the rules of the capability keychain-fill, and SHALL press the button that signs in. A site is the scheme, the host and the port. The window SHALL press a button only when the password was filled in, no other field that can be typed in is empty, no required list is without a choice, and there is exactly one button that signs in; one has to scroll to counts as well. A button that says it is for something else, as for a forgotten password, to show the password or to cancel, SHALL NOT be pressed. Otherwise it SHALL fill in the login and leave the rest to the person. It SHALL NOT fill in a code or choose a way to verify.
 
-By itself the window SHALL send at most one login for each site in a connection. Each time the person confirms the site again it SHALL send one more, also when an earlier one failed. That counts for this site and this connection only: a login that failed before SHALL keep every other site paused for the whole connection. Before it sends one, that SHALL be recorded in the settings; the record SHALL be removed when the person is signed in, and when it is certain that nothing was sent. While the record of an earlier connection is there nothing SHALL be sent, and the window SHALL say so.
+By itself the window SHALL send at most one login for each site in a connection. Each time the person confirms the site again it SHALL send one more, also when an earlier one failed. That counts for this site and this connection only: a login that failed, in this connection or before, SHALL keep every other site paused for the whole connection. Before it sends one, that SHALL be recorded in the settings; the record SHALL be removed when the person is signed in, and when it is certain that nothing was sent. While the record of an earlier connection is there nothing SHALL be sent, and the window SHALL say so.
 
 While the window asks whether to cancel, it SHALL do nothing by itself.
 
