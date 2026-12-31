@@ -13,8 +13,9 @@ private func next(_ store: Store, _ id: String) throws -> Worker {
 }
 private let site = "https://login.example.org"
 
-/// A login that did not lead to a sign-in pauses it. The person can have it sent once more, on any of the sites.
-@Test func thePersonLiftsThePauseForOneMoreLogin() async throws {
+/// A login that did not lead to a sign-in pauses it. The person can have it sent once more. When it was not sent after
+/// all, the pause is there as before.
+@Test func thePersonCanHaveItSentOnceMore() async throws {
     let (store, folder) = scratch()
     defer { try? FileManager.default.removeItem(at: folder) }
     let id = try store.add("https://vpn.example.org/").id
@@ -27,9 +28,14 @@ private let site = "https://login.example.org"
     let second = try next(store, id)
     #expect(!second.maySendLogin)
     #expect(throws: VPNError.busy) { try second.startAutoLogin(on: one) }
+    #expect(second.isAutoLoginPaused && !first.isAutoLoginPaused)
     try second.allowAutoLogin(on: one)
-    #expect(second.maySendLogin && second.autoLoginSites == [two, one])
-    try second.startAutoLogin(on: one)
+    #expect(second.isAutoLoginPaused && second.autoLoginSites == [two, one])
+    let earlier = try second.startAutoLogin(on: one, confirmed: true)
+    #expect(earlier != nil && second.maySendLogin)
+    try second.withdrawAutoLogin(to: earlier)
+    #expect(second.isAutoLoginPaused)
+    try second.startAutoLogin(on: one, confirmed: true)
     try second.change(.disconnected)
     #expect(try store.status(id).autoLogin == .paused)
 }

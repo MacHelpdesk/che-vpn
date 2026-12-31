@@ -30,7 +30,13 @@ final class SignIn {
     private let isStored: () -> Bool
     /// The sites whose login was filled in, and those where only the account was.
     private var done = Set<String>(), named = Set<String>()
+    /// The sites where the window has said why it cannot fill in the login.
+    private var explained = Set<String>()
     private(set) var stopped = false
+    /// The sites the person confirmed in this connection. Only for these a pause does not count.
+    private var confirmed = Set<String>()
+    /// There was a pause in this connection. It ends with the connection, and not with a login that is sent meanwhile.
+    private var paused = false
     /// The person is asked whether to cancel: nothing is done until they have answered.
     var held = false
     /// A login was sent in this connection.
@@ -46,26 +52,37 @@ final class SignIn {
     /// `look`, not without a stored login, and not when the page has none to fill in.
     func needsThePerson(_ web: WKWebView) async -> Bool {
         guard !held, !web.isLoading, let url = web.url, let site = try? FillSite(url).origin else { return false }
-        if !stopped, worker.maySendLogin, worker.autoLoginSites.contains(site) { return false }
+        if !stopped, worker.autoLoginSites.contains(site), mayBeSent(on: site) { return false }
         guard isStored() else { return false }
         return await SecureFill.hasLogin(web)
+    }
+
+    private func mayBeSent(on site: String) -> Bool {
+        if worker.isAutoLoginPaused { paused = true }
+        return confirmed.contains(site) || !paused && worker.maySendLogin
     }
 
     /// The person pressed the button. `confirm` shows them the site. Once they confirm it, it is remembered, and the login
     /// is filled in and sent, also when an earlier one failed: once for each time they confirm.
     func begin(_ web: WKWebView, confirm: SecureFill.Approval) async -> Outcome {
-        var known = true
+        var known = true, agreed = false
         let outcome = await fill(web) { place, fields in
             guard await confirm(place, fields) else { return false }
             do { try self.worker.allowAutoLogin(on: place.origin) } catch {
                 known = false
                 return false
             }
+            // Before anything is recorded: a pause of now counts for the other sites.
+            _ = self.mayBeSent(on: place.origin)
+            self.confirmed.insert(place.origin)
+            agreed = true
             self.stopped = false
             self.done.remove(place.origin)
             self.named.remove(place.origin)
             return true
         }
+        // The page has changed since. The site is confirmed, so the next look goes on with it.
+        if agreed, outcome == .failed(.pageChanged) { return .nothing }
         return known ? outcome : .failed(.notStored)
     }
 
@@ -74,14 +91,15 @@ final class SignIn {
         guard !stopped, !held, !web.isLoading, let url = web.url,
             let site = try? FillSite(url).origin, worker.autoLoginSites.contains(site)
         else { return .nothing }
-        guard worker.maySendLogin else {
+        guard mayBeSent(on: site) else {
             stopped = true
             return .paused
         }
         var again = false
         let outcome = await fill(web) { place, fields in
-            if fields == .username { return !self.named.contains(place.origin) }
+            // Also when it begins with the account again.
             again = self.done.contains(place.origin)
+            if fields == .username && self.named.contains(place.origin) { return false }
             return !again && !self.stopped && !self.held
         }
         if again {
@@ -89,17 +107,21 @@ final class SignIn {
             return .paused
         }
         switch outcome {
-        // Said when the person asks for it, and not each time the page is looked at.
-        case .failed(.unsafeSite), .failed(.unsupportedForm), .failed(.pageChanged): return .nothing
+        // Said once, and not about the pages that come after the login.
+        case .failed(.unsupportedForm(let obstacle)):
+            guard ![.nothing, .filled].contains(obstacle), !done.contains(site), explained.insert(site).inserted
+            else { return .nothing }
+            return outcome
+        case .failed(.unsafeSite), .failed(.pageChanged): return .nothing
         case .failed(.cancelled) where !stopped: return .nothing
         default: return outcome
         }
     }
 
     private func fill(_ web: WKWebView, confirm: SecureFill.Approval) async -> Outcome {
-        var refused = false, recorded = false, place = ""
+        var refused = false, recorded = false, place = "", earlier: UUID?
         // What was recorded for a login that was not sent must not keep the next connection from it.
-        defer { if recorded && !sentOne { try? worker.withdrawAutoLogin() } }
+        defer { if recorded && !sentOne { try? worker.withdrawAutoLogin(to: earlier) } }
         do {
             let result = try await SecureFill.send(
                 web,
@@ -116,7 +138,7 @@ final class SignIn {
                     guard !self.stopped, !self.held else { throw FillError.cancelled }
                     // Recorded before anything is sent. An account alone is not sent.
                     if fields != .username {
-                        try self.worker.startAutoLogin(on: place)
+                        earlier = try self.worker.startAutoLogin(on: place, confirmed: self.confirmed.contains(place))
                         recorded = true
                     }
                     return values

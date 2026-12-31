@@ -174,6 +174,7 @@ struct WebLoginTests {
     @Test func aPageWithoutALoginNeedsNobody() async throws {
         for (html, needed) in [
             (example, true), (example + example, true), (example.replacingOccurrences(of: "\"post\"", with: "\"get\""), true),
+            ("<form method='post'><label>帳號 <input name='account'></label></form>", true),
             ("<p>QR</p>", false), ("<form method='post'><input name='otp' autocomplete='one-time-code'></form>", false),
         ] {
             let web = try await page(html)

@@ -20,7 +20,8 @@ When the person presses it, the window SHALL show the gateway, the site and what
 | no login, as when a code is asked for | no |
 | a login, on a confirmed site | no |
 | a login, on a confirmed site, after one was sent and the site asks again | yes |
-| the same in the next connection | yes |
+| the site begins again with the account after the login was sent | yes |
+| a login, on a confirmed site, in the connection after one that failed | yes |
 | a login, on a confirmed site, after the keychain could not be read | yes |
 
 ## MODIFIED Requirements
@@ -31,11 +32,11 @@ The person SHALL be able to have the window fill in and send the login by itself
 
 From then on the window SHALL fill in the login of a page of an allowed site, under the rules of the capability keychain-fill, and SHALL press the button that signs in. A site is the scheme, the host and the port. The window SHALL press a button only when the password was filled in, no other field that can be typed in is empty, no required list is without a choice, and there is exactly one button that signs in; one has to scroll to counts as well. A button that says it is for something else, as for a forgotten password, to show the password or to cancel, SHALL NOT be pressed. Otherwise it SHALL fill in the login and leave the rest to the person. It SHALL NOT fill in a code or choose a way to verify.
 
-By itself the window SHALL send at most one login for each site in a connection. Each time the person confirms the site again it SHALL send one more, also when an earlier one failed. Before it sends one, that SHALL be recorded in the settings; the record SHALL be removed when the person is signed in, and when it is certain that nothing was sent. While the record of an earlier connection is there nothing SHALL be sent, and the window SHALL say so.
+By itself the window SHALL send at most one login for each site in a connection. Each time the person confirms the site again it SHALL send one more, also when an earlier one failed. That counts for this site and this connection only: a login that failed before SHALL keep every other site paused for the whole connection. Before it sends one, that SHALL be recorded in the settings; the record SHALL be removed when the person is signed in, and when it is certain that nothing was sent. While the record of an earlier connection is there nothing SHALL be sent, and the window SHALL say so.
 
 While the window asks whether to cancel, it SHALL do nothing by itself.
 
-While the dialog is there the window SHALL do nothing by itself. When the person cancels it, everything SHALL stay as it was.
+While the dialog is there the window SHALL do nothing by itself. When the person cancels it, or when nothing is sent after they confirmed, a pause SHALL stay as it was.
 
 #### Scenario: The person allows it
 
@@ -77,7 +78,7 @@ While the dialog is there the window SHALL do nothing by itself. When the person
 #### Scenario: The login cannot be filled in
 
 - **WHEN** the keychain has no login or cannot be read, the person refuses it, or another account is typed already
-- **THEN** the window says so once, does nothing more by itself in this connection until the person presses 自動登入, and nothing keeps the next one from it
+- **THEN** the window says so once, does nothing more by itself in this connection until the person presses 自動登入, and nothing keeps the next one from it that did not before; about a page that cannot be filled in it says once why
 
 ### Requirement: The choice to sign in by itself is stored with the connection
 

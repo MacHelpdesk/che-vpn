@@ -361,6 +361,75 @@ struct SignInTests {
         #expect(await second.begin(try await page(login)) { _, _ in true } == .sent)
     }
 
+    // spectra-scenario: auto-login / A login did not lead to a sign-in
+    @Test func aConfirmationCountsForItsSiteOnly() async throws {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let other = "https://sso.example.org"
+        let id = try allowed(store, on: [site, other])
+        let first = try next(store, id)
+        #expect(await SignIn(first, read: { _ in secret }).look(try await page(login, on: other + "/")) == .sent)
+        try first.change(.disconnected)
+        // Paused by the other site. The person confirms this one.
+        let second = SignIn(try next(store, id), read: { _ in secret })
+        #expect(await second.begin(try await page(login)) { _, _ in true } == .sent)
+        let failed = try await page(login, on: other + "/")
+        #expect(await second.look(failed) == .paused)
+        #expect(try await sent(failed) == "")
+        #expect(await second.begin(failed) { _, _ in true } == .sent)
+    }
+
+    // spectra-scenario: auto-login / A login did not lead to a sign-in
+    @Test func thePauseStaysWhenNothingWasSentAfterAll() async throws {
+        let code = login.replacingOccurrences(of: "<button>", with: "<input name='otp'><button>")
+        for (html, error, outcome) in [
+            (login, FillError.cancelled, SignIn.Outcome.failed(.cancelled)), (login, .unavailable, .failed(.unavailable)), (code, nil, .filled),
+        ] {
+            let (store, folder) = scratch()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let id = try allowed(store)
+            let first = try next(store, id)
+            #expect(await SignIn(first, read: { _ in secret }).look(try await page(login)) == .sent)
+            try first.change(.disconnected)
+            let second = try next(store, id)
+            let signIn = SignIn(second) { _ in
+                if let error { throw error }
+                return secret
+            }
+            #expect(await signIn.begin(try await page(html)) { _, _ in true } == outcome)
+            try second.change(.disconnected)
+            #expect(try store.status(id).autoLogin == .paused, "\(outcome)")
+        }
+    }
+
+    // spectra-scenario: auto-login / The login cannot be filled in
+    @Test func aConfirmedSiteThatCannotBeFilledInSaysWhyOnce() async throws {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let signIn = SignIn(try next(store, try allowed(store)), read: { _ in secret })
+        let two = try await page(login + login)
+        #expect(await signIn.look(two) == .failed(.unsupportedForm(.several)))
+        #expect(await signIn.look(two) == .nothing)
+        // Nothing is in the way when it can be filled in after that. What comes after the login is not a login.
+        #expect(await signIn.look(try await page(login)) == .sent)
+        #expect(await signIn.look(try await page("<form method='post'><input name='account'><input type='password' name='otp'></form>")) == .nothing)
+    }
+
+    // spectra-scenario: auto-login / The person allows it
+    @Test func aPageThatChangesUnderTheQuestionIsSignedInToAfterwards() async throws {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let signIn = SignIn(try next(store, try store.add("https://vpn.example.org/").id), read: { _ in secret })
+        let web = try await page(login)
+        let outcome = await signIn.begin(web) { _, _ in
+            _ = try? await web.evaluateJavaScript("const p=document.getElementById('pw');p.replaceWith(p.cloneNode(true));true")
+            return true
+        }
+        #expect(outcome == .nothing)
+        #expect(try await sent(web) == "")
+        #expect(await signIn.look(web) == .sent)
+    }
+
     // spectra-scenario: auto-login / A page is shown
     // spectra-scenario: auto-login / A page is shown / when the button is there
     @Test func theButtonIsThereOnlyWhenThePersonHasToDoSomething() async throws {
@@ -401,6 +470,16 @@ struct SignInTests {
         #expect(!(await failing.needsThePerson(again)))
         #expect(await failing.look(again) == .failed(.unavailable))
         #expect(await failing.needsThePerson(again))
+        // The site asks in parts, and begins again after the login was sent.
+        let account = try await page("<form method='post'><label>帳號 <input name='account'></label></form>")
+        let parts = make(third)
+        #expect(await parts.look(account) == .account)
+        #expect(!(await parts.needsThePerson(account)))
+        #expect(await parts.look(try await page(login)) == .sent)
+        let begun = try await page("<form method='post'><label>帳號 <input name='account'></label></form>")
+        #expect(await parts.look(begun) == .paused)
+        #expect(await parts.look(begun) == .nothing)
+        #expect(await parts.needsThePerson(begun))
         // The keychain is not asked again and again by itself after the person tried it.
         #expect(await failing.begin(again) { _, _ in true } == .failed(.unavailable))
         #expect(await failing.look(again) == .nothing)
