@@ -96,11 +96,11 @@ No executable check: that the record of a program that runs as root is kept. It 
 
 The tunnel program SHALL be a background service that the system runs with administrator rights. The person allows it once, in the settings of the system. After that no connection SHALL ask for the password of an administrator, also after an update. `osascript` SHALL NOT be used.
 
-Before it registers or removes the service, the sign-in program SHALL ask it whether a connection is there, for about a second. That is one of another account, and it could end: nothing SHALL be registered or removed then, and a connection SHALL fail with `timeout`.
+Before it registers or removes the service, the sign-in program SHALL ask it whether a connection is there, for about a second. It is one of another account, or one of this account that is still being cleaned up, and it could end: nothing SHALL be registered or removed then, and a connection SHALL fail with `timeout`.
 
 Before each connection the sign-in program SHALL register the service, so that the system starts the one of this version. As long as the person has not allowed it, or has switched it off, the sign-in program SHALL say where to allow it, open those settings when the person asks for it, and go on by itself once it is allowed. This SHALL come before the gateway is contacted. When the person cancels there, the failure SHALL be `loginCancelled`.
 
-When the service says that it serves another connection, which is one of another account, the failure SHALL be `timeout` and the registration SHALL stay: that connection would end with it. When it does not take the request for another reason, the sign-in program SHALL remove the registration, register again and ask once more, and not a third time. The failure SHALL then be `timeout`, or `notAuthorized` when the service is not allowed any more.
+When the service says that it serves another connection, the failure SHALL be `timeout` and the registration SHALL stay: that connection would end with it. When it does not take the request for another reason, the sign-in program SHALL remove the registration, register again and ask once more, and not a third time. The failure SHALL then be `timeout`, or `notAuthorized` when the service is not allowed any more.
 
 A build that has no signature of a developer SHALL NOT connect: the failure SHALL be `helperUnavailable`, before anything is asked.
 

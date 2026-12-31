@@ -29,8 +29,8 @@ struct TunnelService: Sendable {
     /// Between two looks at a service that was just registered again.
     var pause: @Sendable () -> Void = { usleep(200_000) }
 
-    /// Whether another account of this Mac is connected: this one has a single connection, and it is not there yet or any
-    /// more. Asked again for a moment, because the service needs one to clean up after a connection that has just ended.
+    /// Whether the service has a connection, which would end with it: one of another account of this Mac, or one of this
+    /// account that is still being cleaned up. Asked again for a moment, because that is over soon.
     func isInUse(record: (StartRecord) -> Void = StartRecord.write) -> Bool {
         for _ in 0..<5 {
             guard isBusy() else { return false }
