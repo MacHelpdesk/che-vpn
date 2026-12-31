@@ -488,7 +488,7 @@ A reply knows it from the phase the session had when it failed: a session that h
 ---
 ### Requirement: The gateway is told when this Mac ends the session
 
-When this Mac ends a session that the gateway has accepted, Che VPN SHALL send the gateway the message of the protocol for the end of a session by the client (Juniper frame 0x89 without a payload), once, before it closes the connection. This holds for a disconnect by the person, for the disconnect at the return of the last borrow, for a connection that fails or is given up between the sign-in and the transfer of data, for a resumed session that is not used, and for a transfer that ends because of something on this Mac. It SHALL NOT be sent when an attempt to resume the session is given up and another can follow.
+When this Mac ends a session that the gateway has accepted, Che VPN SHALL send the gateway the message of the protocol for the end of a session by the client (Juniper frame 0x89 without a payload), once, before it closes the connection. This holds for a disconnect by the person, for the disconnect at the return of the last borrow, for a connection that fails or is given up between the sign-in and the transfer of data, for a resumed session that is not used, and for a transfer that ends because of something on this Mac. It SHALL NOT be sent when the time for an attempt to resume the session is over, also for the last one: another attempt may need the session, and the connection of this one is given up.
 
 No answer SHALL be waited for. The message SHALL take one second at most, and the disconnect SHALL go on when it cannot be sent. Before the gateway has accepted the sign-in nothing SHALL be sent, because there is no session.
 
