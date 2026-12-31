@@ -101,7 +101,7 @@ private let site = "https://login.example.org"
     #expect(try store.autoLoginText(id) == "off")
 }
 
-// spectra-scenario: auto-login / An AI tool asks for the connection / who asked
+// spectra-scenario: auto-login / A connection starts / who has to allow it
 @Test func whoAskedIsKeptWithTheConnection() async throws {
     for person in [true, false] {
         for name in ["vpn_connect", "vpn_reconnect", "vpn_borrow"] {

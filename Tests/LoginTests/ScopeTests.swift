@@ -388,12 +388,12 @@ private func startSignIn(scope: Scope?, installed: @escaping () -> Bool) async t
     defer { try? FileManager.default.removeItem(at: folder) }
     let id = try store.add("https://vpn.example.org/").id
     try store.update { $0.endpoints[0].scope = scope }
-    let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+    let worker = try store.attach(try #require(try store.request(.connect, id: id, byPerson: true).launch))
     let asked = OSAllocatedUnfairLock(initialState: 0)
     var shown = [String]()
     var ends = 0
     let controller = LoginController(
-        worker, installed: installed,
+        worker, service: FakeService().service, installed: installed,
         open: { _ in
             asked.withLock { $0 += 1 }
             throw PulseError.denied
@@ -770,7 +770,7 @@ extension PulseSession {
         defer { try? FileManager.default.removeItem(at: folder) }
         let id = try store.add("https://vpn.example.org/").id
         try store.remember(id, enabled: false)
-        let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+        let worker = try store.attach(try #require(try store.request(.connect, id: id, byPerson: true).launch))
         let file = store.directory.appendingPathComponent("state.json")
         let opened = OSAllocatedUnfairLock(initialState: false)
         let over = DispatchSemaphore(value: 0)
@@ -778,7 +778,7 @@ extension PulseSession {
         var shown = [String]()
         var ends = 0
         let controller = LoginController(
-            worker, installed: { true },
+            worker, service: FakeService().service, installed: { true },
             open: { _ in
                 // Not on the main thread. Until the window has ended nothing but the window looks at the state.
                 if connected { try worker.change(.connected) }
@@ -902,13 +902,13 @@ extension PulseSession {
         defer { try? FileManager.default.removeItem(at: folder) }
         let id = try store.add("https://vpn.example.org/").id
         if act != "refuses the question" { try store.remember(id, enabled: false) }
-        let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+        let worker = try store.attach(try #require(try store.request(.connect, id: id, byPerson: true).launch))
         let over = DispatchSemaphore(value: 0)
         defer { over.signal() }
         var shown = [String]()
         var ends = 0
         let controller = LoginController(
-            worker, installed: { true },
+            worker, service: FakeService().service, installed: { true },
             open: { _ in
                 over.wait()
                 throw PulseError.denied
@@ -935,6 +935,159 @@ extension PulseSession {
     }
 }
 
+private let permission = "要允許這次 VPN 連線嗎？"
+private let settings = "請在系統設定允許 Che VPN"
+
+/// Starts the sign-in program of a connection whose gateway refuses, and waits for its end.
+/// `answer` gets the window as well: while a question is there, the window goes on looking at the state.
+@MainActor
+private func start(
+    byPerson: Bool, service: FakeService, remembers: Bool = true, scope: String = "https://vpn.example.org/",
+    withdraw: @escaping () -> Void = {}, answer: @escaping (NSAlert, LoginController?) -> NSApplication.ModalResponse
+) async throws -> (shown: [String], asked: Int, status: Status) {
+    _ = NSApplication.shared
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let id = try store.add(scope).id
+    if remembers { try store.remember(id, enabled: false) }
+    let worker = try store.attach(try #require(try store.request(.connect, id: id, byPerson: byPerson).launch))
+    let asked = OSAllocatedUnfairLock(initialState: 0)
+    var (shown, ends) = ([String](), 0)
+    var window: LoginController?
+    let controller = LoginController(
+        worker, service: service.service, installed: { true },
+        open: { _ in
+            asked.withLock { $0 += 1 }
+            throw PulseError.denied
+        },
+        show: {
+            shown.append($0.messageText)
+            if [permission, settings].contains($0.messageText) {
+                // The client is told what is waited for.
+                let status = try? store.status(id)
+                #expect(status?.nextAction == .approveNetwork && status?.state == .connecting)
+                #expect(asked.withLock { $0 } == 0)
+            }
+            return answer($0, window)
+        }, withdraw: withdraw, quit: { ends += 1 })
+    window = controller
+    defer { window = nil }
+    controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    let end = ContinuousClock.now.advanced(by: .seconds(60))
+    while ends == 0, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(ends == 1)
+    return (shown, asked.withLock { $0 }, try store.status(id))
+}
+private let refusal = "Che VPN 無法完成連線"
+
+// spectra-scenario: auto-login / A connection starts
+// spectra-scenario: auto-login / A connection starts / who has to allow it
+@MainActor
+@Test func aConnectionOfAnAIToolWaitsForThePerson() async throws {
+    // Who asks, whether it is allowed, what is shown, how often the gateway is asked, and the failure.
+    let rows: [(Bool, Bool, [String], Int, Failure)] = [
+        (true, true, [refusal], 1, .gatewayDenied), (false, true, [permission, refusal], 1, .gatewayDenied),
+        (false, false, [permission], 0, .loginCancelled),
+    ]
+    for (person, allows, titles, times, failure) in rows {
+        let (shown, asked, status) = try await start(byPerson: person, service: FakeService()) {
+            guard $0.messageText == permission else { return .alertFirstButtonReturn }
+            _ = $1
+            #expect($0.buttons.map(\.title) == ["允許這次連線", "取消連線"])
+            // It comes up while the person may be typing.
+            #expect($0.buttons.map(\.keyEquivalent) == ["", "\u{1b}"])
+            #expect($0.informativeText.contains("vpn.example.org") && $0.informativeText.contains("不是你在終端機要求的"))
+            return allows ? .alertFirstButtonReturn : .alertSecondButtonReturn
+        }
+        #expect(shown == titles && asked == times && status.failure == failure, "\(person) \(allows)")
+    }
+    // The first connection asks about remembering as well, and still nothing goes on without this answer.
+    let (shown, asked, _) = try await start(byPerson: false, service: FakeService(), remembers: false) { alert, _ in
+        alert.messageText == permission ? .alertSecondButtonReturn : .alertFirstButtonReturn
+    }
+    #expect(shown == [question, permission] && asked == 0)
+}
+
+// spectra-scenario: tunnel-start / A connection needs the service
+// spectra-scenario: tunnel-start / A connection needs the service / what the state of the service leads to
+@MainActor
+@Test func theServiceIsAllowedBeforeTheGatewayIsContacted() async throws {
+    let allowed = FakeService()
+    let (none, once, _) = try await start(byPerson: true, service: allowed) { _, _ in .alertFirstButtonReturn }
+    #expect(none == [refusal] && once == 1 && allowed.steps == ["register"])
+
+    // The settings are opened and the question stays; it goes away when the person has allowed it there.
+    let waiting = FakeService([.needsPermission])
+    var withdrawn = 0
+    let (shown, asked, status) = try await start(
+        byPerson: true, service: waiting, withdraw: { withdrawn += 1 }
+    ) {
+        guard $0.messageText == settings else { return .alertFirstButtonReturn }
+        #expect($0.buttons.map(\.title) == ["打開系統設定", "取消連線"])
+        for word in ["登入項目與延伸功能", "Che VPN", "管理者密碼", "以後"] { #expect($0.informativeText.contains(word), "\(word)") }
+        $0.buttons[0].performClick(nil)
+        #expect(waiting.steps == ["register", "settings"])
+        $1?.refresh()
+        #expect(withdrawn == 0)
+        waiting.set(.allowed)
+        // Once, however often it looks.
+        for _ in 0..<2 { $1?.refresh() }
+        #expect(withdrawn == 1)
+        return .alertFirstButtonReturn
+    }
+    #expect(shown == [settings, refusal] && asked == 1 && status.failure == .gatewayDenied)
+
+    let refused = FakeService([.needsPermission])
+    let (seen, never, cancelled) = try await start(byPerson: true, service: refused) { _, _ in .alertSecondButtonReturn }
+    #expect(seen == [settings] && never == 0 && cancelled.failure == .loginCancelled && refused.steps == ["register"])
+
+    // Nothing is asked of the person when it cannot lead to a connection.
+    let (told, zero, missing) = try await start(byPerson: false, service: FakeService([.missing])) { _, _ in .alertFirstButtonReturn }
+    #expect(told == [refusal] && zero == 0 && missing.failure == .helperUnavailable)
+
+    // Another account is connected. Nothing is registered, because that could end its connection.
+    let used = FakeService()
+    used.memory.withLock { $0.busy = [true] }
+    let (said, nothing, late) = try await start(byPerson: false, service: used) { _, _ in .alertFirstButtonReturn }
+    #expect(said == [refusal] && nothing == 0 && late.failure == .timeout && used.steps.isEmpty)
+}
+
+/// The end of a connection takes the question away. That is not an answer: nothing is allowed by it.
+@MainActor
+@Test func aQuestionThatIsWithdrawnAllowsNothing() async throws {
+    for (person, service, title) in [
+        (false, FakeService(), permission), (true, FakeService([.needsPermission]), settings),
+    ] {
+        _ = NSApplication.shared
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let id = try store.add("https://vpn.example.org/").id
+        try store.remember(id, enabled: false)
+        let worker = try store.attach(try #require(try store.request(.connect, id: id, byPerson: person).launch))
+        var (shown, withdrawn, ends) = ([String](), 0, 0)
+        var window: LoginController?
+        let controller = LoginController(
+            worker, service: service.service, installed: { true },
+            open: { _ in
+                Issue.record("the gateway is not contacted")
+                throw PulseError.denied
+            },
+            show: {
+                shown.append($0.messageText)
+                _ = try? store.request(.disconnect, id: id)
+                window?.refresh()
+                return .alertFirstButtonReturn
+            }, withdraw: { withdrawn += 1 }, quit: { ends += 1 })
+        window = controller
+        defer { window = nil }
+        controller.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        let end = ContinuousClock.now.advanced(by: .seconds(60))
+        while ends == 0, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(shown == [title] && withdrawn == 1 && ends == 1)
+        #expect(try store.status(id).state == .disconnected)
+    }
+}
+
 // spectra-scenario: tunnel-start / The sign-in is finished while the question is there
 @MainActor
 @Test func theQuestionGoesAwayWhenTheSignInIsFinished() async throws {
@@ -943,13 +1096,13 @@ extension PulseSession {
     defer { try? FileManager.default.removeItem(at: folder) }
     let id = try store.add("https://vpn.example.org/").id
     try store.remember(id, enabled: false)
-    let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+    let worker = try store.attach(try #require(try store.request(.connect, id: id, byPerson: true).launch))
     let over = DispatchSemaphore(value: 0)
     defer { over.signal() }
     var withdrawn = 0
     var meanwhile: () -> Void = {}
     let controller = LoginController(
-        worker, installed: { true },
+        worker, service: FakeService().service, installed: { true },
         open: { _ in
             over.wait()
             throw PulseError.denied
@@ -977,13 +1130,13 @@ extension PulseSession {
     defer { try? FileManager.default.removeItem(at: folder) }
     let id = try store.add("https://vpn.example.org/").id
     try store.remember(id, enabled: false)
-    let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+    let worker = try store.attach(try #require(try store.request(.connect, id: id, byPerson: true).launch))
     let over = DispatchSemaphore(value: 0)
     defer { over.signal() }
     var steps = [String]()
     var meanwhile: () -> Void = {}
     let controller = LoginController(
-        worker, installed: { true },
+        worker, service: FakeService().service, installed: { true },
         open: { _ in
             over.wait()
             throw PulseError.denied
@@ -1024,12 +1177,12 @@ extension PulseSession {
     defer { try? FileManager.default.removeItem(at: folder) }
     let id = try store.add("https://vpn.example.org/").id
     try store.remember(id, enabled: false)
-    let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+    let worker = try store.attach(try #require(try store.request(.connect, id: id, byPerson: true).launch))
     let over = DispatchSemaphore(value: 0)
     defer { over.signal() }
     var ends = 0
     let controller = LoginController(
-        worker, installed: { true },
+        worker, service: FakeService().service, installed: { true },
         open: { _ in
             over.wait()
             throw PulseError.denied

@@ -48,16 +48,6 @@ private func session(
     #expect(gate.grant(for: URL(string: "https://sso.example.org/")!, cookies: [cookie]) == nil)
 }
 
-@Test func privilegedCommandKeepsPathsOutOfScriptSource() {
-    let path = "/private/tmp/che-vpn.abcdefghijkl/session"
-    let helper = URL(fileURLWithPath: "/private/tmp/A'B $HOME/Che VPN.app/Contents/MacOS/che-vpn-tunnel")
-    let args = Tunnel.authorizationArguments(helper: helper, path: path)
-    #expect(args.suffix(4).first == helper.path)
-    #expect(args.last == path)
-    #expect(!args.dropLast(4).joined().contains(helper.path))
-    #expect(!args.dropLast(4).joined().contains(path))
-}
-
 @Test func refusesNonHTTPSOrEmbeddedLoginCredentials() throws {
     let login = LoginGate(endpoint: try Endpoint(gateway.absoluteString))
     #expect(login.permitsNavigation(URL(string: "https://id.example.org/sign-in?redirect=ok")!))

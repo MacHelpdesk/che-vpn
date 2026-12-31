@@ -219,23 +219,6 @@ enum Tunnel {
         }
     }
 
-    // Arguments are passed as data. No URL, session material or server text enters AppleScript.
-    static let authorizationScript = """
-        on run argv
-            if (count of argv) is not 4 then error number 64
-            set commandLine to "/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root LC_ALL=C"
-            repeat with a in argv
-                set commandLine to commandLine & " " & quoted form of (contents of a)
-            end repeat
-            set commandLine to commandLine & " </dev/null >/dev/null 2>&1 &"
-            do shell script commandLine with prompt "Che VPN 需要建立本次 VPN 通道，並設定路由和 DNS。" with administrator privileges
-        end run
-        """
-
-    static func authorizationArguments(helper: URL, path: String) -> [String] {
-        ["-e", authorizationScript, "--", helper.path, String(getuid()), String(getpid()), path]
-    }
-
     static var helper: URL? {
         Bundle.main.executableURL?.resolvingSymlinksInPath()
             .deletingLastPathComponent().appendingPathComponent("che-vpn-tunnel")
@@ -281,61 +264,17 @@ enum Tunnel {
         return exitStatus(process) == 0
     }
 
-    private static func connectHelper() throws -> Int32 {
-        guard let helper else { throw Failure.helperUnavailable }
-        var path = [CChar](repeating: 0, count: 108)
-        let listener = cv_listen(&path, path.count)
-        guard listener >= 0 else { throw Failure.helperUnavailable }
-        defer { cv_dispose(listener, path) }
-        let socketName = path.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-        let args = authorizationArguments(helper: helper, path: socketName)
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = args
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { throw Failure.notAuthorized }
-        return try acceptHelper(listener, owner: 0, program: helper.path) { exitStatus(process) }
+    /// The channel to the tunnel program that serves this connection. The installation was checked before the sign-in, so
+    /// one that does not take the request is a timeout.
+    static func connectHelper(_ service: TunnelService = .system) throws -> Int32 {
+        guard let helper, let program = TunnelProgram.realPath(helper.path) else { throw Failure.helperUnavailable }
+        return try service.launch(helper: program)
     }
 
     /// Nil while the program runs. Asked again and again, and not `waitUntilExit`: see `PulseCheck.ended`.
     static func exitStatus(_ process: Process) -> Int32? {
         if process.isRunning { return nil }
         return process.terminationReason == .exit ? process.terminationStatus : -1
-    }
-
-    /// Waits for the tunnel program while the program that asks for the authorization may still be running. That one
-    /// can end long after the tunnel program connected, and the tunnel program leaves when it is not answered.
-    /// `ended` is the exit status of the program that asks, or nil while it runs. `patience` counts from the moment it
-    /// was seen to have succeeded. The installation was checked before the sign-in, so a tunnel program that does not
-    /// arrive is a timeout.
-    static func acceptHelper(
-        _ listener: Int32, owner: uid_t, program: String, patience: Duration = .seconds(15),
-        record: (StartRecord) -> Void = StartRecord.write, ended: () -> Int32?
-    ) throws -> Int32 {
-        var last: ContinuousClock.Instant?
-        while true {
-            // Asked before the look at the listener, so that a program that connected before the end is still seen.
-            let status = ended()
-            var item = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
-            if poll(&item, 1, 50) > 0 {
-                let fd = cv_accept(listener, owner, program, 0)
-                if fd >= 0 {
-                    record(.accepted)
-                    return fd
-                }
-                record(.notAccepted)
-            }
-            guard let status else { continue }
-            guard status == 0 else { throw Failure.notAuthorized }
-            let end = last ?? .now.advanced(by: patience)
-            guard ContinuousClock.now < end else {
-                record(.missing)
-                throw Failure.timeout
-            }
-            last = end
-        }
     }
 
     private static func configure(_ channel: Int32, plan: AppliedPlan) throws -> Int32 {
@@ -471,20 +410,21 @@ enum Tunnel {
         error == .transport || error == .disconnected || error == .timeout
     }
 
-    /// From the settings the gateway gave to the end of the session. `authorize` asks the person to allow the tunnel
-    /// program and gives the channel to it.
+    /// From the settings the gateway gave to the end of the session. `authorize` starts the tunnel program and
+    /// gives the channel to it.
     static func run(
         _ worker: Worker, session: some Carrier, plan: TunnelPlan,
         online: @escaping @Sendable () async throws -> Void = { try await NetworkPresence.wait() },
         authorize: () throws -> Int32
     ) async -> TunnelEvent {
         do {
-            // Before the authorization: nobody is asked to allow a tunnel that would carry nothing.
+            // First: nothing is started for a tunnel that would carry nothing.
             let scope = try worker.entry.reach()
             let applied = try plan.applied(to: scope)
-            guard try worker.change(.connecting, phase: .systemApproval) else { throw CancellationError() }
+            guard try worker.change(.connecting, phase: .tunnel) else { throw CancellationError() }
             let channel = try authorize()
             defer { close(channel) }
+            // The person can have ended it meanwhile.
             guard try worker.change(.connecting, phase: .tunnel) else { throw CancellationError() }
             let device = try configure(channel, plan: applied)
             var transferError: Error?
@@ -548,7 +488,7 @@ enum Tunnel {
             let plan = try await whileActive(worker, seconds: patience, leaving: leave, late: leave) {
                 try await session.receivePlan()
             }
-            return await run(worker, session: session, plan: plan, authorize: connectHelper)
+            return await run(worker, session: session, plan: plan, authorize: { try connectHelper() })
         } catch { return abandon(setupError: error) }
     }
 }

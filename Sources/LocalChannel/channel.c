@@ -3,9 +3,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <libproc.h>
 #include <limits.h>
-#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,26 +16,8 @@
 #include <sys/sys_domain.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <sys/sysctl.h>
-#include <sys/un.h>
 #include <unistd.h>
-
-#define PREFIX "/private/tmp/che-vpn."
-#define SUFFIX "/session"
-#define RANDOM_LEN 12
-
-static int private_dir(const char *path, uid_t uid, char *dir) {
-    const size_t start = strlen(PREFIX);
-    const size_t n = start + RANDOM_LEN;
-    if (!path || strncmp(path, PREFIX, start) || strlen(path) != n + strlen(SUFFIX)
-        || strcmp(path+n, SUFFIX)) return 0;
-    for (size_t i = start; i < n; i++) if (!isalnum((unsigned char)path[i])) return 0;
-    memcpy(dir, path, n);
-    dir[n] = 0;
-    struct stat info;
-    return !lstat(dir, &info) && S_ISDIR(info.st_mode) && info.st_uid == uid && !(info.st_mode & 077);
-}
 
 static int setup_fd(int fd) {
     int one = 1;
@@ -49,74 +29,14 @@ static int setup_fd(int fd) {
     return fd;
 }
 
-static struct sockaddr_un address(const char *path) {
-    struct sockaddr_un addr = {0};
-    addr.sun_len = sizeof addr;
-    addr.sun_family = AF_UNIX;
-    strlcpy(addr.sun_path, path, sizeof addr.sun_path);
-    return addr;
-}
-
-int cv_listen(char *path, size_t capacity) {
-    char dir[] = PREFIX "XXXXXXXXXXXX";
-    if (!path || capacity < sizeof dir + strlen(SUFFIX) || !mkdtemp(dir)) return -1;
-    snprintf(path, capacity, "%s%s", dir, SUFFIX);
-    int fd = setup_fd(socket(AF_UNIX, SOCK_STREAM, 0));
-    struct sockaddr_un addr = address(path);
-    if (fd < 0 || bind(fd, (const struct sockaddr *)&addr, sizeof addr) ||
-        chmod(path, 0600) || listen(fd, 1)) {
-        cv_dispose(fd, path);
-        return -1;
-    }
-    return fd;
-}
-
-void cv_dispose(int listener, const char *path) {
-    char dir[108];
-    if (listener >= 0) close(listener);
-    if (private_dir(path, getuid(), dir)) {
-        unlink(path);
-        rmdir(dir);
-    }
-}
-
-static pid_t verified_peer(int fd, uid_t expected) {
-    uid_t uid;
-    gid_t gid;
-    pid_t pid = 0;
-    socklen_t len = sizeof pid;
-    if (getpeereid(fd, &uid, &gid) || uid != expected ||
-        getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) || len != sizeof pid || pid <= 0) return -1;
-    return pid;
-}
-
-int cv_dial(const char *path, uid_t owner, pid_t pid) {
-    char dir[108];
-    if (pid <= 0 || !private_dir(path, owner, dir)) return -1;
-    int fd = setup_fd(socket(AF_UNIX, SOCK_STREAM, 0));
-    if (fd < 0) return -1;
-    struct sockaddr_un addr = address(path);
-    if (connect(fd, (const struct sockaddr *)&addr, sizeof addr) || verified_peer(fd, owner) != pid) {
-        close(fd);
-        return -1;
-    }
-    return fd;
-}
-
-int cv_accept(int listener, uid_t expected, const char *executable, int timeout_ms) {
-    struct pollfd item = {.fd = listener, .events = POLLIN};
-    if (timeout_ms < 0 || poll(&item, 1, timeout_ms) != 1 || !(item.revents & POLLIN)) return -1;
-    int fd = setup_fd(accept(listener, NULL, NULL));
-    if (fd < 0) return -1;
-    pid_t pid = verified_peer(fd, expected);
-    char actual[PROC_PIDPATHINFO_MAXSIZE] = {0};
-    struct stat a, b;
-    if (pid <= 0 || !executable || proc_pidpath(pid, actual, sizeof actual) <= 0 ||
-        stat(actual, &a) || stat(executable, &b) || a.st_dev != b.st_dev || a.st_ino != b.st_ino) {
-        close(fd);
-        return -1;
-    }
-    return fd;
+int cv_pair(int ends[2]) {
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds)) return -1;
+    ends[0] = setup_fd(fds[0]);
+    ends[1] = setup_fd(fds[1]);
+    if (ends[0] >= 0 && ends[1] >= 0) return 0;
+    for (int i = 0; i < 2; i++) if (ends[i] >= 0) close(ends[i]);
+    return -1;
 }
 
 static int exact_io(int fd, void *buf, size_t size, int sending) {

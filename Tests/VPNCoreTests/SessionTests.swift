@@ -271,3 +271,20 @@ import Testing
         for word in ["尚未", "沒有建立", "未提供", "連線已結束", "連線中斷", "斷了"] { #expect(!failure.message.contains(word), "\(failure)") }
     }
 }
+
+/// The background service is not taken away from a connection.
+@Test func aConnectionThatIsThereIsSeen() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = Store(directory: folder)
+    let id = try store.add("https://vpn.example.org/").id
+    #expect(try !store.hasConnection())
+    let worker = try store.attach(try #require(try store.request(.connect, id: id).launch))
+    #expect(try store.hasConnection())
+    for state in [VPNState.connected, .reconnecting, .disconnecting] {
+        #expect(try worker.change(state))
+        #expect(try store.hasConnection(), "\(state)")
+    }
+    #expect(try worker.change(.disconnected))
+    #expect(try !store.hasConnection())
+}

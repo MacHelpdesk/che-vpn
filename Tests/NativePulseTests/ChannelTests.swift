@@ -45,43 +45,14 @@ import Testing
     #expect(geteuid() != 0 && cv_open_utun(&name, name.count) < 0)
 }
 
-@Test func onlyTheExpectedProgramOfTheExpectedUserIsAccepted() throws {
-    var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
-    try #require(proc_pidpath(getpid(), &buffer, UInt32(buffer.count)) > 0)
-    let own = String(cString: buffer)
-    var path = [CChar](repeating: 0, count: 108)
-    let listener = cv_listen(&path, path.count)
-    try #require(listener >= 0)
-    var info = stat()
-    #expect(lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK && info.st_mode & 0o077 == 0)
-
-    // Another process is not the one the caller expects at the other end.
-    #expect(cv_dial(path, getuid(), getpid() + 1) == -1)
-    let left = cv_accept(listener, getuid(), own, 150)
-    if left >= 0 { close(left) }
-
-    let client = cv_dial(path, getuid(), getpid())
-    let server = cv_accept(listener, getuid(), own, 1000)
-    try #require(client >= 0 && server >= 0)
-    var text = [CChar](repeating: 0, count: 500)
-    #expect(cv_send_frame(client, "demo", 4) == 0)
-    #expect(cv_receive_frame(server, &text, text.count) == 4 && String(cString: text) == "demo")
-    #expect(cv_send_frame(client, [97, 0, 98] as [UInt8], 3) == 0)
-    #expect(cv_receive_frame(server, &text, text.count) == -1)
-    #expect(cv_send_frame(client, text, 0) == -1)
-    #expect(cv_send_frame(client, "large", 5) == 0)
-    #expect(cv_receive_frame(server, &text, 3) == -1)
-    close(client)
-    close(server)
-
-    for (user, program) in [(getuid(), "/bin/sh"), (getuid() + 1, own)] {
-        let client = cv_dial(path, getuid(), getpid())
-        #expect(client >= 0)
-        #expect(cv_accept(listener, user, program, 1000) == -1, "\(user) \(program)")
-        close(client)
-    }
-    cv_dispose(listener, path)
-    #expect(access(path, F_OK) == -1)
+@Test func aChannelHasTwoEndsThatNoOtherProgramInherits() throws {
+    var ends: [Int32] = [-1, -1]
+    try #require(cv_pair(&ends) == 0)
+    for end in ends { #expect(fcntl(end, F_GETFD) & FD_CLOEXEC != 0) }
+    close(ends[1])
+    // Without the option this would end the program.
+    #expect(send(ends[0], "x", 1, 0) == -1 && errno == EPIPE)
+    close(ends[0])
 }
 
 private final class ThisBuild {}

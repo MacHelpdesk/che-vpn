@@ -15,9 +15,10 @@ test:
 	swift test --no-parallel --skip PluginTests
 	swift test --filter PluginTests
 
+# Only a build that is signed with DEVELOPER_ID can connect: see below for what that is.
 install:
 	swift build -c release
-	.build/release/che-vpn-package stage --install
+	.build/release/che-vpn-package stage --install $${DEVELOPER_ID:+--identity "$$DEVELOPER_ID"}
 
 # A release, in three steps. All of them ask Apple for something: a time stamp, the notarization, the ticket. Only the
 # second one uploads the programs.

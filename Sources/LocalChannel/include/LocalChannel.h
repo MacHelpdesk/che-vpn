@@ -3,11 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// A fresh, private local channel for one native login and one tunnel process.
-int cv_listen(char *path, size_t capacity);
-void cv_dispose(int listener, const char *path);
-int cv_dial(const char *path, uid_t owner, pid_t pid);
-int cv_accept(int listener, uid_t expected, const char *executable, int timeout_ms);
+// A fresh channel for one sign-in and the tunnel program. It has no name: nobody can come to it who was not given an end.
+int cv_pair(int ends[2]);
 int cv_send_frame(int fd, const void *data, size_t length);
 int cv_receive_frame(int fd, char *buffer, size_t capacity);
 int cv_valid_origin(const char *origin);

@@ -146,7 +146,7 @@ private func signature(_ item: URL) throws -> String {
         Set(parts) == [
             "che-vpn", app + "Info.plist", app + "MacOS/che-vpn-login", app + "MacOS/che-vpn-tunnel",
             app + "Resources/CheVPN.icns", app + "Resources/LICENSE", app + "Resources/THIRD-PARTY-NOTICES.txt",
-            app + "_CodeSignature/CodeResources",
+            app + "Library/LaunchDaemons/org.psychquant.che-vpn.service.plist", app + "_CodeSignature/CodeResources",
         ])
     #expect(
         try Data(contentsOf: artifact.appendingPathComponent(app + "Resources/LICENSE"))
@@ -154,6 +154,18 @@ private func signature(_ item: URL) throws -> String {
     #expect(
         try String(contentsOf: artifact.appendingPathComponent(app + "Resources/THIRD-PARTY-NOTICES.txt"), encoding: .utf8)
             == Notices.text(project: project))
+    // What the system reads: macOS 15 at least, and the tunnel program of this application as the service.
+    func described(_ item: String) throws -> [String: Any] {
+        let data = try Data(contentsOf: artifact.appendingPathComponent(app + item))
+        return try #require(try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+    }
+    #expect(try described("Info.plist")["LSMinimumSystemVersion"] as? String == "15.0")
+    let service = try described("Library/LaunchDaemons/org.psychquant.che-vpn.service.plist")
+    #expect(service["BundleProgram"] as? String == "Contents/MacOS/che-vpn-tunnel")
+    #expect(service["ProgramArguments"] as? [String] == ["che-vpn-tunnel", "--service"])
+    #expect(service["Label"] as? String == Identity.service && service["MachServices"] as? [String: Bool] == [Identity.service: true])
+    // Only when it is asked for.
+    #expect(service.count == 4)
     // Each under its own name, for this Mac only.
     for (item, name) in [
         ("che-vpn", Identity.cli), ("Che VPN.app", Identity.login), (app + "MacOS/che-vpn-tunnel", Identity.tunnel),
@@ -186,6 +198,11 @@ private func signature(_ item: URL) throws -> String {
         built.appendingPathComponent("che-vpn-package").path, ["stage", "--install", "--products", built.path],
         directory: project, environment: ["HOME": home, "PATH": "/usr/bin:/bin"])
     #expect(said.text == "已安裝 \(command)\n")
+    // Signed with an identity, as make install does with DEVELOPER_ID. "-" is the one that needs no certificate.
+    let arguments = ["stage", "--identity", "-", "--products", built.path]
+    try Tool.run(built.appendingPathComponent("che-vpn-package").path, arguments, directory: project)
+    let hardened = try signature(build.appendingPathComponent("package/" + app + "MacOS/che-vpn-tunnel"))
+    #expect(hardened.contains(/flags=0x[0-9a-f]+\([a-z,]*runtime/), "\(hardened)")
     let copy = home + "/.local/libexec/" + artifact.lastPathComponent
     #expect(try Layout.digest(URL(fileURLWithPath: copy)) == Layout.digest(artifact))
     #expect(try files.destinationOfSymbolicLink(atPath: home + "/.local/libexec/che-vpn") == copy)

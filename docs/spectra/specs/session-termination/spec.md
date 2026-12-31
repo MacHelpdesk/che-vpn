@@ -142,13 +142,13 @@ code:
 ---
 ### Requirement: The failure dialog says an ended session has ended
 
-The title of the failure dialog SHALL state that the connection has ended when the session had been established, and that the connection could not be completed when it had not, whatever the failure code is. A session had been established when its data transfer had begun, which is when its state became `connected`: a failure while data was being transferred, while the session was being resumed, or of the clean-up after that. A failure of any earlier step (the sign-in, the request for the network settings, the authorization, the set-up of the interface), and a failed clean-up when no transfer had begun, is one of a session that had not been established.
+The title of the failure dialog SHALL state that the connection has ended when the session had been established, and that the connection could not be completed when it had not, whatever the failure code is. A session had been established when its data transfer had begun, which is when its state became `connected`: a failure while data was being transferred, while the session was being resumed, or of the clean-up after that. A failure of any earlier step (the sign-in, the request for the network settings, the wait for the tunnel program, the set-up of the interface), and a failed clean-up when no transfer had begun, is one of a session that had not been established.
 
 When the person asked to disconnect a session that had not been established, what ends it after that SHALL NOT be reported as a failure: the session is disconnected, and there is no dialog. A failure after which network settings may be left SHALL be reported also then: `networkCleanup`, and `configurationFailed`, which is what an unconfirmed set-up by the tunnel program gives. That code also stands for settings of the gateway that cannot be used, with which nothing was set up; it does not tell the two apart, so it is reported in both cases. The look at what the person asked and the record SHALL be one step.
 
 The message of a failure code that can come both before and after the connection was there SHALL NOT say whether it was there: the title does. The three codes of an ended session are the exception: they have a text for each case (see the requirement on an end before the connection was there).
 
-Known limitation: what the gateway sends while the person is asked for the authorization is read when the data transfer begins. An end of the session that was sent then counts as one of an established session.
+Known limitation: what the gateway sends while the tunnel program is awaited is read when the data transfer begins. An end of the session that was sent then counts as one of an established session.
 
 #### Scenario: The failure dialog is shown
 
@@ -209,7 +209,7 @@ Known limitation: what the gateway sends while the person is asked for the autho
 | is ended by the gateway with the error type 8 while data is carried, and the settings are not restored | Che VPN 連線已結束 | `networkCleanup`, 8, ended by `sessionTimedOut`, established |
 | is stopped by the person before data is carried, and the settings are not restored | Che VPN 無法完成連線 | `networkCleanup`, not established |
 | is stopped by the person | no dialog | disconnected, no failure |
-| is stopped by the person during the authorization, which is then refused | no dialog | disconnected, no failure |
+| is stopped by the person while the tunnel program is awaited | no dialog | disconnected, no failure |
 | is stopped by the person while the interface is set up, and the tunnel program does not confirm it | Che VPN 無法完成連線 | `configurationFailed`, not established |
 
 ---
