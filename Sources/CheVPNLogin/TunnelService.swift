@@ -22,10 +22,23 @@ struct TunnelService: Sendable {
     /// Whether it was done.
     var unregister: @Sendable () -> Bool
     /// Asks the tunnel program at this path to serve the channel. Nil without an answer.
-    var start: @Sendable (_ channel: FileHandle?, _ helper: String) -> TunnelAnswer?
+    var start: @Sendable (_ channel: FileHandle, _ helper: String) -> TunnelAnswer?
+    /// Whether it serves a connection now. Not when there is no answer.
+    var isBusy: @Sendable () -> Bool
     var openSettings: @Sendable () -> Void
     /// Between two looks at a service that was just registered again.
     var pause: @Sendable () -> Void = { usleep(200_000) }
+
+    /// Whether another account of this Mac is connected: this one has a single connection, and it is not there yet or any
+    /// more. Asked again for a moment, because the service needs one to clean up after a connection that has just ended.
+    func isInUse(record: (StartRecord) -> Void = StartRecord.write) -> Bool {
+        for _ in 0..<5 {
+            guard isBusy() else { return false }
+            pause()
+        }
+        record(.serviceBusy)
+        return true
+    }
 
     /// Registers the service. Before each connection: the system starts the one of the version that did this last.
     func prepare() -> State {
@@ -86,8 +99,8 @@ struct TunnelService: Sendable {
             }
         case ["off"]:
             {
-                // The connection of another account would end with the service. It takes no request without a channel.
-                if state() == .allowed, start(nil, "") == .busy { return nil }
+                // The connection of another account would end with the service.
+                if isInUse() { return nil }
                 guard unregister() || state() == .missing else { return nil }
                 return "已取消登記。下次連線時會再登記，而且不會重新詢問；要收回允許，請在\(Self.place)關掉 Che VPN。"
             }()
@@ -111,27 +124,36 @@ struct TunnelService: Sendable {
             // It fails as long as the person has not allowed it. The state says so.
             register: { try? service().register() },
             unregister: { (try? service().unregister()) != nil },
-            start: { channel, helper in rule.flatMap { ask(channel, helper, rule: $0) } },
+            start: { channel, helper in
+                // One whose program is gone never answers.
+                rule.flatMap { rule in
+                    ask(rule: rule, seconds: 10) { service, reply in
+                        service.connect(over: channel, helper: helper) { reply(TunnelAnswer(rawValue: $0)) }
+                    }
+                } ?? nil
+            },
+            isBusy: { rule.flatMap { rule in ask(rule: rule, seconds: 2) { $0.isBusy(reply: $1) } } ?? false },
             openSettings: { SMAppService.openSystemSettingsLoginItems() })
     }()
 
-    /// Not on the main thread: it waits for the answer.
-    private static func ask(_ channel: FileHandle?, _ helper: String, rule: String) -> TunnelAnswer? {
+    /// Waits for the answer. Nil without one.
+    private static func ask<Answer: Sendable>(
+        rule: String, seconds: Int, _ request: (TunnelServing, @escaping @Sendable (Answer) -> Void) -> Void
+    ) -> Answer? {
         let connection = NSXPCConnection(machServiceName: TunnelProgram.service, options: .privileged)
         connection.remoteObjectInterface = NSXPCInterface(with: TunnelServing.self)
         connection.setCodeSigningRequirement(rule)
         connection.resume()
         defer { connection.invalidate() }
         let done = DispatchSemaphore(value: 0)
-        let answer = OSAllocatedUnfairLock<TunnelAnswer?>(initialState: nil)
+        let answer = OSAllocatedUnfairLock<Answer?>(initialState: nil)
         guard let service = connection.remoteObjectProxyWithErrorHandler({ _ in done.signal() }) as? TunnelServing
         else { return nil }
-        service.connect(over: channel, helper: helper) { number in
-            answer.withLock { $0 = TunnelAnswer(rawValue: number) }
+        request(service) { value in
+            answer.withLock { $0 = value }
             done.signal()
         }
-        // One whose program is gone never answers.
-        _ = done.wait(timeout: .now() + 10)
+        _ = done.wait(timeout: .now() + .seconds(seconds))
         return answer.withLock { $0 }
     }
 }

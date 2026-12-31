@@ -107,11 +107,16 @@ package final class TunnelProgram: NSObject, NSXPCListenerDelegate, TunnelServin
         return true
     }
 
-    package func connect(over channel: FileHandle?, helper: String, reply: @escaping @Sendable (Int) -> Void) {
+    package func connect(over channel: FileHandle, helper: String, reply: @escaping @Sendable (Int) -> Void) {
         guard let connection = NSXPCConnection.current() else { return reply(TunnelAnswer.refused.rawValue) }
         // A copy of its own: the one of the request is closed with it.
-        let copy = channel.map { fcntl($0.fileDescriptor, F_DUPFD_CLOEXEC, 0) } ?? -1
+        let copy = fcntl(channel.fileDescriptor, F_DUPFD_CLOEXEC, 0)
         reply(take(copy, helper: helper, uid: connection.effectiveUserIdentifier).rawValue)
+    }
+
+    package func isBusy(reply: @escaping @Sendable (Bool) -> Void) {
+        waitForWork()
+        reply(lock.withLock { connections > 0 })
     }
 
     /// The connection is served after the answer, on a thread of its own. The channel is closed in any case.

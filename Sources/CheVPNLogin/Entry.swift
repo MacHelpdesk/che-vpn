@@ -130,6 +130,11 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             finish(.failed(obstacle, established: false))
             return
         }
+        // Before the service is registered again, which could end the connection of another account.
+        guard !service.isInUse() else {
+            finish(.failed(.timeout, established: false))
+            return
+        }
         guard service.prepare() != .missing else {
             finish(.failed(.helperUnavailable, established: false))
             return

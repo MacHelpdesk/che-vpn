@@ -6,7 +6,9 @@ import Security
     /// `channel` is one end of the channel over which the sign-in program gives the network settings. `helper` is the
     /// tunnel program it expects: a service of another version is another one, and refuses. Who asks is read from the
     /// connection. The answer is the number of a `TunnelAnswer`.
-    func connect(over channel: FileHandle?, helper: String, reply: @escaping @Sendable (Int) -> Void)
+    func connect(over channel: FileHandle, helper: String, reply: @escaping @Sendable (Int) -> Void)
+    /// Whether a connection is there. It would end when the service is registered again or removed.
+    func isBusy(reply: @escaping @Sendable (Bool) -> Void)
 }
 
 package enum TunnelAnswer: Int, Sendable {

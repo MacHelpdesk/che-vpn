@@ -15,6 +15,8 @@ final class FakeService: @unchecked Sendable {
         var states: [TunnelService.State]
         var answers: [TunnelAnswer?]
         var unregisters = true
+        /// The last one stays.
+        var busy = [false]
         /// The last channel it was given, a copy of its own.
         var taken: Int32 = -1
         var steps = [String]()
@@ -39,11 +41,12 @@ final class FakeService: @unchecked Sendable {
             },
             start: { channel, helper in
                 self.memory.withLock {
-                    $0.steps.append("start \(channel == nil ? "nothing" : helper)")
-                    if let channel { $0.taken = dup(channel.fileDescriptor) }
+                    $0.steps.append("start \(helper)")
+                    $0.taken = dup(channel.fileDescriptor)
                     return $0.answers.count > 1 ? $0.answers.removeFirst() : $0.answers[0]
                 }
-            }, openSettings: { self.memory.withLock { $0.steps.append("settings") } }, pause: {})
+            }, isBusy: { self.memory.withLock { $0.busy.count > 1 ? $0.busy.removeFirst() : $0.busy[0] } },
+            openSettings: { self.memory.withLock { $0.steps.append("settings") } }, pause: {})
     }
 }
 
@@ -94,7 +97,7 @@ final class FakeService: @unchecked Sendable {
 @Test func aBuildWithoutADeveloperSignatureHasNoService() {
     #expect(CodeRule.sibling(CodeRule.tunnel) == nil)
     #expect(!TunnelService.system.isSigned && TunnelService.system.prepare() == .missing)
-    #expect(TunnelService.system.start(nil, "/a") == nil)
+    #expect(TunnelService.system.start(FileHandle.nullDevice, "/a") == nil && !TunnelService.system.isBusy())
     var service = FakeService().service
     service.isSigned = false
     #expect(service.prepare() == .missing)
@@ -115,7 +118,7 @@ final class FakeService: @unchecked Sendable {
     }
     let fake = FakeService()
     let text = fake.service.answer(["off"])
-    #expect(fake.steps == ["start nothing", "unregister"] && text?.contains("已取消登記") == true && text?.contains("系統設定") == true)
+    #expect(fake.steps == ["unregister"] && text?.contains("已取消登記") == true && text?.contains("系統設定") == true)
     // What was not done is not said to be done. Nothing to remove is as good as removed.
     for (state, said) in [(TunnelService.State.allowed, false), (.needsPermission, false), (.missing, true)] {
         let stuck = FakeService([state])
@@ -123,10 +126,15 @@ final class FakeService: @unchecked Sendable {
         #expect((stuck.service.answer(["off"])?.contains("已取消登記") == true) == said, "\(state)")
     }
     // Another account is connected.
-    let busy = FakeService(answers: [.busy])
-    #expect(busy.service.answer(["off"]) == nil && busy.steps == ["start nothing"])
+    let busy = FakeService()
+    busy.memory.withLock { $0.busy = [true] }
+    #expect(busy.service.answer(["off"]) == nil && busy.steps.isEmpty)
+    // One that has just ended is waited for.
+    let ending = FakeService()
+    ending.memory.withLock { $0.busy = [true, true, false] }
+    #expect(ending.service.answer(["off"]) != nil && ending.steps == ["unregister"])
     for wrong in [["on"], ["off", "off"], [""]] { #expect(fake.service.answer(wrong) == nil) }
-    #expect(fake.steps == ["start nothing", "unregister"])
+    #expect(fake.steps == ["unregister"])
 }
 
 // spectra-scenario: tunnel-start / The failure is shown

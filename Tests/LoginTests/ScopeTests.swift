@@ -1044,6 +1044,12 @@ private let refusal = "Che VPN 無法完成連線"
     // Nothing is asked of the person when it cannot lead to a connection.
     let (told, zero, missing) = try await start(byPerson: false, service: FakeService([.missing])) { _, _ in .alertFirstButtonReturn }
     #expect(told == [refusal] && zero == 0 && missing.failure == .helperUnavailable)
+
+    // Another account is connected. Nothing is registered, because that could end its connection.
+    let used = FakeService()
+    used.memory.withLock { $0.busy = [true] }
+    let (said, nothing, late) = try await start(byPerson: false, service: used) { _, _ in .alertFirstButtonReturn }
+    #expect(said == [refusal] && nothing == 0 && late.failure == .timeout && used.steps.isEmpty)
 }
 
 /// The end of a connection takes the question away. That is not an answer: nothing is allowed by it.

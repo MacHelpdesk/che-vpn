@@ -151,11 +151,13 @@ private func ask(_ listener: NSXPCListener, over channel: FileHandle) -> TunnelA
     over.signal()
     try await Task.sleep(for: .milliseconds(900))
     #expect(bench.left == 0)
-    // It says so to a request that it does not take: whoever asks must not end it.
+    // It says so: whoever asks must not end it.
+    service.isBusy { #expect($0) }
     #expect(service.take(-1, helper: "", uid: 501) == .busy)
     #expect(service.take(channel(), helper: own, uid: 502) == .busy)
     over.signal()
     try await bench.waits { $0.left == 1 }
+    service.isBusy { #expect(!$0) }
 }
 
 @Test func aProgramIsKnownByOnePath() throws {
