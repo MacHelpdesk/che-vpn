@@ -14,14 +14,14 @@ In a later connection the window SHALL fill in the login of a page of an allowed
 
 The window SHALL send at most one login for each site in a connection. Before it sends one, that SHALL be recorded in the settings; the record SHALL be removed when the person is signed in, and when it is certain that nothing was sent. While the record of an earlier connection is there nothing SHALL be sent, and the window SHALL say so.
 
-When the person did not ask for the connection in a terminal, nothing SHALL be filled in or sent by itself before the person pressed 允許這次連線 in the window. As long as it waits for that, the window SHALL say so, also when it reminds the person. While the window asks whether to cancel, it SHALL do nothing by itself.
+While the window asks whether to cancel, it SHALL do nothing by itself.
 
 When the person presses 從鑰匙圈填入, the window SHALL do nothing by itself for the rest of the connection. The check box of the dialog SHALL show the choice as it is stored at that moment.
 
 #### Scenario: The person allows it
 
 - **WHEN** the person confirms a site and checks 以後在這個網站自動填入並送出
-- **THEN** the site is stored for that connection, and the dialog has said that a code stays with the person, that it pauses after a login that did not lead to a sign-in, and that a connection of an AI tool waits for a button
+- **THEN** the site is stored for that connection, and the dialog has said that a code stays with the person, that it pauses after a login that did not lead to a sign-in, and that a connection of an AI tool waits for 允許這次連線
 
 #### Scenario: A login is sent by itself
 
@@ -50,18 +50,6 @@ When the person presses 從鑰匙圈填入, the window SHALL do nothing by itsel
 - **WHEN** a login was sent, and the site asks again or the connection ends before the person is signed in
 - **THEN** nothing is sent again, in this connection and in the next, until the person has signed in once, or has switched it off on every site and then allowed one in the dialog
 
-#### Scenario: An AI tool asks for the connection
-
-- **WHEN** a connection was not asked for in a terminal
-- **THEN** nothing is filled in before the person presses 允許這次連線
-
-##### Example: who asked
-
-| Asked with | The person has to allow it |
-| ---------- | -------------------------- |
-| `che-vpn connect`, `reconnect` or `borrow` in a terminal | no |
-| the same without a terminal, or a tool of the server | yes |
-
 #### Scenario: A page asks for the login in parts
 
 - **WHEN** only a field for the account can be seen
@@ -89,3 +77,23 @@ The settings SHALL hold the allowed sites of a connection, at most four. What th
 | one to four sites, each `https`, a host and a port or none | yes |
 | no site, five sites, a site with `http`, with a path or with a user | no |
 | a text, `true` or `null` in place of the choice | no |
+
+---
+### Requirement: A connection that an AI tool asked for waits for the person
+
+When the person did not ask for a connection in a terminal, the sign-in program SHALL ask with 允許這次連線 before it contacts the gateway or loads the sign-in page, for every connection, whether it signs in by itself or not. The question SHALL name the gateway and say that the person did not ask for this in a terminal. Return SHALL NOT allow it, because the question comes to the front while the person may be typing. When the person cancels, the failure SHALL be `loginCancelled`. While it waits, the status SHALL say that the person has to allow the connection on this Mac.
+
+This tells the usual cases apart. It is not a barrier: a program of the same account can pretend to be a terminal.
+
+#### Scenario: A connection starts
+
+- **WHEN** a connection was asked for as the Example says
+- **THEN** the question is shown or not, and the gateway is contacted or not, as the Example says
+
+##### Example: who has to allow it
+
+| Asked with | The person | Question | The gateway is contacted |
+| ---------- | ---------- | -------- | ------------------------ |
+| `che-vpn connect`, `reconnect` or `borrow` in a terminal | | no | yes |
+| the same without a terminal, or a tool of the server | allows it | yes | after the answer |
+| the same without a terminal, or a tool of the server | cancels | yes | no |
