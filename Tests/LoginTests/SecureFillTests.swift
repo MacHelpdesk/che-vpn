@@ -293,7 +293,7 @@ struct WebLoginTests {
         }
     }
 
-    // spectra-scenario: keychain-fill / The person asks for the login to be filled in / the button is pressed again
+    // spectra-scenario: keychain-fill / The person asks for the login to be filled in / the login is there already
     @Test func aSecondPressDoesNotFillInAnotherForm() async throws {
         let web = try await page(example + "<form method='post' action='/forgot'><label>帳號 <input name='forgot' id='forgot'></label></form>")
         let values = ["username": "fictional-user", "password": "synthetic"]
