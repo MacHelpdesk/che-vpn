@@ -14,7 +14,7 @@ In a later connection the window SHALL fill in the login of a page of an allowed
 
 The window SHALL send at most one login for each site in a connection. Before it sends one, that SHALL be recorded in the settings; the record SHALL be removed when the person is signed in, and when it is certain that nothing was sent. While the record of an earlier connection is there nothing SHALL be sent, and the window SHALL say so.
 
-When the person did not ask for the connection in a terminal, nothing SHALL be filled in or sent by itself before the person pressed 允許這次連線 in the window. While the window asks whether to cancel, it SHALL do nothing by itself.
+When the person did not ask for the connection in a terminal, nothing SHALL be filled in or sent by itself before the person pressed 允許這次連線 in the window. As long as it waits for that, the window SHALL say so, also when it reminds the person. While the window asks whether to cancel, it SHALL do nothing by itself.
 
 When the person presses 從鑰匙圈填入, the window SHALL do nothing by itself for the rest of the connection. The check box of the dialog SHALL show the choice as it is stored at that moment.
 
