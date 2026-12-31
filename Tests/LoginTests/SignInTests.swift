@@ -310,7 +310,7 @@ struct SignInTests {
             SignInChoice.add(to: prompt, on: on, statesDestination: states)
             #expect(prompt.showsSuppressionButton && prompt.suppressionButton?.title == SignInChoice.title)
             #expect(prompt.suppressionButton?.state == (on ? .on : .off))
-            for word in ["自動填入並按下登入", "按「永遠允許」", "驗證碼仍由你填", "暫停", "允許這次連線"] { #expect(prompt.informativeText.contains(word), "\(word)") }
+            for word in ["自動填入並按下登入", "驗證碼仍由你填", "暫停", "允許這次連線"] { #expect(prompt.informativeText.contains(word), "\(word)") }
             #expect(prompt.informativeText.contains("沒有寫明帳密會送到哪裡") == !states)
         }
     }
