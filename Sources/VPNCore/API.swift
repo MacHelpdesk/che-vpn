@@ -623,7 +623,9 @@ struct API: Sendable {
             case .missing: "這組連線尚未儲存帳密。"
             case .incomplete: "鑰匙圈項目不完整，未覆寫現有項目。請在本機檢查。"
             case .cancelled: "已取消儲存，沒有變更 VPN 連線。"
-            case .inaccessible: "鑰匙圈裡有項目，但無法確認只有 che-keychain 能讀取；本人對 Che VPN 按過「永遠允許」時也是這樣。已保留原有項目，登入視窗仍可以填入。"
+            case .inaccessible: write
+                ? "鑰匙圈項目無法驗證，沒有再寫入。請在本機的「鑰匙圈存取」檢查。"
+                : "無法確認鑰匙圈項目只有 che-keychain 能讀取；本人對 Che VPN 按過「永遠允許」時也是這樣。登入視窗會再向鑰匙圈讀取，可能仍可以填入。"
             case .unavailable: "無法使用 che-keychain。請確認已安裝官方簽章版本，並檢查本機權限。"
             }
         let error = state != .available && (write || state != .missing)
