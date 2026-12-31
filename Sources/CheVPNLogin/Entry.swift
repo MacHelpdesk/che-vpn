@@ -68,7 +68,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private let hint = NSTextField(wrappingLabelWithString: "請在網站上登入並完成驗證。帳密不會傳給 AI。")
     private let button = NSButton(title: "取消登入", target: nil, action: nil)
     private let spinner = NSProgressIndicator()
-    private let keyButton = NSButton(title: "從鑰匙圈填入", target: nil, action: nil)
+    private let keyButton = NSButton(title: "自動登入", target: nil, action: nil)
     private let signIn: SignIn
     /// The page is being looked at or filled in.
     private var filling = false
@@ -305,11 +305,13 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         button.bezelStyle = .rounded
         keyButton.bezelStyle = .rounded
         keyButton.target = self
-        keyButton.action = #selector(fillFromKeychain)
+        keyButton.action = #selector(signInFromKeychain)
         keyButton.image = NSImage(systemSymbolName: "key.fill", accessibilityDescription: nil)
         keyButton.imagePosition = .imageLeading
         keyButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        keyButton.toolTip = "先確認網站，再由你決定是否填入。這一次由你按登入。"
+        keyButton.toolTip = "先確認網站，再填入鑰匙圈裡的帳密並登入。以後在這個網站會自動登入。"
+        // It comes up when a page needs it.
+        keyButton.isHidden = true
         let head = NSStackView(views: [icon, location, spinner, keyButton])
         head.spacing = 9
         let foot = LoginWindow.foot(about: about, hint: hint, button: button)
@@ -347,64 +349,38 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
 
     private func signInByItself() {
-        guard !filling, !connecting, !ending, signIn.isOn, let web = webView else { return }
+        guard !filling, !connecting, !ending, let web = webView else { return }
         filling = true
         Task { @MainActor in
             let outcome = await signIn.look(web)
+            let needed = await signIn.needsThePerson(web)
             filling = false
-            if !connecting, !ending, let note = outcome.note { hint.stringValue = note }
+            guard !connecting, !ending else { return }
+            if let note = outcome.note { hint.stringValue = note }
+            keyButton.isHidden = !needed
         }
     }
 
-    @objc private func fillFromKeychain() {
-        guard let web = webView, let window, !ending, !connecting, keyButton.isEnabled else { return }
+    @objc private func signInFromKeychain() {
+        guard let window, !ending, !connecting, keyButton.isEnabled else { return }
         keyButton.isEnabled = false
-        // The person does it now.
-        signIn.stop()
         Task { @MainActor in
-            defer { keyButton.isEnabled = !connecting && !ending }
+            defer { keyButton.isEnabled = true }
             while filling { try? await Task.sleep(for: .milliseconds(20)) }
-            var choice: (site: String, on: Bool)?
-            do {
-                let filled = try await SecureFill.perform(
-                    web,
-                    confirm: { site, fields in
-                        let prompt = NSAlert()
-                        prompt.messageText = "要在這個網站填入" + fields.title + "嗎？"
-                        let gateway = self.worker.entry.origin.absoluteString
-                        let warning =
-                            self.gate.matches(web.url ?? self.worker.entry.url)
-                            ? ""
-                            : "這是不同的網站。請先確認它是你所屬單位的單一登入服務。\n\n"
-                        prompt.informativeText =
-                            "VPN 入口　" + gateway + "\n登入網站　" + site.origin
-                            + "\n\n" + warning
-                            + (site.statesDestination ? "" : "這一頁沒有寫明這些欄位會送到哪裡，由網頁自己的程式送出。\n\n")
-                            + "網站可以讀取填入的欄位。這一次 Che VPN 不會送出表單，由你按登入；驗證碼也由你填。若 macOS 詢問鑰匙圈權限，可以只允許這一次。"
-                        prompt.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
-                        prompt.addButton(withTitle: "確認填入")
-                        let was = self.worker.autoLoginSites.contains(site.origin)
-                        SignInChoice.add(to: prompt, on: was, statesDestination: site.statesDestination)
-                        let result = await prompt.beginSheetModal(for: window)
-                        choice = (site.origin, prompt.suppressionButton?.state == .on)
-                        return !self.connecting && !self.ending && result == .alertSecondButtonReturn
-                    },
-                    read: { fields in
-                        guard !self.connecting, !self.ending, self.webView === web else {
-                            throw FillError.pageChanged
-                        }
-                        return try SecureFill.readFromLoginKeychain(self.worker.entry, fields: fields)
-                    })
-                guard !connecting, !ending else { return }
-                hint.stringValue = filled.done
-                if let choice {
-                    do { try worker.allowAutoLogin(choice.on, on: choice.site) } catch {
-                        hint.stringValue += "自動登入的選擇沒有存下來。"
-                    }
-                }
-            } catch {
-                if !connecting && !ending { hint.stringValue = (error as? FillError ?? .pageChanged).message }
+            guard let web = webView, !connecting, !ending else { return }
+            filling = true
+            let outcome = await signIn.begin(web) { site, _ in
+                let question = SignInChoice.question(
+                    gateway: self.worker.entry.origin.absoluteString, site: site,
+                    isGateway: self.gate.matches(web.url ?? self.worker.entry.url))
+                let answer = await question.beginSheetModal(for: window)
+                return !self.connecting && !self.ending && self.webView === web && answer == .alertSecondButtonReturn
             }
+            filling = false
+            guard !connecting, !ending else { return }
+            if let note = outcome.note { hint.stringValue = note }
+            // Shown again when the page needs it.
+            if ![.failed(.cancelled), .nothing].contains(outcome) { keyButton.isHidden = true }
         }
     }
 

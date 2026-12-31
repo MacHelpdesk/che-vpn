@@ -55,6 +55,8 @@ extension Worker {
     package var autoLoginSites: [String] { autoLogin?.sites ?? [] }
     /// Whether the logins sent so far leave this connection free to send one.
     package var maySendLogin: Bool { autoLogin?.mayStart(run) == true }
+    /// A login of an earlier connection has not led to a sign-in yet.
+    package var isAutoLoginPaused: Bool { autoLogin?.mayStart(run) == false }
 
     private func changing(_ change: (inout Endpoint) throws -> Void) throws {
         try store.update { value in
@@ -65,33 +67,37 @@ extension Worker {
         }
     }
 
-    /// The person allowed or forbade it for a site, in the window.
-    package func allowAutoLogin(_ allowed: Bool, on site: String) throws {
+    /// The person confirmed the site in the window. When there are too many, the one that was confirmed first is asked about
+    /// again.
+    package func allowAutoLogin(on site: String) throws {
+        guard AutoLogin.isSite(site) else { throw VPNError.invalidArguments }
         try changing { entry in
-            var sites = (entry.autoLogin?.sites ?? []).filter { $0 != site }
-            if allowed {
-                guard AutoLogin.isSite(site), sites.count < AutoLogin.limit else { throw VPNError.invalidArguments }
-                sites.append(site)
-            }
-            entry.autoLogin = sites.isEmpty ? nil : AutoLogin(sites: sites, unproven: entry.autoLogin?.unproven)
+            let others = (entry.autoLogin?.sites ?? []).filter { $0 != site }
+            entry.autoLogin = AutoLogin(
+                sites: others.suffix(AutoLogin.limit - 1) + [site], unproven: entry.autoLogin?.unproven)
         }
     }
 
     /// Recorded before the login is sent, so that nothing that happens afterwards lets another connection send it again.
-    /// Throws when it is not allowed any more, or paused.
-    package func startAutoLogin(on site: String) throws {
+    /// Throws when it is not allowed any more, or paused. `confirmed`: the person said so for this login, also when it is
+    /// paused. Returns the record that was there, for `withdrawAutoLogin`.
+    @discardableResult
+    package func startAutoLogin(on site: String, confirmed: Bool = false) throws -> UUID? {
+        var earlier: UUID?
         try changing { entry in
-            guard let allowed = entry.autoLogin, allowed.sites.contains(site), allowed.mayStart(run) else {
+            guard let allowed = entry.autoLogin, allowed.sites.contains(site), confirmed || allowed.mayStart(run) else {
                 throw VPNError.busy
             }
+            earlier = allowed.unproven
             entry.autoLogin?.unproven = run
         }
+        return earlier
     }
 
-    /// Nothing was sent after all.
-    package func withdrawAutoLogin() throws {
+    /// Nothing was sent after all. The login of an earlier connection, if there was one, has still not led to a sign-in.
+    package func withdrawAutoLogin(to earlier: UUID?) throws {
         try changing { entry in
-            if entry.autoLogin?.unproven == run { entry.autoLogin?.unproven = nil }
+            if entry.autoLogin?.unproven == run { entry.autoLogin?.unproven = earlier }
         }
     }
 

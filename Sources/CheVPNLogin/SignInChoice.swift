@@ -1,20 +1,20 @@
 import AppKit
 
-/// The check box with which the person allows the window to sign in by itself, in the dialog that confirms a site.
+/// The question with which the person has the window sign in on a site, now and from then on.
 @MainActor
 enum SignInChoice {
-    static let title = "以後在這個網站自動填入並送出"
-
-    static func text(statesDestination: Bool) -> String {
-        "\n\n勾選之後，這組連線下次會自動填入並按下登入，不再問你。AI 工具要求的連線，要先等你按「允許這次連線」。驗證碼仍由你填。帳密不對時會暫停，直到你自己登入成功一次。"
-            + (statesDestination
-                ? "" : "\n\n這一頁沒有寫明帳密會送到哪裡，所以自動送出時，只能靠網站是你現在確認的這一個來把關。")
-    }
-
-    static func add(to prompt: NSAlert, on: Bool, statesDestination: Bool) {
-        prompt.informativeText += text(statesDestination: statesDestination)
-        prompt.showsSuppressionButton = true
-        prompt.suppressionButton?.title = title
-        prompt.suppressionButton?.state = on ? .on : .off
+    static func question(gateway: String, site: FillSite, isGateway: Bool) -> NSAlert {
+        let prompt = NSAlert()
+        prompt.messageText = "要在這個網站自動登入嗎？"
+        prompt.informativeText =
+            "VPN 入口　\(gateway)\n登入網站　\(site.origin)\n\n"
+            + (isGateway ? "" : "這是和 VPN 入口不同的網站。請先確認它是你所屬單位的單一登入服務。\n\n")
+            + "按下之後，Che VPN 會填入鑰匙圈裡的帳密並按下登入，網站會收到這些帳密。以後這組連線在這個網站都會這樣做，不再問你。驗證碼仍由你填。帳密不對時會暫停，不會一直送。"
+            + (site.statesDestination
+                ? "" : "\n\n這一頁沒有寫明帳密會送到哪裡，只能靠網站是你現在確認的這一個來把關。")
+        prompt.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
+        // It comes up while the person may be typing: a Return meant for the page must not send the login.
+        prompt.addButton(withTitle: "自動登入").keyEquivalent = ""
+        return prompt
     }
 }

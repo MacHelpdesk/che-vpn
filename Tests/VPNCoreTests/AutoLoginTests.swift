@@ -13,27 +13,31 @@ private func next(_ store: Store, _ id: String) throws -> Worker {
 }
 private let site = "https://login.example.org"
 
-/// A login that did not lead to a sign-in pauses it. Taking back one of two sites leaves the pause; switching it off
-/// altogether and allowing it again does not.
-@Test func onlySwitchingItOffAltogetherLiftsThePause() async throws {
+/// A login that did not lead to a sign-in pauses it. The person can have it sent once more. When it was not sent after
+/// all, the pause is there as before.
+@Test func thePersonCanHaveItSentOnceMore() async throws {
     let (store, folder) = scratch()
     defer { try? FileManager.default.removeItem(at: folder) }
     let id = try store.add("https://vpn.example.org/").id
     let (one, two) = ("https://login.example.org", "https://sso.example.org")
     let first = try next(store, id)
-    for site in [one, two] { try first.allowAutoLogin(true, on: site) }
+    for site in [one, two] { try first.allowAutoLogin(on: site) }
     try first.startAutoLogin(on: one)
     try first.change(.disconnected)
     #expect(try store.status(id).autoLogin == .paused)
     let second = try next(store, id)
-    try second.allowAutoLogin(false, on: one)
-    try second.allowAutoLogin(true, on: one)
     #expect(!second.maySendLogin)
-    for site in [one, two] { try second.allowAutoLogin(false, on: site) }
-    try second.allowAutoLogin(true, on: one)
-    #expect(second.maySendLogin)
+    #expect(throws: VPNError.busy) { try second.startAutoLogin(on: one) }
+    #expect(second.isAutoLoginPaused && !first.isAutoLoginPaused)
+    try second.allowAutoLogin(on: one)
+    #expect(second.isAutoLoginPaused && second.autoLoginSites == [two, one])
+    let earlier = try second.startAutoLogin(on: one, confirmed: true)
+    #expect(earlier != nil && second.maySendLogin)
+    try second.withdrawAutoLogin(to: earlier)
+    #expect(second.isAutoLoginPaused)
+    try second.startAutoLogin(on: one, confirmed: true)
     try second.change(.disconnected)
-    #expect(try store.status(id).autoLogin == .on)
+    #expect(try store.status(id).autoLogin == .paused)
 }
 
 // spectra-scenario: auto-login / The choice is stored / what is read as no choice
@@ -68,16 +72,17 @@ private let site = "https://login.example.org"
     let worker = try next(store, id)
     // Not allowed: nothing is sent.
     #expect(throws: VPNError.busy) { try worker.startAutoLogin(on: site) }
-    try worker.allowAutoLogin(true, on: site)
-    try worker.allowAutoLogin(true, on: site)
-    // The window shows this in its check box, also when it was changed in the same connection.
+    try worker.allowAutoLogin(on: site)
+    try worker.allowAutoLogin(on: site)
     #expect(worker.autoLoginSites == [site])
     for text in ["http://login.example.org", "https://login.example.org/x", "login.example.org"] {
-        #expect(throws: VPNError.invalidArguments) { try worker.allowAutoLogin(true, on: text) }
+        #expect(throws: VPNError.invalidArguments) { try worker.allowAutoLogin(on: text) }
     }
-    for number in 1..<AutoLogin.limit { try worker.allowAutoLogin(true, on: "https://s\(number).example.org") }
-    #expect(throws: VPNError.invalidArguments) { try worker.allowAutoLogin(true, on: "https://more.example.org") }
-    for number in 1..<AutoLogin.limit { try worker.allowAutoLogin(false, on: "https://s\(number).example.org") }
+    // The one that was confirmed first makes room.
+    for number in 1...AutoLogin.limit { try worker.allowAutoLogin(on: "https://s\(number).example.org") }
+    #expect(worker.autoLoginSites == (1...AutoLogin.limit).map { "https://s\($0).example.org" })
+    try worker.allowAutoLogin(on: site)
+    #expect(worker.autoLoginSites.count == AutoLogin.limit && worker.autoLoginSites.last == site)
     #expect(throws: VPNError.busy) { try worker.startAutoLogin(on: "https://s1.example.org") }
     try worker.startAutoLogin(on: site)
     // After the sign-in the choice cannot be changed by this connection.
@@ -95,7 +100,7 @@ private let site = "https://login.example.org"
     #expect(try store.autoLoginText(id) == "off")
     #expect(!String(decoding: try JSONEncoder().encode(try store.status(id)), as: UTF8.self).contains("auto_login"))
     let again = try next(store, id)
-    try again.allowAutoLogin(true, on: site)
+    try again.allowAutoLogin(on: site)
     try again.change(.disconnected)
     try store.remember(id, enabled: false)
     #expect(try store.autoLoginText(id) == "off")

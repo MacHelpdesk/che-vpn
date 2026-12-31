@@ -21,14 +21,14 @@ enum FillObstacle: String, CaseIterable {
         case .nothing: "這一頁看不到帳號或密碼欄。請先選擇使用密碼的驗證方式，或在網站上自行輸入。"
         case .several: "這一頁有不只一個登入表單，或有不只一個帳號或密碼欄，無法確認要填哪一個。請在網站上自行輸入。"
         case .destination: "這個登入表單不是用安全的方式送回目前的網站，所以沒有填入。請先確認網站，再自行輸入。"
-        case .filled: "密碼欄已經有內容，沒有更動。要從鑰匙圈填入時，請先清空密碼欄再按一次。"
+        case .filled: "密碼欄已經有內容，沒有更動。要自動登入時，請先清空密碼欄，再按「自動登入」。"
         case .unclear: "無法確認這一頁的欄位是登入用的帳號或密碼。請在網站上自行輸入。"
         }
     }
 }
 
 enum FillError: Error, Equatable {
-    case unsafeSite, unsupportedForm(FillObstacle), unavailable, cancelled, pageChanged, missing, otherAccount
+    case unsafeSite, unsupportedForm(FillObstacle), unavailable, cancelled, pageChanged, missing, otherAccount, notStored
     var message: String {
         switch self {
         case .unsafeSite: "請先確認登入頁使用安全的 HTTPS 連線。"
@@ -36,7 +36,8 @@ enum FillError: Error, Equatable {
         case .unavailable: "鑰匙圈無法讀取。請確認 macOS 已授權，或自行輸入。"
         case .cancelled: "已取消，未填入任何資料。"
         case .pageChanged: "登入頁已變更，請重新確認網站。"
-        case .otherAccount: "帳號欄已經有另一個帳號，沒有填入任何資料。要用鑰匙圈裡的帳號時，請先清空帳號欄再按一次。"
+        case .otherAccount: "帳號欄已經有另一個帳號，沒有填入任何資料。要用鑰匙圈裡的帳號時，請先清空帳號欄，再按「自動登入」。"
+        case .notStored: "這個網站沒有存下來，所以沒有送出帳密。請再按一次「自動登入」。"
         case .missing: "這組連線尚未儲存帳密。請先用 che-vpn keychain 指令設定。"
         }
     }
@@ -44,26 +45,14 @@ enum FillError: Error, Equatable {
 
 enum LoginFields: String, Sendable {
     case username, password, both
-    var title: String {
-        switch self {
-        case .both: "帳號與密碼"
-        case .username: "帳號"
-        case .password: "密碼"
-        }
-    }
-    /// What the window says when they are filled in.
-    var done: String {
-        switch self {
-        case .username: "已填入帳號，目前看不到密碼欄。出現密碼欄之後，可以再按一次填入密碼。"
-        case .password, .both: "已填入，請核對後自行按登入。第二步驗證請在網站完成。"
-        }
-    }
 }
 
 struct FillSite: Equatable {
     let origin: String
     /// False when the fields belong to no form: a program of the page sends them, and nothing says where.
     var statesDestination = true
+    /// The account is there, and what is asked for is something else: a code, or what follows a login that was sent.
+    var isPastAccount = false
     init(_ url: URL) throws {
         guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
             let name = url.host?.lowercased(), name.count <= 253,
@@ -75,7 +64,7 @@ struct FillSite: Equatable {
     }
 }
 
-/// Called by an explicit on-screen button, and by `SignIn` on a site for which the person allowed it with that button. No
+/// Called by `SignIn` only: when the person pressed the button of the window, or on a site that they confirmed with it. No
 /// command, URL handler or MCP method can invoke it.
 @MainActor
 enum SecureFill {
@@ -83,8 +72,8 @@ enum SecureFill {
     typealias Read = @MainActor (LoginFields) throws -> [String: String]
 
     /// Secrets are arguments, never interpolated into executable code. The isolated world only
-    /// returns a fixed outcome. Do not dispatch input events or fill OTP controls. Only with `sending` the one button that
-    /// signs in is pressed.
+    /// returns a fixed outcome. Do not dispatch input events or fill OTP controls. No button is pressed but the one that signs
+    /// in.
     private static let fillScript = #"""
         if (window !== window.top || !window.isSecureContext || location.origin !== site) return 'stop';
         // What an element says of itself. A form gives its field of that name instead when it has one.
@@ -159,7 +148,10 @@ enum SecureFill {
         const chosen=choices[0], kind=chosen.user && chosen.pass?'both':(chosen.user?'username':'password');
         if (phase==='prepare') {
             globalThis.cheVPNPending = { ...chosen, scope:nonce, href:location.href, kind };
-            return chosen.form ? kind : kind+' loose';
+            const past = kind==='username' && ((chosen.user.value && globalThis.cheVPNSent) ||
+                all.some(x=>x!==chosen.user && ['text','tel','number','password'].includes(x.type) &&
+                    reserved.test(description(x)) && visible(x)));
+            return kind + (past ? ' past' : '') + (chosen.form ? '' : ' loose');
         }
         const before = globalThis.cheVPNPending;
         if (!before || before.scope!==nonce || before.href!==location.href || before.kind!==kind ||
@@ -175,7 +167,7 @@ enum SecureFill {
         const rest = Array.from(document.querySelectorAll('input,textarea,select[required]')).filter(x=>
             (chosen.form ? x.form===chosen.form : !x.form) && x!==chosen.user && x!==chosen.pass && !x.value &&
             visible(x,true) && !['checkbox','radio','button','submit','image','reset','file'].includes(x.type));
-        if (sending && chosen.pass && !rest.length) {
+        if (chosen.pass && !rest.length) {
             const text = b => [b.value,b.innerText,b.getAttribute('aria-label'),b.title].join(' ').toLowerCase();
             const signs = b => /登入|登錄|sign[\s-]*in|log[\s-]*in/.test(text(b));
             const other = b => /忘記|註冊|申請|取消|清除|重設|切換|其他|說明|幫助|顯示|隱藏|qr|forg[eo]t|register|sign[\s-]*up|cancel|reset|clear|other|another|help|\b(show|hide|with)\b/.test(text(b));
@@ -191,27 +183,34 @@ enum SecureFill {
         const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
         if (chosen.user) set.call(chosen.user,values.username);
         if (chosen.pass) set.call(chosen.pass,values.password);
+        // Then the person sends it.
+        if (chosen.pass) globalThis.cheVPNSent = true;
         if (!send) return 'done';
         // After the answer: the press can end the page, and the answer with it.
         setTimeout(()=>send.click(),0);
         return 'sent';
         """#
 
-    /// Returns what was filled in.
-    @discardableResult
-    static func perform(_ web: WKWebView, confirm: Approval, read: Read) async throws -> LoginFields {
-        try await run(web, sending: false, confirm: confirm, read: read).fields
+    /// Whether the page has a login, or one that cannot be filled in: then the person is told why when they ask for it.
+    /// `sent`: it had a login already. Then what follows it, as a code, is none, also when the account is still there.
+    static func hasLogin(_ web: WKWebView, sent: Bool = false) async -> Bool {
+        var past = false
+        do {
+            _ = try await send(
+                web,
+                confirm: { site, _ in
+                    past = sent && site.isPastAccount
+                    return false
+                }, read: { _ in throw FillError.cancelled })
+            return false
+        } catch FillError.unsupportedForm(let obstacle) { return obstacle != .nothing } catch {
+            return error as? FillError == .cancelled && !past
+        }
     }
 
     /// Fills in the login and presses the button that signs in, when there is exactly one and nothing is left to type.
     static func send(
         _ web: WKWebView, confirm: Approval, read: Read
-    ) async throws -> (fields: LoginFields, sent: Bool) {
-        try await run(web, sending: true, confirm: confirm, read: read)
-    }
-
-    private static func run(
-        _ web: WKWebView, sending: Bool, confirm: Approval, read: Read
     ) async throws -> (fields: LoginFields, sent: Bool) {
         guard let url = web.url, web.hasOnlySecureContent, !web.isLoading else { throw FillError.unsafeSite }
         var origin = try FillSite(url)
@@ -220,7 +219,7 @@ enum SecureFill {
             guard web.url == url, !web.isLoading, web.hasOnlySecureContent else { throw FillError.pageChanged }
             let response = try await web.callAsyncJavaScript(
                 fillScript,
-                arguments: ["site": origin.origin, "phase": phase, "values": values, "nonce": nonce, "sending": sending],
+                arguments: ["site": origin.origin, "phase": phase, "values": values, "nonce": nonce],
                 in: nil, contentWorld: .defaultClient)
             return response as? String ?? "stop"
         }
@@ -228,6 +227,10 @@ enum SecureFill {
         if answer.hasSuffix(" loose") {
             origin.statesDestination = false
             answer.removeLast(" loose".count)
+        }
+        if answer.hasSuffix(" past") {
+            origin.isPastAccount = true
+            answer.removeLast(" past".count)
         }
         guard let kind = LoginFields(rawValue: answer) else {
             throw FillObstacle(rawValue: answer).map(FillError.unsupportedForm) ?? .unsafeSite
@@ -240,6 +243,19 @@ enum SecureFill {
         case "sent": return (kind, true)
         case "other": throw FillError.otherAccount
         default: throw FillError.pageChanged
+        }
+    }
+
+    /// Whether the keychain has both items. Nothing of them is read, so the person is not asked.
+    static func isStored(_ entry: Endpoint) -> Bool {
+        ["username", "password"].allSatisfy { account in
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: KeychainBroker.service(entry),
+                kSecAttrAccount as String: account,
+                kSecAttrSynchronizable as String: false,
+            ]
+            return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
         }
     }
 
