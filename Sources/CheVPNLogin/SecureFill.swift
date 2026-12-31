@@ -75,23 +75,27 @@ struct FillSite: Equatable {
     }
 }
 
-/// Called only by an explicit on-screen button. No command, URL handler or MCP method can invoke it.
+/// Called by an explicit on-screen button, and by `SignIn` on a site for which the person allowed it with that button. No
+/// command, URL handler or MCP method can invoke it.
 @MainActor
 enum SecureFill {
     typealias Approval = @MainActor (FillSite, LoginFields) async -> Bool
     typealias Read = @MainActor (LoginFields) throws -> [String: String]
 
     /// Secrets are arguments, never interpolated into executable code. The isolated world only
-    /// returns a fixed outcome. Do not dispatch input events, click, submit or fill OTP controls.
+    /// returns a fixed outcome. Do not dispatch input events or fill OTP controls. Only with `sending` the one button that
+    /// signs in is pressed.
     private static let fillScript = #"""
         if (window !== window.top || !window.isSecureContext || location.origin !== site) return 'stop';
         // What an element says of itself. A form gives its field of that name instead when it has one.
         const read = (kind,x,name) => Object.getOwnPropertyDescriptor(kind.prototype,name).get.call(x);
-        const visible = x => {
+        // `anywhere`: also when one has to scroll to it.
+        const visible = (x,anywhere) => {
             if (x.disabled || x.readOnly || x.matches(':disabled') || x.closest('[inert],[hidden],[aria-hidden="true"]')) return false;
             const rect=x.getBoundingClientRect();
-            if (rect.width < 8 || rect.height < 8 || rect.right <= 0 || rect.bottom <= 0 ||
-                rect.top >= innerHeight || rect.left >= innerWidth) return false;
+            if (rect.width < 8 || rect.height < 8) return false;
+            if (!anywhere && (rect.right <= 0 || rect.bottom <= 0 ||
+                rect.top >= innerHeight || rect.left >= innerWidth)) return false;
             for (let p=x; p; p=read(Node,p,'parentElement')) {
                 const s=getComputedStyle(p);
                 if (s.display==='none' || s.visibility!=='visible' || Number(s.opacity)<0.1) return false;
@@ -166,15 +170,49 @@ enum SecureFill {
         if (phase!=='fill') return 'stop';
         if ((chosen.user && !values.username) || (chosen.pass && !values.password)) return 'stop';
         if (chosen.user && chosen.user.value && chosen.user.value!==values.username) return 'other';
+        // Not without the password, and not when the person still has to type something, as a code.
+        let send=null;
+        const rest = Array.from(document.querySelectorAll('input,textarea,select[required]')).filter(x=>
+            (chosen.form ? x.form===chosen.form : !x.form) && x!==chosen.user && x!==chosen.pass && !x.value &&
+            visible(x,true) && !['checkbox','radio','button','submit','image','reset','file'].includes(x.type));
+        if (sending && chosen.pass && !rest.length) {
+            const text = b => [b.value,b.innerText,b.getAttribute('aria-label'),b.title].join(' ').toLowerCase();
+            const signs = b => /登入|登錄|sign[\s-]*in|log[\s-]*in/.test(text(b));
+            const other = b => /忘記|註冊|申請|取消|清除|重設|切換|其他|說明|幫助|顯示|隱藏|qr|forg[eo]t|register|sign[\s-]*up|cancel|reset|clear|other|another|help|\b(show|hide|with)\b/.test(text(b));
+            const all=Array.from(document.querySelectorAll('button,input[type=button],input[type=submit],input[type=image]'))
+                .filter(b=>visible(b,true) && !other(b) && (chosen.form ? b.form===chosen.form : !b.form));
+            const sends=chosen.form ? all.filter(b=>['submit','image'].includes(b.type) && b.formMethod!=='dialog') : [];
+            const fits=all.filter(signs), both=fits.filter(b=>sends.includes(b));
+            if (both.length===1) send=both[0];
+            // One that says 登入 and sends nothing can be about the login; beside one that sends it is not certain which.
+            else if (fits.length===1 && !sends.length) send=fits[0];
+            else if (!fits.length && sends.length===1) send=sends[0];
+        }
         const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
         if (chosen.user) set.call(chosen.user,values.username);
         if (chosen.pass) set.call(chosen.pass,values.password);
-        return 'done';
+        if (!send) return 'done';
+        // After the answer: the press can end the page, and the answer with it.
+        setTimeout(()=>send.click(),0);
+        return 'sent';
         """#
 
     /// Returns what was filled in.
     @discardableResult
     static func perform(_ web: WKWebView, confirm: Approval, read: Read) async throws -> LoginFields {
+        try await run(web, sending: false, confirm: confirm, read: read).fields
+    }
+
+    /// Fills in the login and presses the button that signs in, when there is exactly one and nothing is left to type.
+    static func send(
+        _ web: WKWebView, confirm: Approval, read: Read
+    ) async throws -> (fields: LoginFields, sent: Bool) {
+        try await run(web, sending: true, confirm: confirm, read: read)
+    }
+
+    private static func run(
+        _ web: WKWebView, sending: Bool, confirm: Approval, read: Read
+    ) async throws -> (fields: LoginFields, sent: Bool) {
         guard let url = web.url, web.hasOnlySecureContent, !web.isLoading else { throw FillError.unsafeSite }
         var origin = try FillSite(url)
         let nonce = UUID().uuidString
@@ -182,7 +220,7 @@ enum SecureFill {
             guard web.url == url, !web.isLoading, web.hasOnlySecureContent else { throw FillError.pageChanged }
             let response = try await web.callAsyncJavaScript(
                 fillScript,
-                arguments: ["site": origin.origin, "phase": phase, "values": values, "nonce": nonce],
+                arguments: ["site": origin.origin, "phase": phase, "values": values, "nonce": nonce, "sending": sending],
                 in: nil, contentWorld: .defaultClient)
             return response as? String ?? "stop"
         }
@@ -198,20 +236,15 @@ enum SecureFill {
         guard try await step("verify") == kind.rawValue else { throw FillError.pageChanged }
         let values = try read(kind)
         switch try await step("fill", values: values) {
-        case "done": return kind
+        case "done": return (kind, false)
+        case "sent": return (kind, true)
         case "other": throw FillError.otherAccount
         default: throw FillError.pageChanged
         }
     }
 
     static func readFromLoginKeychain(_ entry: Endpoint, fields: LoginFields) throws -> [String: String] {
-        switch KeychainBroker.verifiedPair(entry) {
-        case .available: break
-        case .missing: throw FillError.missing
-        default: throw FillError.unavailable
-        }
-        var values: [String: String] = [:]
-        for account in fields == .both ? ["username", "password"] : [fields.rawValue] {
+        try values(of: KeychainBroker.verifiedPair(entry), fields: fields) { account in
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: KeychainBroker.service(entry),
@@ -222,8 +255,26 @@ enum SecureFill {
             ]
             var ref: CFTypeRef?
             let code = SecItemCopyMatching(query as CFDictionary, &ref)
+            return (code, ref as? Data)
+        }
+    }
+
+    /// `inaccessible` is also what che-keychain says once the person chose 永遠允許 for this program: the item is then
+    /// not its own alone any more. The keychain decides who may read it, so it is asked.
+    static func values(
+        of state: CredentialState, fields: LoginFields, copy: (String) -> (OSStatus, Data?)
+    ) throws -> [String: String] {
+        switch state {
+        case .available, .inaccessible: break
+        case .missing: throw FillError.missing
+        case .incomplete, .unavailable, .cancelled: throw FillError.unavailable
+        }
+        var values: [String: String] = [:]
+        for account in fields == .both ? ["username", "password"] : [fields.rawValue] {
+            let (code, data) = copy(account)
             if code == errSecUserCanceled { throw FillError.cancelled }
-            guard code == errSecSuccess, let bytes = ref as? Data,
+            if code == errSecItemNotFound { throw FillError.missing }
+            guard code == errSecSuccess, let bytes = data,
                 !bytes.isEmpty, let value = String(data: bytes, encoding: .utf8)
             else { throw FillError.unavailable }
             values[account] = value

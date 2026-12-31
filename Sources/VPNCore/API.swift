@@ -311,6 +311,8 @@ struct API: Sendable {
     let keychain: KeychainBroker
     let network: Network
     let pace: Pace
+    /// Whether the person gives the commands, in a terminal.
+    let person: Bool
     /// Clears the website data of one connection. Unavailable unless the caller provides it.
     let clear: Clear
     /// Opens the add dialog on this computer. Unavailable unless the caller provides it.
@@ -322,8 +324,9 @@ struct API: Sendable {
         clear: @escaping Clear = { _, _ in throw VPNError.unavailable },
         addEntry: @escaping @Sendable () async -> AddOutcome = { .unavailable },
         network: Network = .system,
-        pace: Pace = Pace()
+        pace: Pace = Pace(), person: Bool = false
     ) {
+        self.person = person
         self.network = network
         self.pace = pace
         self.clear = clear
@@ -446,12 +449,12 @@ struct API: Sendable {
         guard let intent = op == .borrow ? .connect : Intent(rawValue: String(name.dropFirst(4))) else {
             throw VPNError.invalidArguments
         }
-        var receipt = try store.request(intent, id: id, borrowing: op == .borrow, starting: op != .borrow)
+        var receipt = try store.request(intent, id: id, borrowing: op == .borrow, starting: op != .borrow, byPerson: person)
         if op == .borrow, receipt.decision == .start || receipt.decision == .retryRequired {
             let refusal = try await refusedBesideOthers(id, receipt.status)
             try Task.checkCancellation()
             // The connection can have been opened meanwhile. Then there is nothing to start, and nothing to refuse.
-            receipt = try store.request(intent, id: id, borrowing: true, starting: refusal == nil)
+            receipt = try store.request(intent, id: id, borrowing: true, starting: refusal == nil, byPerson: person)
             if let refusal, receipt.decision == .start { return refusal }
             // After a failure nothing is started anyway. Another client on the same entry makes a retry needless.
             if let refusal, !refusal.error, receipt.decision == .retryRequired { return refusal }
@@ -620,7 +623,9 @@ struct API: Sendable {
             case .missing: "這組連線尚未儲存帳密。"
             case .incomplete: "鑰匙圈項目不完整，未覆寫現有項目。請在本機檢查。"
             case .cancelled: "已取消儲存，沒有變更 VPN 連線。"
-            case .inaccessible: "鑰匙圈項目無法驗證，已保留原有項目。"
+            case .inaccessible: write
+                ? "鑰匙圈項目無法驗證，沒有再寫入。請在本機的「鑰匙圈存取」檢查。"
+                : "無法確認鑰匙圈項目只有 che-keychain 能讀取；本人對 Che VPN 按過「永遠允許」時也是這樣。登入視窗會再向鑰匙圈讀取，可能仍可以填入。"
             case .unavailable: "無法使用 che-keychain。請確認已安裝官方簽章版本，並檢查本機權限。"
             }
         let error = state != .available && (write || state != .missing)

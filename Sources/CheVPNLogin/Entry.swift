@@ -61,6 +61,11 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private let button = NSButton(title: "取消登入", target: nil, action: nil)
     private let spinner = NSProgressIndicator()
     private let keyButton = NSButton(title: "從鑰匙圈填入", target: nil, action: nil)
+    /// An AI tool asked for the connection: nothing is sent by itself before the person presses this.
+    private let permitButton = NSButton(title: "允許這次連線", target: nil, action: nil)
+    private let signIn: SignIn
+    /// The page is being looked at or filled in.
+    private var filling = false
     private var connecting = false
     private var session: PulseSession?
     private var setup: Task<Void, Never>?
@@ -101,6 +106,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         quit: @escaping () -> Void = { NSApp.terminate(nil) }
     ) {
         self.worker = worker
+        signIn = SignIn(worker)
         self.installed = installed
         self.open = open
         self.show = show
@@ -219,8 +225,17 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         keyButton.image = NSImage(systemSymbolName: "key.fill", accessibilityDescription: nil)
         keyButton.imagePosition = .imageLeading
         keyButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        keyButton.toolTip = "先確認網站，再由你決定是否填入。程式不會送出表單。"
-        let head = NSStackView(views: [icon, location, spinner, keyButton])
+        keyButton.toolTip = "先確認網站，再由你決定是否填入。這一次由你按登入。"
+        permitButton.bezelStyle = .rounded
+        permitButton.bezelColor = .controlAccentColor
+        permitButton.target = self
+        permitButton.action = #selector(permit)
+        permitButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        permitButton.isHidden = !signIn.asks
+        if !permitButton.isHidden {
+            hint.stringValue = LoginWindow.allowFirst
+        }
+        let head = NSStackView(views: [icon, location, spinner, permitButton, keyButton])
         head.spacing = 9
         let foot = LoginWindow.foot(about: about, hint: hint, button: button)
         for view in [head, web, foot] {
@@ -256,11 +271,33 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
     }
 
+    @objc private func permit() {
+        signIn.permit()
+        permitButton.isHidden = true
+        hint.stringValue = "已允許這次連線，正在自動登入。"
+        signInByItself()
+    }
+
+    private func signInByItself() {
+        guard !filling, !connecting, !ending, signIn.isOn, !signIn.asks, let web = webView else { return }
+        filling = true
+        Task { @MainActor in
+            let outcome = await signIn.look(web)
+            filling = false
+            if !connecting, !ending, let note = outcome.note { hint.stringValue = note }
+        }
+    }
+
     @objc private func fillFromKeychain() {
         guard let web = webView, let window, !ending, !connecting, keyButton.isEnabled else { return }
         keyButton.isEnabled = false
+        // The person does it now.
+        signIn.stop()
+        permitButton.isHidden = true
         Task { @MainActor in
             defer { keyButton.isEnabled = !connecting && !ending }
+            while filling { try? await Task.sleep(for: .milliseconds(20)) }
+            var choice: (site: String, on: Bool)?
             do {
                 let filled = try await SecureFill.perform(
                     web,
@@ -276,10 +313,13 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                             "VPN 入口　" + gateway + "\n登入網站　" + site.origin
                             + "\n\n" + warning
                             + (site.statesDestination ? "" : "這一頁沒有寫明這些欄位會送到哪裡，由網頁自己的程式送出。\n\n")
-                            + "網站可以讀取填入的欄位。Che VPN 不會送出表單，也不會填入驗證碼。若 macOS 詢問鑰匙圈權限，可選擇單次允許。"
+                            + "網站可以讀取填入的欄位。這一次 Che VPN 不會送出表單，由你按登入；驗證碼也由你填。若 macOS 詢問鑰匙圈權限，可以只允許這一次。"
                         prompt.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
                         prompt.addButton(withTitle: "確認填入")
+                        let was = self.worker.autoLoginSites.contains(site.origin)
+                        SignInChoice.add(to: prompt, on: was, statesDestination: site.statesDestination)
                         let result = await prompt.beginSheetModal(for: window)
+                        choice = (site.origin, prompt.suppressionButton?.state == .on)
                         return !self.connecting && !self.ending && result == .alertSecondButtonReturn
                     },
                     read: { fields in
@@ -288,7 +328,13 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                         }
                         return try SecureFill.readFromLoginKeychain(self.worker.entry, fields: fields)
                     })
-                if !connecting && !ending { hint.stringValue = filled.done }
+                guard !connecting, !ending else { return }
+                hint.stringValue = filled.done
+                if let choice {
+                    do { try worker.allowAutoLogin(choice.on, on: choice.site) } catch {
+                        hint.stringValue += "自動登入的選擇沒有存下來。"
+                    }
+                }
             } catch {
                 if !connecting && !ending { hint.stringValue = (error as? FillError ?? .pageChanged).message }
             }
@@ -320,9 +366,10 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 elapsed: loginStart.duration(to: .now),
                 isActive: NSApp.isActive && window?.isKeyWindow == true)
         {
-            hint.stringValue = "登入仍在等待確認。請在網站完成驗證，或取消這次連線。"
+            hint.stringValue = LoginWindow.reminder(asks: signIn.asks)
             NSApp.requestUserAttention(.informationalRequest)
         }
+        if state == .authenticationRequired { signInByItself() }
         guard state != lastState else { return }
         lastState = state
         let title: String
@@ -379,7 +426,11 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private func confirmsCancelling() -> Bool {
         guard !asking else { return false }
         asking = true
-        defer { asking = false }
+        signIn.held = true
+        defer {
+            asking = false
+            signIn.held = false
+        }
         let question = NSAlert()
         question.messageText = "要取消這次登入嗎？"
         question.informativeText = "取消後不會連上 VPN。要再連線時，需要重新開始登入。"
@@ -521,8 +572,11 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 finish(.disconnected)
                 return
             }
+            // Without this the next connection would only pause.
+            try? worker.signedIn()
             signInFinished()
             keyButton.isHidden = true
+            permitButton.isHidden = true
             store.remove(self)
             web.navigationDelegate = nil
             web.stopLoading()

@@ -196,6 +196,8 @@ package struct Endpoint: Codable, Sendable {
     package var name: String?
     /// Which addresses go through the VPN. Absent for a global connection.
     package var scope: Scope?
+    /// Where the sign-in window may send the login by itself. Absent when nowhere.
+    package var autoLogin: AutoLogin?
     package var transport: VPNProtocol { selectedProtocol ?? .auto }
     package var rememberLogin: Bool { loginPreference == true }
     package var askOnFirstLogin: Bool { loginPreference == nil }
@@ -204,7 +206,7 @@ package struct Endpoint: Codable, Sendable {
     package var origin: URL { URL(string: "https://" + url.host! + (url.port.map { ":\($0)" } ?? "") + "/")! }
 
     private enum CodingKeys: String, CodingKey {
-        case key, loginPreference, name, scope, url
+        case key, loginPreference, name, scope, url, autoLogin
         case protocolCode = "selectedProtocol"
     }
 
@@ -217,6 +219,7 @@ package struct Endpoint: Codable, Sendable {
         protocolCode = try values.decodeIfPresent(String.self, forKey: .protocolCode)
         url = try values.decode(URL.self, forKey: .url)
         name = (try? values.decodeIfPresent(String.self, forKey: .name)) ?? nil
+        autoLogin = ((try? values.decodeIfPresent(AutoLogin.self, forKey: .autoLogin)) ?? nil)?.legible()
         // Any value counts, `null` as well: only a file without the key means global.
         scope = values.contains(.scope) ? try Scope(from: values.superDecoder(forKey: .scope)) : nil
     }
@@ -488,6 +491,8 @@ package struct Store: Sendable {
             let state = try snapshot(value)[index].state
             guard state == .disconnected || state == .failed else { throw VPNError.busy }
             value.endpoints[index].loginPreference = enabled
+            // Who clears the sign-in does not want the next one to happen by itself.
+            if !enabled { value.endpoints[index].autoLogin = nil }
         }
     }
 

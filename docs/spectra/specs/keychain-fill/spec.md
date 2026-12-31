@@ -8,11 +8,11 @@ What the sign-in window writes into a web page from the keychain when the person
 
 ### Requirement: The login of one page is filled in when the person asks
 
-The sign-in window SHALL fill in the account, the password or both from the keychain only after the person pressed 從鑰匙圈填入 and confirmed the site and the fields. The keychain SHALL be read after that confirmation only, and only for the fields that are filled in. The page SHALL be looked at again after the confirmation and before the filling; when it has changed, nothing is filled in.
+The sign-in window SHALL fill in the account, the password or both from the keychain only after the person pressed 從鑰匙圈填入 and confirmed the site and the fields, or by itself under the rules of the capability auto-login. The keychain SHALL be read after that confirmation only, and only for the fields that are filled in. The page SHALL be looked at again after the confirmation and before the filling; when it has changed, nothing is filled in.
 
 A login is one form of the page that is sent to the same site with POST, that can be seen, and that has at most one field for an account and one for a password. The fields that belong to no form count together as one such form: some pages send them with a program of their own. Nothing says then where they are sent, and the confirmation SHALL tell the person so. Where a form is sent SHALL be read from the form itself, also when one of its fields has the name of that property. A button of the form that sends it to another site, with GET or into another window counts as the form doing so, also a button with an image or outside the form. A button that does not send the form, or only closes a dialog, does not count. A field for a code, for a new password or for a repeated one SHALL NOT be filled in. A form with a password goes before forms that ask for an account only: those are taken only when no password field can be seen on the whole page, because one of them can be for a forgotten password. A form with a password field for a code or a new password is not one without a password, and SHALL NOT be filled in. A form without a password SHALL be taken only when its field is marked as `username` or says that it is for an account; a field that says only that it is for an e-mail address is not enough. A form whose password field is not empty SHALL NOT be filled in. `autocomplete="off"` is about what a browser does by itself and SHALL NOT keep a field from being filled in when the person asks; beside another account field, the one with that mark is not the account. An account that is typed already SHALL be kept: when it is another one, nothing is filled in.
 
-The window SHALL NOT send the form, press a button of the page or choose a way to verify.
+The window SHALL NOT choose a way to verify. It SHALL NOT send the form or press a button of the page, except by itself under the rules of the capability auto-login.
 
 When nothing is filled in, the window SHALL say which of the reasons of the Example it was, with nothing taken from the page. When only the account was filled in, it SHALL say that no password field can be seen, which is not that the page has none, and that the button can be pressed again when there is a field for the password.
 
@@ -84,3 +84,25 @@ When nothing is filled in, the window SHALL say which of the reasons of the Exam
 
 - **WHEN** the field for the account holds another account than the one of the keychain
 - **THEN** nothing is filled in, and the window says so
+
+---
+### Requirement: The keychain decides whether the login may be read
+
+Before the login is read the window SHALL ask che-keychain whether it is there. When it is missing, or when that tool cannot be used, nothing SHALL be read. When the tool cannot confirm that the item is its own alone, as after the person chose 永遠允許 for Che VPN, the window SHALL read the item and go by the answer of the keychain. The window SHALL NOT change who may read it. When several keychains of the person hold the item, the one that the system finds first is taken.
+
+#### Scenario: The keychain is asked for the login
+
+- **WHEN** the login is about to be filled in
+- **THEN** it is read or not as in the Example, and the window says why not
+
+##### Example: what it says
+
+| che-keychain says | The keychain answers | Result |
+| ----------------- | -------------------- | ------ |
+| there, and its own alone | the item | filled in |
+| cannot be confirmed as its own alone | the item | filled in |
+| either of these | the person refuses | cancelled |
+| either of these | no such item | nothing is stored |
+| either of these | anything else, or an empty item | the keychain cannot be read |
+| not there | not asked | nothing is stored |
+| only one of the two, or the tool cannot be used | not asked | the keychain cannot be read |

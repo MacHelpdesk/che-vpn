@@ -54,6 +54,14 @@ enum LoginWindow {
         window?.setContentSize(NSSize(width: 540, height: 110))
     }
 
+    /// What the window says while nothing is done before the person allowed the connection, at first and as a reminder.
+    static let allowFirst =
+        "這次連線不是你在終端機要求的，可能是 AI 工具。要自動登入請按右上方的「允許這次連線」，也可以自己在網站登入。"
+
+    static func reminder(asks: Bool) -> String {
+        asks ? allowFirst : "登入仍在等待確認。請在網站完成驗證，或取消這次連線。"
+    }
+
     static func note(remember: Bool) -> String {
         (remember ? "已啟用記住登入。" : "本次使用私密視窗。") + "請在網站完成驗證，不要把密碼或驗證碼傳給 AI。"
     }
