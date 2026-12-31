@@ -615,6 +615,43 @@ private actor Ending: PulseStream {
     #expect(asked.0 == nil && asked.1.state == .disconnected && asked.1.failure == nil)
 }
 
+/// A gateway that says nothing more after its answers. As with the real connection, giving up a read closes it, and nothing
+/// can be sent then.
+private final class Silent: PulseStream, @unchecked Sendable {
+    private let lock = NSLock()
+    private var answers: [Data]
+    private var sent = Data()
+    private var closed = false
+    private var quiet: (@Sendable () -> Void)?
+    init(_ answers: [Data]) {
+        self.answers = [
+            Data("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: IF-T/TLS 1.0\r\n\r\n".utf8),
+            Data([0, 0, 0x55, 0x97, 0, 0, 0, 2, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 2]),
+        ] + answers
+    }
+    /// Runs once, when the last answer has been read.
+    func whenQuiet(_ action: @escaping @Sendable () -> Void) { lock.withLock { quiet = action } }
+    func got(_ bytes: Data) -> Bool { lock.withLock { sent.range(of: bytes) != nil } }
+    func read() async throws -> Data {
+        if let next = lock.withLock({ answers.isEmpty ? nil : answers.removeFirst() }) { return next }
+        lock.withLock {
+            defer { quiet = nil }
+            return quiet
+        }?()
+        do { while true { try await Task.sleep(for: .seconds(60)) } } catch {
+            cancel()
+            throw PulseError.transport
+        }
+    }
+    func send(_ data: Data) async throws {
+        try lock.withLock {
+            if closed { throw PulseError.transport }
+            sent += data
+        }
+    }
+    func cancel() { lock.withLock { closed = true } }
+}
+
 /// The gateway takes the sign-in, and then says that it is done.
 private let signInAnswers = [
     Frame(
@@ -670,6 +707,24 @@ extension PulseSession {
     await session.asked()
     _ = await Tunnel.runSession(second, session: session, grant: grant) { throw PulseError.transport }
     #expect(await stream.got(gone))
+    // The gateway took the sign-in, and nothing more comes: the time is over, or the person disconnects. Giving up closes
+    // the connection, as with the real one.
+    for asked in [false, true] {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let worker = try attached(store, scope: nil)
+        let silent = Silent(signInAnswers)
+        let session = PulseSession(gateway: try Gateway(origin: "https://vpn.example.org/", path: "/"), stream: silent)
+        _ = try await session.negotiate()
+        await session.asked()
+        if asked { silent.whenQuiet { _ = try? store.request(.disconnect, id: worker.entry.id) } }
+        let event = await Tunnel.runSession(worker, session: session, grant: grant, patience: asked ? 30 : 1) {
+            throw PulseError.transport
+        }
+        #expect(silent.got(gone), "\(asked)")
+        let report = FailureAlert.record(event, worker)
+        #expect(asked ? report == nil : report?.failure == .timeout)
+    }
     // Before the gateway took the sign-in there is no session to end.
     let (third, spot) = scratch()
     defer { try? FileManager.default.removeItem(at: spot) }

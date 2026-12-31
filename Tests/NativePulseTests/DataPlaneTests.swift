@@ -231,6 +231,88 @@ private actor StuckStream: PulseStream {
     #expect(PulseSession.farewell == .seconds(1))
 }
 
+/// Answers, and then says nothing. Giving up a read closes it, as the real connection, and nothing can be sent then.
+final class LivingStream: PulseStream, @unchecked Sendable {
+    private let lock = NSLock()
+    private var answers: [Data]
+    private var frames = [Data]()
+    private var closed = false
+    init(_ answers: [Data]) { self.answers = answers }
+    var sent: [Data] { lock.withLock { frames } }
+    var isQuiet: Bool { lock.withLock { answers.isEmpty } }
+    /// The last message of a client that is done with its session.
+    var saidGoodbye: Bool { sent.contains { Array($0.prefix(12)) == [0, 0, 0x0a, 0x4c, 0, 0, 0, 0x89, 0, 0, 0, 16] } }
+    func read() async throws -> Data {
+        if let next = lock.withLock({ answers.isEmpty ? nil : answers.removeFirst() }) { return next }
+        do { while true { try await Task.sleep(for: .seconds(60)) } } catch {
+            cancel()
+            throw PulseError.transport
+        }
+    }
+    func send(_ data: Data) async throws {
+        try lock.withLock {
+            if closed { throw PulseError.transport }
+            frames.append(data)
+        }
+    }
+    func cancel() { lock.withLock { closed = true } }
+}
+
+// spectra-scenario: session-termination / This Mac gives a session up / which of them the gateway hears of
+@Test func aSessionThisMacGivesUpIsEndedAtTheGateway() async throws {
+    func online() async throws -> (PulseSession, LivingStream, TunnelPlan) {
+        let cfg = Frame(vendor: 0xa4c, type: 1, sequence: 5, payload: configuration()).encoded
+        let done = Frame(vendor: 0xa4c, type: 0x8f, sequence: 6, payload: Data([0, 0, 0, 0])).encoded
+        let stream = LivingStream([upgradeReply, versionReply, authIntro, initialInfo, issued, authSuccess, cfg, done])
+        let session = PulseSession(gateway: try fixtureGateway(), stream: stream)
+        _ = try await session.negotiate()
+        try await session.startAuthentication()
+        try await session.finishAuthentication(browserGrant: loginFixture)
+        return (session, stream, try await session.receivePlan())
+    }
+    // A recovery: the gateway takes the session back and gives settings that differ, or that cannot be read.
+    var other = configuration()
+    other[115] = 2
+    for payload in [other, configuration().prefix(40), Data([1, 2, 3])] {
+        let (session, _, plan) = try await online()
+        let again = LivingStream([
+            upgradeReply, versionReply, authIntro, initialInfo, issued, authSuccess,
+            Frame(vendor: 0xa4c, type: 1, sequence: 5, payload: Data(payload)).encoded,
+            Frame(vendor: 0xa4c, type: 0x8f, sequence: 6, payload: Data([0, 0, 0, 0])).encoded,
+        ])
+        await #expect(throws: PulseError.self) { try await session.resume(matching: plan, transport: again) }
+        #expect(again.saidGoodbye, "\(payload.count)")
+    }
+    // The person disconnects while the settings are waited for: the session that was there tells the new one.
+    let (session, _, plan) = try await online()
+    let waiting = LivingStream([upgradeReply, versionReply, authIntro, initialInfo, issued, authSuccess])
+    let attempt = Task { try await session.resume(matching: plan, transport: waiting) }
+    for _ in 0..<2000 where !waiting.isQuiet || waiting.sent.count < 6 { try await Task.sleep(for: .milliseconds(5)) }
+    await session.leave()
+    #expect(waiting.saidGoodbye)
+    attempt.cancel()
+    _ = await attempt.result
+    // The attempt is given up because of its time limit: the next one needs the session.
+    let (kept, _, wanted) = try await online()
+    let late = LivingStream([upgradeReply, versionReply, authIntro, initialInfo, issued, authSuccess])
+    let slow = Task { try await kept.resume(matching: wanted, transport: late) }
+    for _ in 0..<2000 where !late.isQuiet || late.sent.count < 6 { try await Task.sleep(for: .milliseconds(5)) }
+    slow.cancel()
+    _ = await slow.result
+    #expect(!late.saidGoodbye)
+    // The tunnel program is gone while data is transferred.
+    let (carrying, stream, settings) = try await online()
+    var pair: [Int32] = [-1, -1]
+    var ctl: [Int32] = [-1, -1]
+    try #require(socketpair(AF_UNIX, SOCK_DGRAM, 0, &pair) == 0)
+    try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ctl) == 0)
+    close(ctl[1])
+    let (device, channel) = (pair[0], ctl[0])
+    await #expect(throws: PulseError.configuration) { try await carrying.relay(device: device, channel: channel, plan: settings) }
+    for fd in pair + [channel] { close(fd) }
+    #expect(stream.saidGoodbye)
+}
+
 /// Set by relay when it starts to wait for the reader, so that a test knows the wait is on before it lets
 /// anything arrive: the order of events is then not left to scheduling.
 private final class WaitSignal: Sendable {

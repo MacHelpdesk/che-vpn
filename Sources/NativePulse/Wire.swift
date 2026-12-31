@@ -11,6 +11,15 @@ package enum PulseError: Error, Equatable, Sendable {
     /// The gateway ended the session (Juniper frame 0x93), established or still being set up. Only the numeric error type is kept:
     /// the text the gateway sends with it is never stored.
     case sessionEnded(errorType: UInt32?)
+
+    /// This Mac gives the session up although the gateway may still have it. Not when the connection is lost, or the time
+    /// for an attempt is over: the session is resumed then.
+    var givesUp: Bool {
+        switch self {
+        case .disconnected, .transport, .timeout, .certificate, .denied, .sessionEnded: false
+        default: true
+        }
+    }
 }
 
 extension Data {

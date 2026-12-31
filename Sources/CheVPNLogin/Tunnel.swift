@@ -155,10 +155,11 @@ enum Tunnel {
         }
     }
 
-    /// `leaving` runs when the person wants it to end, before `action` is cancelled: that closes the connection.
+    /// `leaving` runs when the person wants it to end, and `late` when the time is over, before `action` is cancelled: that
+    /// closes the connection.
     static func whileActive<T: Sendable>(
         _ worker: Worker, seconds: Int, leaving: @escaping @Sendable () async -> Void = {},
-        _ action: @escaping @Sendable () async throws -> T
+        late: @escaping @Sendable () async -> Void = {}, _ action: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         guard try !worker.shouldStop() else { throw CancellationError() }
         return try await withThrowingTaskGroup(of: T.self) { group in
@@ -171,7 +172,10 @@ enum Tunnel {
                         await leaving()
                         throw CancellationError()
                     }
-                    if seconds > 0 && start.duration(to: .now) >= .seconds(seconds) { throw PulseError.timeout }
+                    if seconds > 0 && start.duration(to: .now) >= .seconds(seconds) {
+                        await late()
+                        throw PulseError.timeout
+                    }
                 }
                 throw CancellationError()
             }
@@ -382,7 +386,9 @@ enum Tunnel {
                     }
                 },
                 resume: { link in
-                    let next = try await attempt(worker) { try await link.session.resumed(matching: link.plan) }
+                    let next = try await attempt(worker, leaving: { await link.session.leave() }) {
+                        try await link.session.resumed(matching: link.plan)
+                    }
                     latest.withLock { $0 = next.session }
                     return next
                 },
@@ -448,9 +454,10 @@ enum Tunnel {
     /// no answer, but for a second: the person can be signing in at the page of a wireless network, and the next attempt
     /// then finds the gateway.
     static func attempt<T: Sendable>(
-        _ worker: Worker, seconds: Int = 25, _ resume: @escaping @Sendable () async throws -> T
+        _ worker: Worker, seconds: Int = 25, leaving: @escaping @Sendable () async -> Void = {},
+        _ resume: @escaping @Sendable () async throws -> T
     ) async throws -> T {
-        try await whileActive(worker, seconds: seconds) {
+        try await whileActive(worker, seconds: seconds, leaving: leaving) {
             let end = ContinuousClock.now + .seconds(seconds - 1)
             do { return try await resume() } catch PulseError.certificate {
                 try await Task.sleep(until: end, clock: .continuous)
@@ -520,13 +527,13 @@ enum Tunnel {
     }
 
     static func runSession(
-        _ worker: Worker, session waiting: PulseSession, grant: Data, reopen: () async throws -> PulseSession
+        _ worker: Worker, session waiting: PulseSession, grant: Data, patience: Int = 30, reopen: () async throws -> PulseSession
     ) async -> TunnelEvent {
         defer { waiting.close() }
         do {
             let session = try await signedIn(worker, session: waiting, grant: grant, reopen: reopen)
             defer { session.close() }
-            let event = await signedIn(worker, session: session)
+            let event = await signedIn(worker, session: session, patience: patience)
             // Whatever it ended with: when the connection is still there, the gateway hears that nobody uses the session.
             await session.leave()
             return event
@@ -534,10 +541,11 @@ enum Tunnel {
     }
 
     /// From the sign-in the gateway took to the end.
-    private static func signedIn(_ worker: Worker, session: PulseSession) async -> TunnelEvent {
+    private static func signedIn(_ worker: Worker, session: PulseSession, patience: Int) async -> TunnelEvent {
         do {
             guard try worker.change(.connecting, phase: .tunnelSetup) else { throw CancellationError() }
-            let plan = try await whileActive(worker, seconds: 30, leaving: { await session.leave() }) {
+            let leave: @Sendable () async -> Void = { await session.leave() }
+            let plan = try await whileActive(worker, seconds: patience, leaving: leave, late: leave) {
                 try await session.receivePlan()
             }
             return await run(worker, session: session, plan: plan, authorize: connectHelper)

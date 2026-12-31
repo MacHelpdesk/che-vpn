@@ -140,6 +140,9 @@ extension PulseSession {
                 // The reader records an end-of-session frame before it raises the error, so what it has
                 // read counts whichever child finished first, and no moments are compared.
                 throw endNotice ?? dropped.error
+            } catch let error as PulseError where error.givesUp {
+                await leave()
+                throw error
             }
         }
     }
