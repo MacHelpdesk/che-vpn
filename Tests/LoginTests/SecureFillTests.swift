@@ -47,10 +47,15 @@ struct WebLoginTests {
         throw FillError.unavailable
     }
 
+    @discardableResult
+    private func fill(_ web: WKWebView, confirm: SecureFill.Approval, read: SecureFill.Read) async throws -> LoginFields {
+        try await SecureFill.send(web, confirm: confirm, read: read).fields
+    }
+
     @Test func confirmationPrecedesReadAndThereIsNoSubmitOrOTP() async throws {
         let web = try await page(example)
         var approved = false
-        try await SecureFill.perform(web) { site, fields in
+        try await fill(web) { site, fields in
             #expect(site.origin == "https://login.example.org")
             #expect(fields == .both)
             approved = true
@@ -71,7 +76,7 @@ struct WebLoginTests {
     @Test func cancelNeverReadsAnything() async throws {
         let web = try await page(example)
         await #expect(throws: FillError.cancelled) {
-            try await SecureFill.perform(
+            try await fill(
                 web, confirm: { _, _ in false },
                 read: { _ in
                     Issue.record("未同意前不能讀取")
@@ -83,7 +88,7 @@ struct WebLoginTests {
     @Test func mutationDuringConfirmationPreventsAnyKeychainRead() async throws {
         let web = try await page(example)
         await #expect(throws: FillError.pageChanged) {
-            try await SecureFill.perform(
+            try await fill(
                 web,
                 confirm: { _, _ in
                     _ = try? await web.evaluateJavaScript(
@@ -147,7 +152,7 @@ struct WebLoginTests {
         for (index, row) in rows.enumerated() {
             let web = try await page(row.0)
             await #expect(throws: FillError.unsupportedForm(row.1), "row \(index + 1)") {
-                try await SecureFill.perform(
+                try await fill(
                     web,
                     confirm: { _, _ in
                         Issue.record("表單不適合填入")
@@ -165,6 +170,19 @@ struct WebLoginTests {
         #expect(FillError.unsupportedForm(.nothing).message.contains("驗證方式"))
     }
 
+    /// Whether the person can do something about the page. Nothing is asked, read or changed for it.
+    @Test func aPageWithoutALoginNeedsNobody() async throws {
+        for (html, needed) in [
+            (example, true), (example + example, true), (example.replacingOccurrences(of: "\"post\"", with: "\"get\""), true),
+            ("<p>QR</p>", false), ("<form method='post'><input name='otp' autocomplete='one-time-code'></form>", false),
+        ] {
+            let web = try await page(html)
+            #expect(await SecureFill.hasLogin(web) == needed, "\(html)")
+            let typed = try await web.evaluateJavaScript("Array.from(document.querySelectorAll('input')).some(x=>x.value)")
+            #expect(typed as? Bool == false)
+        }
+    }
+
     // spectra-scenario: keychain-fill / The person asks for the login to be filled in / other forms beside the login
     @Test func anotherFormDoesNotHideTheLogin() async throws {
         let others = [
@@ -180,7 +198,7 @@ struct WebLoginTests {
         for other in others {
             for html in [example + other, other + example] {
                 let web = try await page(html)
-                let filled = try await SecureFill.perform(
+                let filled = try await fill(
                     web, confirm: { _, fields in fields == .both }, read: { _ in ["username": "fictional-user", "password": "synthetic"] })
                 #expect(filled == .both, "\(other)")
                 // Nothing in the other form.
@@ -192,7 +210,7 @@ struct WebLoginTests {
         // A field that is not to be filled in is left alone, and does not count as a second account.
         let web = try await page(
             "<form method='post'><input name='username' id='who'><input name='email' id='mail' autocomplete='off'><input type='password' name='password' id='pw'></form>")
-        try await SecureFill.perform(
+        try await fill(
             web, confirm: { $1 == .both }, read: { _ in ["username": "fictional-user", "password": "synthetic"] })
         #expect(try await web.evaluateJavaScript("document.getElementById('mail').value") as? String == "")
         #expect(try await web.evaluateJavaScript("document.getElementById('who').value") as? String == "fictional-user")
@@ -215,7 +233,7 @@ struct WebLoginTests {
             """)
         let values = ["username": "fictional-user", "password": "synthetic"]
         for expected in [LoginFields.username, .both] {
-            let filled = try await SecureFill.perform(
+            let filled = try await fill(
                 web,
                 confirm: { site, fields in
                     // The person is told that the page does not say where the fields are sent.
@@ -237,7 +255,7 @@ struct WebLoginTests {
             "<form method='post'><input name='username' id='who' autocomplete='off'><input type='password' name='password' id='pw' autocomplete='off'></form>",
         ] {
             let web = try await page(html)
-            let filled = try await SecureFill.perform(
+            let filled = try await fill(
                 web,
                 confirm: { site, fields in site.statesDestination && fields == .both },
                 read: { _ in ["username": "fictional-user", "password": "synthetic"] })
@@ -250,7 +268,7 @@ struct WebLoginTests {
         let web = try await page(
             example.replacingOccurrences(
                 of: "<button>", with: ["loose", "action", "method", "target", "elements", "parentElement"].map { "<input type='hidden' name='\($0)'>" }.joined() + "<button formmethod='post' formaction='/login'>"))
-        let filled = try await SecureFill.perform(
+        let filled = try await fill(
             web, confirm: { site, fields in site.statesDestination && fields == .both },
             read: { _ in ["username": "fictional-user", "password": "synthetic"] })
         #expect(filled == .both)
@@ -264,7 +282,7 @@ struct WebLoginTests {
             "<button formtarget='_SELF' formmethod='POST' formaction=''>go</button>",
         ] {
             let web = try await page(example.replacingOccurrences(of: "<button>Test</button>", with: button))
-            let filled = try await SecureFill.perform(
+            let filled = try await fill(
                 web, confirm: { _, fields in fields == .both }, read: { _ in ["username": "fictional-user", "password": "synthetic"] })
             #expect(filled == .both, "\(button)")
         }
@@ -274,9 +292,9 @@ struct WebLoginTests {
     @Test func aSecondPressDoesNotFillInAnotherForm() async throws {
         let web = try await page(example + "<form method='post' action='/forgot'><label>帳號 <input name='forgot' id='forgot'></label></form>")
         let values = ["username": "fictional-user", "password": "synthetic"]
-        #expect(try await SecureFill.perform(web, confirm: { _, _ in true }, read: { _ in values }) == .both)
+        #expect(try await fill(web, confirm: { _, _ in true }, read: { _ in values }) == .both)
         await #expect(throws: FillError.unsupportedForm(.filled)) {
-            try await SecureFill.perform(web, confirm: { _, _ in true }, read: { _ in values })
+            try await fill(web, confirm: { _, _ in true }, read: { _ in values })
         }
         #expect(try await web.evaluateJavaScript("document.getElementById('forgot').value") as? String == "")
     }
@@ -291,23 +309,20 @@ struct WebLoginTests {
               <span id="later" style="display:none"><input name="password" id="pw" type="password"></span>
             </form>
             """)
-        func fill(_ expected: LoginFields, _ values: [String: String]) async throws -> LoginFields {
-            try await SecureFill.perform(web, confirm: { $1 == expected }, read: { _ in values })
+        func press(_ expected: LoginFields, _ values: [String: String]) async throws -> LoginFields {
+            try await fill(web, confirm: { $1 == expected }, read: { _ in values })
         }
         func value(_ id: String) async throws -> String? {
             try await web.evaluateJavaScript("document.getElementById('\(id)').value") as? String
         }
-        #expect(try await fill(.username, ["username": "fictional-user"]) == .username)
+        #expect(try await press(.username, ["username": "fictional-user"]) == .username)
         #expect(try await value("who") == "fictional-user")
         #expect(try await value("pw") == "")
         _ = try await web.evaluateJavaScript("document.getElementById('later').style.display='inline';true")
-        #expect(try await fill(.both, ["username": "fictional-user", "password": "synthetic"]) == .both)
+        #expect(try await press(.both, ["username": "fictional-user", "password": "synthetic"]) == .both)
         #expect(try await value("who") == "fictional-user")
         #expect(try await value("pw") == "synthetic")
         #expect(try await web.evaluateJavaScript("window.attempts===0") as? Bool == true)
-        // What the window says then. It says what can be seen: a field can be further down, or in a frame.
-        #expect(LoginFields.username.done.contains("看不到密碼欄"))
-        #expect(LoginFields.username.done.contains("密碼欄") && !LoginFields.both.done.contains("再按一次"))
     }
 
     // spectra-scenario: keychain-fill / Another account is typed already
@@ -315,7 +330,7 @@ struct WebLoginTests {
         let web = try await page(example)
         _ = try await web.evaluateJavaScript("document.getElementById('who').value='someone-else'")
         await #expect(throws: FillError.otherAccount) {
-            try await SecureFill.perform(
+            try await fill(
                 web, confirm: { _, _ in true }, read: { _ in ["username": "fictional-user", "password": "synthetic"] })
         }
         let kept = try await web.evaluateJavaScript(
@@ -327,7 +342,7 @@ struct WebLoginTests {
     @Test func replacedInputWithIdenticalIDRequiresFreshApproval() async throws {
         let web = try await page(example)
         await #expect(throws: FillError.pageChanged) {
-            try await SecureFill.perform(
+            try await fill(
                 web,
                 confirm: { _, _ in
                     _ = try? await web.evaluateJavaScript(
@@ -348,7 +363,7 @@ struct WebLoginTests {
         ] {
             let html = "<form method='post'><input type='\(type)' name='\(name)' autocomplete='\(ac)'></form>"
             let web = try await page(html)
-            try await SecureFill.perform(
+            try await fill(
                 web,
                 confirm: { _, f in
                     #expect(f == fields)
@@ -368,7 +383,7 @@ struct WebLoginTests {
         let web = try await page(example)
         _ = try await web.evaluateJavaScript("document.getElementById('pw').value='already-filled'")
         await #expect(throws: FillError.unsupportedForm(.filled)) {
-            try await SecureFill.perform(
+            try await fill(
                 web,
                 confirm: { _, _ in
                     Issue.record("不該詢問")

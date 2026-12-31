@@ -65,15 +65,13 @@ extension Worker {
         }
     }
 
-    /// The person allowed or forbade it for a site, in the window.
-    package func allowAutoLogin(_ allowed: Bool, on site: String) throws {
+    /// The person confirmed the site in the window. That is also the answer to a login that failed before: it may be sent
+    /// once more. When there are too many sites, the one that was confirmed first is asked about again.
+    package func allowAutoLogin(on site: String) throws {
+        guard AutoLogin.isSite(site) else { throw VPNError.invalidArguments }
         try changing { entry in
-            var sites = (entry.autoLogin?.sites ?? []).filter { $0 != site }
-            if allowed {
-                guard AutoLogin.isSite(site), sites.count < AutoLogin.limit else { throw VPNError.invalidArguments }
-                sites.append(site)
-            }
-            entry.autoLogin = sites.isEmpty ? nil : AutoLogin(sites: sites, unproven: entry.autoLogin?.unproven)
+            let others = (entry.autoLogin?.sites ?? []).filter { $0 != site }
+            entry.autoLogin = AutoLogin(sites: others.suffix(AutoLogin.limit - 1) + [site])
         }
     }
 

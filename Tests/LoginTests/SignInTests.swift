@@ -61,7 +61,7 @@ private func allowed(_ store: Store, on sites: [String] = [site]) throws -> Stri
     let id = try store.add("https://vpn.example.org/").id
     try store.remember(id, enabled: true)
     let worker = try next(store, id)
-    for site in sites { try worker.allowAutoLogin(true, on: site) }
+    for site in sites { try worker.allowAutoLogin(on: site) }
     try worker.change(.disconnected)
     return id
 }
@@ -107,10 +107,6 @@ struct SignInTests {
             #expect(result.fields == .both && result.sent == !expected.isEmpty, "\(name)")
             #expect(try await sent(web) == expected, "\(name)")
             #expect(try await value(web, "pw") == "synthetic", "\(name)")
-            // The button of the window never presses anything.
-            let other = try await page(html)
-            try await SecureFill.perform(other, confirm: { _, _ in true }, read: { _ in secret })
-            #expect(try await sent(other) == "", "\(name)")
         }
     }
 
@@ -249,10 +245,6 @@ struct SignInTests {
         #expect(await signIn.look(web) == .nothing)
         #expect(try await sent(web) == "")
         #expect(try await value(web, "pw") == "")
-        // The person does it.
-        let taken = SignIn(worker, read: { _ in secret })
-        taken.stop()
-        #expect(!taken.isOn)
     }
 
     // spectra-scenario: keychain-fill / The keychain is asked for the login / what it says
@@ -282,15 +274,141 @@ struct SignInTests {
     }
 
     // spectra-scenario: auto-login / The person allows it
-    @Test func thePersonIsToldWhatTheyAllow() {
+    @Test func thePersonIsToldWhatTheyAllow() throws {
         _ = NSApplication.shared
-        for (on, states) in [(true, true), (false, true), (false, false)] {
-            let prompt = NSAlert()
-            SignInChoice.add(to: prompt, on: on, statesDestination: states)
-            #expect(prompt.showsSuppressionButton && prompt.suppressionButton?.title == SignInChoice.title)
-            #expect(prompt.suppressionButton?.state == (on ? .on : .off))
-            for word in ["自動填入並按下登入", "驗證碼仍由你填", "暫停", "允許這次連線"] { #expect(prompt.informativeText.contains(word), "\(word)") }
+        let gateway = "https://vpn.example.org"
+        for (states, same) in [(true, true), (true, false), (false, false)] {
+            var place = try FillSite(URL(string: site)!)
+            place.statesDestination = states
+            let prompt = SignInChoice.question(gateway: gateway, site: place, isGateway: same)
+            #expect(prompt.buttons.map(\.title) == ["取消", "自動登入"])
+            // It comes up while the person may be typing.
+            #expect(prompt.buttons.map(\.keyEquivalent) == ["\u{1b}", ""])
+            for word in [gateway, site, "按下登入", "不再問", "驗證碼仍由你填", "暫停"] { #expect(prompt.informativeText.contains(word), "\(word)") }
             #expect(prompt.informativeText.contains("沒有寫明帳密會送到哪裡") == !states)
+            #expect(prompt.informativeText.contains("不同的網站") == !same)
         }
+    }
+
+    // spectra-scenario: auto-login / The person allows it
+    @Test func oneConfirmationFillsInSendsAndIsRemembered() async throws {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let id = try store.add("https://vpn.example.org/").id
+        try store.remember(id, enabled: true)
+        let first = try next(store, id)
+        var reads = 0
+        func read(_ fields: LoginFields) throws -> [String: String] {
+            reads += 1
+            return secret
+        }
+        let signIn = SignIn(first, read: read)
+        let web = try await page(login)
+        // Not confirmed: nothing is read or remembered.
+        #expect(await signIn.begin(web) { _, _ in false } == .failed(.cancelled))
+        #expect(reads == 0 && first.autoLoginSites.isEmpty)
+        #expect(try await value(web, "who") == "")
+        // Confirmed.
+        #expect(await signIn.begin(web) { $0.origin == site && $1 == .both } == .sent)
+        #expect(try await sent(web) == "form " && reads == 1 && first.autoLoginSites == [site])
+        try first.signedIn()
+        try first.change(.disconnected)
+        // The next connection asks nobody.
+        #expect(await SignIn(try next(store, id), read: read).look(try await page(login)) == .sent)
+    }
+
+    // spectra-scenario: auto-login / The person allows it
+    @Test func thePasswordFollowsByItselfWhenItsFieldIsThere() async throws {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let id = try store.add("https://vpn.example.org/").id
+        let signIn = SignIn(try next(store, id), read: { fields in fields == .username ? ["username": "fictional-user"] : secret })
+        let web = try await page(
+            """
+            <form method="post" action="/login"><label>帳號 <input name="account" id="who"></label>
+            <span id="later" style="display:none"><input name="password" id="pw" type="password"></span><button>登入</button></form>
+            """)
+        #expect(await signIn.begin(web) { _, _ in true } == .account)
+        #expect(try await sent(web) == "")
+        _ = try await web.evaluateJavaScript("document.getElementById('later').style.display='inline';true")
+        #expect(await signIn.look(web) == .sent)
+    }
+
+    // spectra-scenario: auto-login / A login did not lead to a sign-in
+    @Test func thePersonCanSendItAgainOnce() async throws {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let id = try allowed(store)
+        let first = try next(store, id)
+        let signIn = SignIn(first, read: { _ in secret })
+        #expect(await signIn.look(try await page(login)) == .sent)
+        let again = try await page(login)
+        #expect(await signIn.look(again) == .paused)
+        // The person says no: it stays paused.
+        #expect(await signIn.begin(again) { _, _ in false } == .failed(.cancelled))
+        #expect(await signIn.look(again) == .nothing)
+        #expect(await signIn.begin(again) { _, _ in true } == .sent)
+        #expect(try await sent(again) == "form ")
+        // It was wrong again. It does not go on by itself, and neither does the next connection.
+        let third = try await page(login)
+        #expect(await signIn.look(third) == .paused)
+        #expect(await signIn.look(third) == .nothing)
+        #expect(try await sent(third) == "")
+        try first.change(.disconnected)
+        #expect(try store.status(id).autoLogin == .paused)
+        let second = SignIn(try next(store, id), read: { _ in secret })
+        #expect(await second.look(try await page(login)) == .paused)
+        #expect(await second.begin(try await page(login)) { _, _ in true } == .sent)
+    }
+
+    // spectra-scenario: auto-login / A page is shown
+    // spectra-scenario: auto-login / A page is shown / when the button is there
+    @Test func theButtonIsThereOnlyWhenThePersonHasToDoSomething() async throws {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let id = try store.add("https://vpn.example.org/").id
+        try store.remember(id, enabled: true)
+        let web = try await page(login)
+        let elsewhere = try await page(login, on: "https://other.example.org/login")
+        let code = try await page("<form method='post'><input name='otp'></form>", on: "https://other.example.org/code")
+        func make(_ worker: Worker, stored: Bool = true, read: @escaping SecureFill.Read = { _ in secret }) -> SignIn {
+            SignIn(worker, read: read, isStored: { stored })
+        }
+        // Not switched on. Without a stored login it could not do anything.
+        let first = try next(store, id)
+        #expect(await make(first).needsThePerson(web))
+        #expect(!(await make(first, stored: false).needsThePerson(web)))
+        #expect(!(await make(first).needsThePerson(code)))
+        try first.allowAutoLogin(on: site)
+        try first.change(.disconnected)
+        // Switched on for this site, and not for the other.
+        let second = try next(store, id)
+        let signIn = make(second)
+        #expect(!(await signIn.needsThePerson(web)))
+        #expect(await signIn.needsThePerson(elsewhere))
+        #expect(await signIn.look(web) == .sent)
+        #expect(!(await signIn.needsThePerson(web)))
+        // The site asks again: now the person has to.
+        let again = try await page(login)
+        #expect(await signIn.look(again) == .paused)
+        #expect(await signIn.needsThePerson(again))
+        try second.change(.disconnected)
+        // The next connection is paused from its beginning.
+        let third = try next(store, id)
+        #expect(await make(third).needsThePerson(again))
+        try third.signedIn()
+        let failing = make(third, read: { _ in throw FillError.unavailable })
+        #expect(!(await failing.needsThePerson(again)))
+        #expect(await failing.look(again) == .failed(.unavailable))
+        #expect(await failing.needsThePerson(again))
+        // The keychain is not asked again and again by itself after the person tried it.
+        #expect(await failing.begin(again) { _, _ in true } == .failed(.unavailable))
+        #expect(await failing.look(again) == .nothing)
+    }
+
+    @Test func aLoginThatIsNotStoredIsFoundOutWithoutReadingIt() throws {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(!SecureFill.isStored(try store.add("https://vpn.example.org/")))
     }
 }
