@@ -40,7 +40,27 @@ private func project(_ scratch: Scratch) throws -> URL {
     for item in ["Resources/CheVPN.icns", "LICENSE"] {
         try files.copyItem(at: repository.appendingPathComponent(item), to: project.appendingPathComponent(item))
     }
+    try pinned(project, ["Alpha": ["LICENSE": "The licence of Alpha"]])
     return project
+}
+
+/// Pins packages with these files, and puts their sources where SwiftPM does.
+private func pinned(_ project: URL, _ packages: [String: [String: String]]) throws {
+    let revision = String(repeating: "a", count: 40)
+    var pins: [[String: Any]] = []
+    for (name, files) in packages {
+        pins.append([
+            "identity": name.lowercased(), "location": "https://example.org/someone/\(name).git",
+            "state": ["revision": revision, "version": "1.2.3"],
+        ])
+        for (file, text) in files.merging([".git/HEAD": revision + "\n"], uniquingKeysWith: { $1 }) {
+            let target = project.appendingPathComponent(".build/checkouts/\(name)/\(file)")
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: target)
+        }
+    }
+    try JSONSerialization.data(withJSONObject: ["pins": pins, "version": 3])
+        .write(to: project.appendingPathComponent("Package.resolved"))
 }
 
 /// A layout whose three programs only leave the file `ran` behind when they are run. Signed like a release, but for this
@@ -53,7 +73,7 @@ private func markedLayout(_ scratch: Scratch, signing: Signing = .local) throws 
     try FileManager.default.removeItem(at: scratch.url.appendingPathComponent("ran"))
     return root
 }
-private func markedPrograms(_ scratch: Scratch) throws -> URL {
+private func markedPrograms(_ scratch: Scratch, for kinds: [String] = []) throws -> URL {
     let source = scratch.url.appendingPathComponent("marked.c")
     try Data(
         """
@@ -68,7 +88,7 @@ private func markedPrograms(_ scratch: Scratch) throws -> URL {
     ).write(to: source)
     let products = try scratch.directory("products")
     for program in Layout.programs.keys {
-        try Tool.run("/usr/bin/cc", ["-o", products.appendingPathComponent(program).path, source.path])
+        try Tool.run("/usr/bin/cc", kinds.flatMap { ["-arch", $0] } + ["-o", products.appendingPathComponent(program).path, source.path])
     }
     return products
 }
@@ -78,6 +98,7 @@ private func signature(_ item: URL) throws -> String {
     try Tool.run("/usr/bin/codesign", ["--display", "--verbose=4", item.path]).messages
 }
 
+// spectra-scenario: claude-code-plugin / The path of the home directory is unusual / home directories
 // spec-example: claude-code-plugin / home directories
 @Test func makeInstallRecognisesTheLinksOfTheLauncher() throws {
     // make install keeps two slashes at the start; the launcher writes one. A link written without any is not the
@@ -115,7 +136,7 @@ private func signature(_ item: URL) throws -> String {
     #expect(artifact.lastPathComponent == "che-vpn-build-" + (try Layout.digest(artifact)))
     let build = project.appendingPathComponent(".build")
     #expect(try files.destinationOfSymbolicLink(atPath: build.path + "/package") == artifact.path)
-    #expect(Set(try files.contentsOfDirectory(atPath: build.path)) == ["package", artifact.lastPathComponent])
+    #expect(Set(try files.contentsOfDirectory(atPath: build.path)) == ["checkouts", "package", artifact.lastPathComponent])
     let app = "Che VPN.app/Contents/"
     let parts = try files.subpathsOfDirectory(atPath: artifact.path).filter {
         var directory: ObjCBool = false
@@ -124,11 +145,15 @@ private func signature(_ item: URL) throws -> String {
     #expect(
         Set(parts) == [
             "che-vpn", app + "Info.plist", app + "MacOS/che-vpn-login", app + "MacOS/che-vpn-tunnel",
-            app + "Resources/CheVPN.icns", app + "Resources/LICENSE", app + "_CodeSignature/CodeResources",
+            app + "Resources/CheVPN.icns", app + "Resources/LICENSE", app + "Resources/THIRD-PARTY-NOTICES.txt",
+            app + "_CodeSignature/CodeResources",
         ])
     #expect(
         try Data(contentsOf: artifact.appendingPathComponent(app + "Resources/LICENSE"))
             == Data(contentsOf: repository.appendingPathComponent("LICENSE")))
+    #expect(
+        try String(contentsOf: artifact.appendingPathComponent(app + "Resources/THIRD-PARTY-NOTICES.txt"), encoding: .utf8)
+            == Notices.text(project: project))
     // Each under its own name, for this Mac only.
     for (item, name) in [
         ("che-vpn", Identity.cli), ("Che VPN.app", Identity.login), (app + "MacOS/che-vpn-tunnel", Identity.tunnel),
@@ -175,6 +200,7 @@ private func signature(_ item: URL) throws -> String {
     #expect(try Tool.run(command, ["--version"]).text == version)
 }
 
+// spectra-scenario: packaging / What was put together does not work / a layout that does not pass its check
 // spec-example: packaging / a layout that does not pass its check
 @Test func whatDoesNotPassTheCheckIsNotKept() throws {
     let scratch = try Scratch()
@@ -184,7 +210,7 @@ private func signature(_ item: URL) throws -> String {
     } throws: {
         ($0 as? Refusal)?.description.hasPrefix("版面檢查沒有通過：") == true
     }
-    #expect(try FileManager.default.contentsOfDirectory(atPath: project.path + "/.build").isEmpty)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: project.path + "/.build") == ["checkouts"])
 }
 
 /// Installs a directory with one file. Returns what the link of the version holds afterwards.
@@ -200,6 +226,7 @@ private func installed(_ scratch: Scratch, home: String, at place: String) throw
 // spec-example: packaging / the home directory in the links
 @Test(arguments: [
     ("H", "H"), ("/H", "/H"), ("//H", "H"), ("H/", "H"), ("H//./a", "H/a"), ("H/a/../b", "H/a/../b"),
+    ("H/./\u{301}a", "H/\u{301}a"),
     ("", nil), ("H without its first slash", nil), (".", nil), ("/", nil), ("//", nil),
 ] as [(String, String?)])
 func theHomeDirectoryIsWrittenAsTheLauncherReadsIt(given: String, written: String?) throws {
@@ -207,6 +234,7 @@ func theHomeDirectoryIsWrittenAsTheLauncherReadsIt(given: String, written: Strin
     let place = scratch.url.resolvingSymlinksInPath().path
     _ = try scratch.directory("a")
     _ = try scratch.directory("b")
+    _ = try scratch.directory("\u{301}a")
     let relative = given == "H without its first slash"
     let home = relative ? String(place.dropFirst()) : given.replacingOccurrences(of: "H", with: place)
     guard let written else {
@@ -220,6 +248,73 @@ func theHomeDirectoryIsWrittenAsTheLauncherReadsIt(given: String, written: Strin
     #expect(
         try FileManager.default.destinationOfSymbolicLink(atPath: expected + "/.local/bin/che-vpn")
             == expected + "/.local/libexec/che-vpn/che-vpn")
+}
+
+// spectra-scenario: packaging / An installation is refused on the way
+// spectra-scenario: packaging / An installation is refused on the way / what a refused installation leaves
+@Test(arguments: [
+    "the place of the command holds a file", "the copy does not pass the check", "nothing can be written where the command goes",
+])
+func aRefusedInstallationChangesNothing(reason: String) throws {
+    let scratch = try Scratch()
+    let files = FileManager.default
+    let old = try scratch.directory(".local/libexec/che-vpn-build-1111111111111111")
+    let home = scratch.url.path
+    let active = home + "/.local/libexec/che-vpn"
+    try files.createSymbolicLink(atPath: active, withDestinationPath: old.path)
+    let command = try scratch.directory(".local/bin").appendingPathComponent("che-vpn")
+    let shut = reason.contains("written")
+    if reason.contains("file") {
+        try Data("mine".utf8).write(to: command)
+    } else if !shut {
+        try files.createSymbolicLink(atPath: command.path, withDestinationPath: active + "/che-vpn")
+    }
+    let folder = command.deletingLastPathComponent().path
+    if shut { try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder) }
+    defer { try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder) }
+    let root = try scratch.directory("build/che-vpn-build-2222222222222222")
+    try Data("x".utf8).write(to: root.appendingPathComponent("che-vpn"))
+    let before = try files.subpathsOfDirectory(atPath: home + "/.local").sorted()
+    #expect(throws: (any Error).self) {
+        try Installation.install(root, home: home) { copy in
+            // Not in the place of a version yet.
+            #expect(copy.path != home + "/.local/libexec/" + root.lastPathComponent && !reason.contains("file"))
+            if !shut { throw Refusal("the check") }
+        }
+    }
+    // Only the copy of the new version can be there more. Nothing leads to it.
+    #expect(
+        try files.subpathsOfDirectory(atPath: home + "/.local").filter { !$0.contains(root.lastPathComponent) }.sorted() == before)
+    #expect(try files.destinationOfSymbolicLink(atPath: active) == old.path)
+}
+
+/// To Swift a slash and an accent after it are one character. To the launcher, and to the system, they are two.
+@Test func aSlashBeforeAnAccentIsASlash() {
+    let path = "/home/\u{301}a/\u{301}b/"
+    #expect(Array(Links.name(path).utf8) == Array("\u{301}b".utf8))
+    #expect(Array(Links.parent(path).utf8) == Array("/home/\u{301}a".utf8))
+    #expect(Array(Installation.tidy("//house/./\u{301}a//").utf8) == Array("//house/\u{301}a".utf8))
+}
+
+/// An installation that was ended by force leaves its copy. A later one removes it, and nothing else.
+@Test func theCopyOfAnInterruptedInstallationIsRemovedLater() throws {
+    let scratch = try Scratch()
+    let old = ".che-vpn-" + UUID().uuidString.lowercased()
+    for name in [old, ".che-vpn-download.1.abc", ".che-vpn-mine", "che-vpn-build-1111111111111111"] { _ = try scratch.directory(name) }
+    Installation.removeLeftovers(scratch.url.path)
+    #expect(scratch.remains(old))
+    // The copy of a layout that was built long ago is not old itself: another installation leaves it alone.
+    let source = try scratch.directory("source/che-vpn-build-2222222222222222")
+    try FileManager.default.setAttributes([.creationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: source.path)
+    try Installation.install(source, home: scratch.url.appendingPathComponent("home").path) { copy in
+        Installation.removeLeftovers(scratch.url.appendingPathComponent("home/.local/libexec").path)
+        #expect(FileManager.default.fileExists(atPath: copy.path))
+    }
+    for name in ["source", "home"] { try FileManager.default.removeItem(at: scratch.url.appendingPathComponent(name)) }
+    Installation.removeLeftovers(scratch.url.path, before: Date(timeIntervalSinceNow: 60))
+    #expect(
+        try FileManager.default.contentsOfDirectory(atPath: scratch.url.path).sorted()
+            == [".che-vpn-download.1.abc", ".che-vpn-mine", "che-vpn-build-1111111111111111"])
 }
 
 // spectra-scenario: packaging / Something is in the place of a link
@@ -330,6 +425,7 @@ func aLinkIsReplacedOnlyWhenItBelongsToAnInstallation(place: String, before: Str
 }
 
 private let archives: [([String], Bool)] = [
+    (["che-vpn", ""], false),
     (["che-vpn", "Che VPN.app/", "Che VPN.app/Contents/Info.plist", "Che VPN.app/Contents/_CodeSignature/CodeResources"], true),
     (["che-vpn"], true),
     ([], false),
@@ -344,12 +440,20 @@ private let archives: [([String], Bool)] = [
     (["che-vpn", "Che VPN.app/Contents/入口"], false),
 ]
 
+// spectra-scenario: packaging / The names in the archive are checked / names in the archive of a release
 // spec-example: packaging / names in the archive of a release
 @Test(arguments: archives)
 func onlyTheNamesTheLauncherAcceptsAreInARelease(names: [String], accepted: Bool) {
     #expect(Release.accepted(names: names) == accepted)
 }
 
+/// The lines of zipinfo as the launcher reads them: an empty one is a name, and one it does not accept.
+@Test func anEmptyNameIsAName() {
+    #expect(Release.lines("che-vpn\nChe VPN.app/\n") == ["che-vpn", "Che VPN.app/"])
+    #expect(!Release.accepted(names: Release.lines("che-vpn\n\n")) && !Release.accepted(names: Release.lines("")))
+}
+
+// spectra-scenario: packaging / The check uses the words of the launcher / what the launcher asks of a release
 // spec-example: packaging / what the launcher asks of a release
 @Test func theReleaseIsCheckedWithTheWordsOfTheLauncher() throws {
     let launcher = repository.appendingPathComponent("plugin/scripts/serve.sh").path
@@ -368,7 +472,6 @@ func onlyTheNamesTheLauncherAcceptsAreInARelease(names: [String], accepted: Bool
     for name in [Identity.cli, Identity.login, Identity.tunnel] { #expect(verify.contains(name)) }
 }
 
-// spec-example: packaging / a layout that is not complete
 // spectra-scenario: packaging / The sources are searched for the keychain / names that are searched for
 @Test func onlyTheLoginProgramUsesTheKeychain() throws {
     let sources = repository.appendingPathComponent("Sources")
@@ -388,11 +491,14 @@ func onlyTheNamesTheLauncherAcceptsAreInARelease(names: [String], accepted: Bool
     #expect(users == ["CheVPNLogin"])
 }
 
+// spectra-scenario: packaging / The layout is checked / a layout that is not complete
+// spec-example: packaging / a layout that is not complete
 @Test func aLayoutWithoutItsProgramsIsRefused() throws {
     let scratch = try Scratch()
     #expect(throws: Refusal("版面檢查沒有通過：缺少執行檔 che-vpn")) { try BundleCheck.run(scratch.url) }
 }
 
+// spectra-scenario: packaging / A release cannot be made or published / what a release is refused for
 // spec-example: packaging / what a release is refused for
 @Test func aReleaseIsRefusedBeforeItIsSignedOrPublished() throws {
     let scratch = try Scratch()
@@ -519,11 +625,27 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
     // What is sent is what was checked, whatever happens to the archive in the shared directory meanwhile.
     let shared = scratch.url.appendingPathComponent("submission.zip")
     let good = try Data(contentsOf: shared)
+    func number(_ file: URL) throws -> UInt64 {
+        try #require(try FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? UInt64)
+    }
+    /// The files the steps have for themselves at this moment.
+    func copies() throws -> [UInt64] {
+        let place = FileManager.default.temporaryDirectory
+        return try FileManager.default.contentsOfDirectory(atPath: place.path).filter { $0.hasPrefix("che-vpn-archive-") }
+            .map { place.appendingPathComponent($0 + "/submission.zip") }.compactMap { try? number($0) }
+    }
+    var checked: [UInt64] = []
     try Release.notarize(
-        work: scratch.url, profile: "none", signed: { _ in try Data("another one".utf8).write(to: shared) },
+        work: scratch.url, profile: "none",
+        signed: { _ in
+            checked = try copies()
+            try Data("another one".utf8).write(to: shared)
+        },
         submit: { sent, _ in
             let bytes = try Data(contentsOf: sent)
             #expect(bytes == good)
+            // The file itself, not another one with the same bytes.
+            #expect(checked.contains(try number(sent)))
             return Tool.Output(status: 0, out: Data("status: Accepted\n".utf8), error: Data())
         })
 }
@@ -583,6 +705,137 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
     #expect(try contents() == before)
 }
 
+// spectra-scenario: packaging / The notices are written
+// spectra-scenario: packaging / The notices are written / what the notices hold
+@Test func theNoticesHoldTheTextsOfEveryPackage() throws {
+    let scratch = try Scratch()
+    let project = try scratch.directory("project")
+    try pinned(
+        project,
+        [
+            "Beta": ["Sources/C/LICENSE": "inner", "LICENSE.txt": "The licence of Beta", "NOTICE.txt": "Names of Beta", "README": "no"],
+            "Alpha": ["Licence-MIT": "The licence of Alpha", "Sources/licenses.swift": "no", ".hidden/LICENSE": "no"],
+            "Gamma": ["LICENSES/deps/z.txt": "of z", "LICENSES/MIT.txt": "The licence of Gamma"],
+        ])
+    let own = try scratch.directory("project/Resources/notices/beta")
+    try Data("What Beta does not say".utf8).write(to: own.appendingPathComponent("part.txt"))
+    let text = try Notices.text(project: project)
+    // After the title and what the file is about.
+    let parts = text.components(separatedBy: "\n\n").dropFirst(2)
+    let line = String(repeating: "=", count: 78)
+    #expect(
+        Array(parts) == [
+            "\(line)\nalpha 1.2.3\nhttps://example.org/someone/Alpha.git", "--- Licence-MIT", "The licence of Alpha",
+            "\(line)\nbeta 1.2.3\nhttps://example.org/someone/Beta.git", "--- LICENSE.txt", "The licence of Beta",
+            "--- NOTICE.txt", "Names of Beta", "--- Sources/C/LICENSE", "inner", "--- part.txt", "What Beta does not say",
+            "\(line)\ngamma 1.2.3\nhttps://example.org/someone/Gamma.git", "--- LICENSES/MIT.txt", "The licence of Gamma",
+            "--- LICENSES/deps/z.txt", "of z\n",
+        ])
+}
+
+// spectra-scenario: packaging / The notices cannot be written
+// spectra-scenario: packaging / The notices cannot be written / what stops the packaging
+@Test(arguments: [
+    "no pins", "no sources", "another version", "no licence", "only a notice", "only the licence of code in it",
+    "only a notice among the licences", "a link in place of the licence", "a text of a package that is gone",
+])
+func withoutTheNoticesNothingIsPackaged(flaw: String) throws {
+    let scratch = try Scratch()
+    let project = try project(scratch)
+    let package = project.appendingPathComponent(".build/checkouts/Alpha")
+    switch flaw {
+    case "no pins": try FileManager.default.removeItem(at: project.appendingPathComponent("Package.resolved"))
+    case "no sources": try FileManager.default.removeItem(at: package)
+    case "another version": try Data("bbbb\n".utf8).write(to: package.appendingPathComponent(".git/HEAD"))
+    case "only a notice among the licences":
+        try FileManager.default.removeItem(at: package.appendingPathComponent("LICENSE"))
+        try FileManager.default.createDirectory(at: package.appendingPathComponent("LICENSES"), withIntermediateDirectories: true)
+        try Data("Names".utf8).write(to: package.appendingPathComponent("LICENSES/NOTICE.txt"))
+    case "no licence", "only a notice", "only the licence of code in it", "a link in place of the licence":
+        try FileManager.default.removeItem(at: package.appendingPathComponent("LICENSE"))
+        try Data("Names".utf8).write(to: package.appendingPathComponent(flaw == "no licence" ? "README" : "NOTICE.txt"))
+        if flaw.contains("code in it") {
+            try FileManager.default.createDirectory(
+                at: package.appendingPathComponent("Sources/C"), withIntermediateDirectories: true)
+            try Data("inner".utf8).write(to: package.appendingPathComponent("Sources/C/LICENSE"))
+        }
+        if flaw.contains("link") {
+            try FileManager.default.createSymbolicLink(
+                atPath: package.path + "/LICENSE", withDestinationPath: "NOTICE.txt")
+        }
+    default: _ = try scratch.directory("project/Resources/notices/beta")
+    }
+    #expect(throws: Refusal.self) {
+        try Layout.assemble(
+            project: project, products: built, into: scratch.url.appendingPathComponent("package"), signing: .local)
+    }
+    #expect(throws: Refusal.self) { try Notices.text(project: project) }
+}
+
+/// The packages this build has used: each is named, with the part of one that comes without its licence.
+@Test func theNoticesOfThisBuildAreComplete() throws {
+    let text = try Notices.text(project: repository)
+    for name in ["che-mcp-kit-swift", "swift-sdk", "swift-log", "swift-system", "yams"] {
+        #expect(text.contains("\n\(name) "), "\(name)")
+    }
+    for part in ["Copyright (c) 2016 JP Simard", "Kirill Simonov", "The SwiftLog Project", "Apache License"] {
+        #expect(text.contains(part), "\(part)")
+    }
+}
+
+// spectra-scenario: packaging / The notarization cannot be looked up yet
+// spectra-scenario: packaging / The notarization cannot be looked up yet / how long the last step waits
+// spec-example: packaging / how long the last step waits
+@Test(arguments: [(0, 0, 0, true), (6, 0, 6, true), (30, 0, 30, true), (99, 0, 30, false), (99, 90, 7, false)])
+func theLastStepWaitsForTheTicket(missing: Int, seconds: Int, waits: Int, passes: Bool) throws {
+    let scratch = try Scratch()
+    let project = try project(scratch)
+    // The whole step, with the real programs. Only the publisher, Apple and the time are stood in for.
+    let root = scratch.url.appendingPathComponent("package")
+    try Layout.assemble(project: project, products: built, into: root, signing: .local)
+    var (asked, time, steps) = (0, TimeInterval(1000), [String]())
+    func lookup(_: URL) throws {
+        asked += 1
+        time += TimeInterval(seconds)
+        if asked <= missing { throw Refusal("codesign: not notarized") }
+    }
+    var clock = Release.Clock()
+    clock.now = { time }
+    clock.sleep = {
+        time += $0
+        steps.append("\($0)")
+    }
+    clock.say = { steps.append($0.contains("codesign: not notarized") && $0.contains("15 分鐘") ? "told" : $0) }
+    func run() throws {
+        _ = try Release.finish(
+            project: project, work: scratch.url, staple: { _ in }, signed: { _ in }, notarized: lookup, clock: clock)
+    }
+    if passes { try run() } else {
+        #expect { try run() } throws: {
+            let text = ($0 as? Refusal)?.description ?? ""
+            return text.hasPrefix("等了 15 分鐘") && text.hasSuffix("codesign: not notarized")
+        }
+    }
+    // Told once, before the first wait.
+    #expect(steps == (waits == 0 ? [] : ["told"]) + Array(repeating: "30.0", count: waits) && asked == waits + 1)
+    #expect(scratch.remains("project/.build/dist/" + Release.name(try Release.version(root))) == passes)
+}
+
+// spectra-scenario: packaging / A published archive is checked while the notarization cannot be looked up
+@Test func aPublishedArchiveIsNotWaitedFor() throws {
+    let scratch = try Scratch()
+    let archive = scratch.url.appendingPathComponent("a.zip")
+    try Release.pack(try markedLayout(scratch), to: archive)
+    // Not notarized, as codesign itself says: with the lookup that the command uses.
+    let start = ContinuousClock.now
+    #expect {
+        try Release.verify(archive: archive, version: "9.8.7", signed: { _ in })
+    } throws: {
+        ($0 as? Refusal)?.description.hasPrefix("/usr/bin/codesign --verify --strict --check-notarization") == true
+    }
+    #expect(ContinuousClock.now - start < .seconds(25))
+}
+
 // spec-example: packaging / what is in the directory of the releases
 @Test func whatPassedIsPublishedWithItsOwnSum() throws {
     let scratch = try Scratch()
@@ -600,10 +853,10 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
     let others = ["che-vpn-0.0.1-macos.zip", "che-vpn-0.0.1-macos.zip.sha256"]
     for other in others { try Data("another version".utf8).write(to: output.appendingPathComponent(other)) }
     var checked = Data()
-    let made = try Release.finish(project: project, work: scratch.url, staple: { _ in }) { file, version in
+    let made = try Release.finish(project: project, work: scratch.url, staple: { _ in }, check: { file, version in
         try Release.verify(archive: file, version: version, signed: { _ in }, notarized: { _ in })
         checked = try Data(contentsOf: file)
-    }
+    })
     #expect(made.lastPathComponent == name)
     #expect(try !checked.isEmpty && Data(contentsOf: output.appendingPathComponent(name)) == checked)
     let digest = try Tool.run("/usr/bin/shasum", ["-a", "256", made.path]).text.prefix(64)
@@ -668,6 +921,7 @@ func theValuesOfTheMaintainerReachTheProgramAsTheyAre(value: String) throws {
     #expect(!scratch.remains("leaked"))
 }
 
+// spectra-scenario: packaging / A release cannot be made or published / what a release is refused for
 // spec-example: packaging / what a release is refused for
 @Test func aValueThatLooksLikeAnOptionIsAValue() throws {
     let scratch = try Scratch()
@@ -683,4 +937,47 @@ func theValuesOfTheMaintainerReachTheProgramAsTheyAre(value: String) throws {
     #expect(try sign("--products", built.path, "--identity", "--products") == found)
     // And the other way round: the programs are looked for in a directory with the name of an option.
     #expect(try sign("--products", "--identity", "--identity", "-").contains("/--identity/che-vpn"))
+}
+
+/// The permissions of a link say nothing about the program behind it.
+@Test func aLinkIsNoProgramOfTheLayout() throws {
+    let scratch = try Scratch()
+    let root = try scratch.directory("package")
+    try FileManager.default.createSymbolicLink(atPath: root.path + "/che-vpn", withDestinationPath: "/usr/bin/true")
+    #expect(throws: Refusal("版面檢查沒有通過：缺少執行檔 che-vpn")) { try BundleCheck.run(root) }
+}
+
+// spectra-scenario: packaging / A step of a release is killed
+/// What a tool that a killed step left running can still write to is not what the next one works on.
+@Test func everyStepOfAReleaseWorksInADirectoryOfItsOwn() throws {
+    let scratch = try Scratch()
+    let files = FileManager.default
+    let project = try project(scratch)
+    let work = try scratch.directory("project/.build/release-work")
+    // The first step: what an earlier one left is not used, and goes away.
+    let build = project.appendingPathComponent(".build")
+    _ = try scratch.directory("project/.build/release-work-left/package")
+    _ = try scratch.directory("project/.build/release-work/old")
+    let programs = try markedPrograms(scratch, for: ["arm64", "x86_64"])
+    var place = ""
+    let made = try Release.sign(project: project, products: programs, identity: "-") {
+        place = $0.path
+        // Nothing under the fixed name before the layout has passed.
+        #expect(!files.fileExists(atPath: work.path))
+    }
+    #expect(made.path == work.path && !place.hasPrefix(work.path + "/"))
+    #expect(try files.contentsOfDirectory(atPath: work.path).sorted() == ["package", "submission.zip"])
+    #expect(try files.contentsOfDirectory(atPath: build.path).filter { $0.hasPrefix("release-work") } == ["release-work"])
+    // The last step, twice. An earlier one was killed and left its directory.
+    _ = try scratch.directory("project/.build/release-work/finish-left/package")
+    var places = [String]()
+    for _ in 0..<2 {
+        #expect(throws: Refusal("the check")) {
+            try Release.finish(
+                project: project, work: work, staple: { places.append($0.path) }, check: { _, _ in throw Refusal("the check") })
+        }
+    }
+    #expect(Set(places).count == 2 && !places.contains(Layout.application(work.appendingPathComponent("package")).path))
+    #expect(!places.contains { $0.contains("finish-left") })
+    #expect(try files.contentsOfDirectory(atPath: work.path).sorted() == ["finish-left", "package", "submission.zip"])
 }

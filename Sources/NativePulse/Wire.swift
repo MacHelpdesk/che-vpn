@@ -6,9 +6,20 @@ package enum PulseError: Error, Equatable, Sendable {
     case loginRequired, additionalAuthentication, deviceCheck, configuration, unsupported, transport
     /// Nothing the person limited the connection to is among the addresses the gateway gives.
     case outsideScope
+    /// The gateway took the session back, and gave settings that differ in more than the address.
+    case settingsChanged
     /// The gateway ended the session (Juniper frame 0x93), established or still being set up. Only the numeric error type is kept:
     /// the text the gateway sends with it is never stored.
     case sessionEnded(errorType: UInt32?)
+
+    /// This Mac gives the session up although the gateway may still have it. Not when the connection is lost, or the time
+    /// for an attempt is over: the session can be resumed then. Not when the gateway refused or ended it either.
+    var givesUp: Bool {
+        switch self {
+        case .disconnected, .transport, .timeout, .certificate, .denied, .sessionEnded: false
+        default: true
+        }
+    }
 }
 
 extension Data {
@@ -38,6 +49,8 @@ extension Data {
 struct Frame: Equatable, Sendable {
     static let tcg: UInt32 = 0x5597
     static let juniper: UInt32 = 0xa4c
+    /// The client is done with its session (Juniper frame without a payload). Other clients of the protocol send the same.
+    static let farewell: UInt32 = 0x89
     static let limit = 1 << 20
 
     let vendor: UInt32

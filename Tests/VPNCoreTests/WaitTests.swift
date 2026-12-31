@@ -4,10 +4,6 @@ import Testing
 
 @testable import VPNCore
 
-private final class ThisBuild {}
-/// Where the programs of this build are: beside the tests that run now, whatever the configuration.
-private let products = Bundle(for: ThisBuild.self).bundleURL.deletingLastPathComponent()
-
 private func text(_ value: Value?) -> String? {
     if case .string(let s)? = value { return s }
     return nil
@@ -60,7 +56,11 @@ private func scratch() -> URL {
         (id, 0, nil, true), (id, -1, nil, true), (id, 46, nil, true), (id, 240, "connected", true), (id, 1.5, nil, true),
         (id, "30", nil, true), (id, 60, "other", true), (id, 30, "other", false), ("1", 60, nil, false),
     ]
-    for settings in ["there", "gone"] {
+    let file = try #require(
+        FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first { $0.pathExtension == "json" })
+    for settings in ["there", "unreadable", "gone"] {
+        // Reading them would then be another error.
+        if settings == "unreadable" { try Data("not settings".utf8).write(to: file) }
         // Whoever looks at the settings makes their directory first: it would be back.
         if settings == "gone" { try FileManager.default.removeItem(at: folder) }
         for (index, row) in rows.enumerated() {
@@ -89,20 +89,48 @@ private func scratch() -> URL {
     defer { try? FileManager.default.removeItem(at: folder) }
     let store = Store(directory: folder)
     let id = try store.add("https://vpn.example.org/portal").id
-    let api = API(store: store, launch: { _ in Issue.record("a wait opens nothing") })
+    let clock = Slept()
+    let api = API(store: store, launch: { _ in Issue.record("a wait opens nothing") }, pace: clock.pace)
     for seconds: Value? in [1, 45, nil] {
         var args: [String: Value] = ["profile_id": .string(id), "target": "disconnected"]
         args["timeout_seconds"] = seconds
-        // The fastest of a few: a busy computer makes one of them slow, but a wait that sleeps, for 350 milliseconds or
-        // more, is slow each time.
-        var fastest = Duration.seconds(60)
-        for _ in 0..<8 where fastest >= .milliseconds(300) {
-            let begin = ContinuousClock.now
-            let result = await api.call("vpn_wait", args)
-            fastest = min(fastest, ContinuousClock.now - begin)
-            #expect(text(result.structuredContent?.objectValue?["code"]) == "target_reached" && result.isError != true)
-        }
-        #expect(fastest < .milliseconds(300), "\(String(describing: seconds))")
+        let result = await api.call("vpn_wait", args)
+        #expect(text(result.structuredContent?.objectValue?["code"]) == "target_reached" && result.isError != true)
+        #expect(clock.naps.isEmpty, "\(String(describing: seconds))")
+    }
+}
+
+/// A clock that moves only when somebody sleeps.
+private final class Slept: @unchecked Sendable {
+    private let lock = NSLock()
+    private var list = [Duration]()
+    private let start = ContinuousClock.now
+    var naps: [Duration] { lock.withLock { list } }
+    var total: Duration { naps.reduce(.zero, +) }
+    func reset() { lock.withLock { list = [] } }
+    var pace: Pace {
+        Pace(now: { self.start + self.total }, sleep: { nap in self.lock.withLock { self.list.append(nap) } })
+    }
+}
+
+// spectra-scenario: mcp-tools / The target is not reached
+// spectra-scenario: mcp-tools / The target is not reached / how long a wait lasts
+@Test func aWaitLastsTheSecondsItWasGivenOrFifteen() async throws {
+    let folder = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = Store(directory: folder)
+    let id = try store.add("https://vpn.example.org/portal").id
+    let clock = Slept()
+    let api = API(store: store, launch: { _ in Issue.record("a wait opens nothing") }, pace: clock.pace)
+    for (seconds, expected) in [(1, 1), (45, 45), (nil, 15)] as [(Value?, Int)] {
+        clock.reset()
+        var args: [String: Value] = ["profile_id": .string(id), "target": "connected"]
+        args["timeout_seconds"] = seconds
+        let result = await api.call("vpn_wait", args)
+        #expect(text(result.structuredContent?.objectValue?["code"]) == "timeout" && result.isError != true)
+        // It looks again after each nap, so it can end one nap late.
+        #expect(clock.naps.allSatisfy { $0 == .milliseconds(350) })
+        #expect(clock.total >= .seconds(expected) && clock.total < .seconds(expected) + .milliseconds(350), "\(expected)")
     }
 }
 

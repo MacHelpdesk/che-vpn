@@ -39,8 +39,12 @@ package enum Release {
     static let plain = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
 
     package static func names(in archive: URL) throws -> [String] {
-        try Tool.run("/usr/bin/zipinfo", ["-1", archive.path], environment: plain).text
-            .split(separator: "\n").map(String.init)
+        lines(try Tool.run("/usr/bin/zipinfo", ["-1", archive.path], environment: plain).text)
+    }
+    /// Each line ends with a newline. An empty one is a name as well, and one the launcher does not accept.
+    static func lines(_ text: String) -> [String] {
+        (text.hasSuffix("\n") ? text.dropLast() : text[...])
+            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     }
 
     /// True when the directory holds only files and directories: no link, and nothing else.
@@ -83,6 +87,39 @@ package enum Release {
         for item in [root.appendingPathComponent("che-vpn"), Layout.application(root)] {
             try Tool.run("/usr/bin/codesign", ["--verify", "--strict", "--check-notarization", "-R", "=notarized", item.path])
         }
+    }
+
+    /// The same check for an archive that Apple has just accepted. The ticket of `che-vpn`, a program on its own, cannot
+    /// be attached and is looked up at Apple, where it can be missing for some minutes after the answer.
+    package static func awaitNotarized(
+        _ root: URL, every interval: TimeInterval = 30, patience: TimeInterval = 900,
+        check: (URL) throws -> Void = verifyNotarized, clock: Clock = Clock()
+    ) throws {
+        let end = clock.now() + patience
+        var told = false
+        while true {
+            do { return try check(root) } catch let refusal as Refusal {
+                let (each, most) = (Int(interval), Int(patience / 60))
+                guard clock.now() < end else {
+                    throw Refusal("等了 \(most) 分鐘，還是查不到公證。確認網路之後，可以再執行一次 make release-finish。\n" + refusal.description)
+                }
+                if !told {
+                    clock.say(
+                        "還不能確認公證：\(refusal.description.trimmingCharacters(in: .whitespacesAndNewlines))\n"
+                            + "公證剛通過時，獨立的執行檔要過幾分鐘才查得到。每 \(each) 秒再查一次，最多等 \(most) 分鐘。")
+                    told = true
+                }
+                clock.sleep(interval)
+            }
+        }
+    }
+
+    /// The time, and what is said while it passes. The tests have their own.
+    package struct Clock {
+        var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        var sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
+        var say: (String) -> Void = { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }
+        package init() {}
     }
 
     /// Hands on a copy of the archive that nothing else can reach. The bytes, not a copy of what may be a link.
@@ -132,7 +169,9 @@ package enum Release {
 
     /// Signs with the Developer ID and writes the archive that is sent to the notary service. Nothing leaves this
     /// Mac here, apart from the time stamp codesign asks Apple for.
-    package static func sign(project: URL, products: URL, identity: String, team: String = team) throws -> URL {
+    package static func sign(
+        project: URL, products: URL, identity: String, team: String = team, check: (URL) throws -> Void = BundleCheck.run
+    ) throws -> URL {
         let files = FileManager.default
         // Before anything is signed: a time stamp is not asked for programs that cannot be released.
         for program in ["che-vpn", "che-vpn-login", "che-vpn-tunnel"] {
@@ -140,16 +179,24 @@ package enum Release {
                 throw Refusal("\(program) 不是 arm64 加 x86_64 的通用執行檔。請用 make release-sign 建置。")
             }
         }
-        let work = project.appendingPathComponent(".build/release-work")
+        let build = project.appendingPathComponent(".build")
+        let work = build.appendingPathComponent("release-work")
         try? files.removeItem(at: work)
-        let root = work.appendingPathComponent("package")
-        try files.createDirectory(at: work, withIntermediateDirectories: true)
+        for left in (try? files.contentsOfDirectory(atPath: build.path)) ?? [] where left.hasPrefix("release-work-") {
+            try? files.removeItem(at: build.appendingPathComponent(left))
+        }
+        // Under a name of its own until it is complete: a codesign that a killed step left running works on another one.
+        let own = build.appendingPathComponent("release-work-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: own) }
+        let root = own.appendingPathComponent("package")
+        try files.createDirectory(at: own, withIntermediateDirectories: true)
         try Layout.assemble(project: project, products: products, into: root, signing: .developerID(identity))
-        try BundleCheck.run(root)
+        try check(root)
         // "-" signs for this Mac only, to try this step without the certificate. Such a layout is no release, and
         // both steps that follow refuse it.
         if identity != "-" { try verifySigned(root, team: team) }
-        try pack(root, to: work.appendingPathComponent("submission.zip"))
+        try pack(root, to: own.appendingPathComponent("submission.zip"))
+        try files.moveItem(at: own, to: work)
         return work
     }
 
@@ -189,18 +236,27 @@ package enum Release {
     /// Apple.
     package static func finish(
         project: URL, work: URL, staple: (URL) throws -> Void = Release.staple,
-        check: (URL, String) throws -> Void = { try verify(archive: $0, version: $1) }
+        signed: (URL) throws -> Void = { try verifySigned($0) }, notarized: (URL) throws -> Void = verifyNotarized,
+        clock: Clock = Clock(), check: ((URL, String) throws -> Void)? = nil
     ) throws -> URL {
-        let root = work.appendingPathComponent("package")
-        let version = try self.version(root)
+        let made = work.appendingPathComponent("package")
+        let version = try self.version(made)
         let output = project.appendingPathComponent(".build/dist")
         try isFree(name(version), in: output)
+        // In a directory of its own: a tool that a killed step left running writes to another one.
+        let own = work.appendingPathComponent("finish-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: own) }
+        try FileManager.default.createDirectory(at: own, withIntermediateDirectories: false)
+        let root = own.appendingPathComponent("package")
+        try FileManager.default.copyItem(at: made, to: root)
         try staple(Layout.application(root))
-        // Under a name of its own: a tool that a killed step left running writes to another one.
-        let archive = work.appendingPathComponent("unchecked-\(UUID().uuidString).zip")
-        defer { try? FileManager.default.removeItem(at: archive) }
+        let archive = own.appendingPathComponent("unchecked.zip")
         try pack(root, to: archive)
-        try check(archive, version)
+        if let check { try check(archive, version) } else {
+            try verify(
+                archive: archive, version: version, signed: signed,
+                notarized: { try awaitNotarized($0, check: notarized, clock: clock) })
+        }
         return try publish(archive, as: name(version), into: output)
     }
 

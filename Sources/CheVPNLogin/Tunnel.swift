@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import LocalChannel
 import NativePulse
+import os
 import VPNCore
 
 enum TunnelEvent: Equatable, Sendable {
@@ -27,10 +28,27 @@ enum FailureAlert {
     /// two cannot disagree. A session that was disconnected has no failure.
     static func report(_ event: TunnelEvent, transport: VPNProtocol) -> FailureReport? {
         guard case .failed(let failure, let errorType, let established, let endedBy) = event else { return nil }
+        let kept = EndOfSession(failure, endedBy: endedBy, errorType: errorType)
         return FailureReport(
-            failure: failure, gatewayErrorType: errorType, endedBy: endedBy,
-            title: title(for: failure, established: established), text: text(for: failure, endedBy: endedBy),
-            diagnostic: diagnostic(for: failure, errorType: errorType, transport: transport, endedBy: endedBy))
+            failure: failure, gatewayErrorType: kept.errorType, endedBy: kept.endedBy, title: title(established),
+            text: failure.explanation(endedBy: kept.endedBy, established: established),
+            diagnostic: diagnostic(
+                for: failure, errorType: kept.errorType, transport: transport, endedBy: kept.endedBy))
+    }
+
+    /// Records how the tunnel ended. Returns what the dialog shows, or nil when there is nothing to say.
+    static func record(_ event: TunnelEvent, _ worker: Worker) -> FailureReport? {
+        guard case .failed(_, _, let established, _) = event,
+            let report = report(event, transport: worker.entry.transport)
+        else {
+            _ = try? worker.change(.disconnected)
+            return nil
+        }
+        // A state file that cannot be written is no reason to say nothing.
+        let reported = try? worker.fail(
+            report.failure, gatewayErrorType: report.gatewayErrorType, endedBy: report.endedBy,
+            established: established)
+        return reported == false ? nil : report
     }
 
     static func diagnostic(
@@ -43,34 +61,31 @@ enum FailureAlert {
         return failure.rawValue + " · " + endedBy.rawValue + number + " · " + transport.rawValue
     }
 
-    static func text(for failure: Failure, endedBy: Failure?) -> String {
-        failure.explanation(endedBy: endedBy)
-    }
-
-    /// An established session the gateway ended had been connected: "could not be completed" would be wrong.
-    /// The same codes before the session was established (the first tunnel setup) had nothing to end.
-    static func title(for failure: Failure, established: Bool) -> String {
-        // Not `case a, b, c where established`: in Swift the `where` clause binds to the last pattern only.
-        guard established else { return "Che VPN 無法完成連線" }
-        return switch failure {
-        case .sessionTimedOut, .sessionReplaced, .sessionEnded: "Che VPN 連線已結束"
-        default: "Che VPN 無法完成連線"
-        }
+    /// A connection that had been there has ended, whatever the reason: "could not be completed" would be wrong.
+    /// Before that there was nothing to end.
+    static func title(_ established: Bool) -> String {
+        established ? "Che VPN 連線已結束" : "Che VPN 無法完成連線"
     }
 }
 
 /// What a tunnel runs on: a session that carries the traffic, and that is resumed after its transport was lost.
 protocol Carrier: Sendable {
     func carry(device: Int32, channel: Int32, plan: TunnelPlan) async throws
-    /// `plan` is what the gateway gave. It has to give the same again.
-    func resumed(matching plan: TunnelPlan) async throws -> Self
+    /// `plan` is what the gateway gave last. It has to give the same again, but for the address of this computer
+    /// and its own. What holds now is returned with the session.
+    func resumed(matching plan: TunnelPlan) async throws -> (session: Self, plan: TunnelPlan)
+    /// Tells the gateway that this Mac ends the session. It takes a moment at most, and cannot fail.
+    func leave() async
 }
 
 extension PulseSession: Carrier {
     func carry(device: Int32, channel: Int32, plan: TunnelPlan) async throws {
         try await relay(device: device, channel: channel, plan: plan)
     }
-    func resumed(matching plan: TunnelPlan) async throws -> PulseSession { try await resume(matching: plan) }
+    func resumed(matching plan: TunnelPlan) async throws -> (session: PulseSession, plan: TunnelPlan) {
+        try await resume(matching: plan)
+    }
+    func leave() async { await leave(within: Self.farewell) }
 }
 
 enum Tunnel {
@@ -87,20 +102,20 @@ enum Tunnel {
     }
 
     /// What the tunnel reports once the data transfer has ended and the network settings were restored, or
-    /// were not. An error of the data transfer belongs to a session that had been established.
+    /// were not. `established` is whether the transfer had begun: the person can stop it right before.
     /// When the settings were not restored, that is the failure: the person has to act on it. The reason
     /// the gateway ended the session, if it did, is kept next to it and not lost.
-    static func conclude(transferError: Error?, restored: Bool) -> TunnelEvent {
+    static func conclude(transferError: Error?, restored: Bool, established: Bool) -> TunnelEvent {
         guard restored else {
             guard let error = transferError, case .sessionEnded? = error as? PulseError else {
-                return .failed(.networkCleanup, established: true)
+                return .failed(.networkCleanup, established: established)
             }
             return .failed(
-                .networkCleanup, gatewayErrorType: gatewayErrorType(error), established: true,
+                .networkCleanup, gatewayErrorType: gatewayErrorType(error), established: established,
                 endedBy: failure(error))
         }
         guard let error = transferError, !(error is CancellationError) else { return .disconnected }
-        return failed(error, established: true)
+        return failed(error, established: established)
     }
 
     /// What the tunnel reports when a step before the data transfer fails: signing in, the plan request and
@@ -126,6 +141,7 @@ enum Tunnel {
         case .unsupported: return .unsupportedGateway
         case .loginRequired: return .loginExpired
         case .outsideScope: return .scopeUnavailable
+        case .settingsChanged: return .settingsChanged
         case .cancelled: return .loginCancelled
         case .disconnected, .transport: return .transportError
         case .sessionEnded(let errorType):
@@ -139,8 +155,11 @@ enum Tunnel {
         }
     }
 
+    /// `leaving` runs when the person wants it to end, and `late` when the time is over, before `action` is cancelled: that
+    /// closes the connection.
     static func whileActive<T: Sendable>(
-        _ worker: Worker, seconds: Int, _ action: @escaping @Sendable () async throws -> T
+        _ worker: Worker, seconds: Int, leaving: @escaping @Sendable () async -> Void = {},
+        late: @escaping @Sendable () async -> Void = {}, _ action: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         guard try !worker.shouldStop() else { throw CancellationError() }
         return try await withThrowingTaskGroup(of: T.self) { group in
@@ -149,8 +168,14 @@ enum Tunnel {
                 let start = ContinuousClock.now
                 while !Task.isCancelled {
                     try await Task.sleep(for: .milliseconds(350))
-                    if try worker.shouldStop() { throw CancellationError() }
-                    if seconds > 0 && start.duration(to: .now) >= .seconds(seconds) { throw PulseError.timeout }
+                    if try worker.shouldStop() {
+                        await leaving()
+                        throw CancellationError()
+                    }
+                    if seconds > 0 && start.duration(to: .now) >= .seconds(seconds) {
+                        await late()
+                        throw PulseError.timeout
+                    }
                 }
                 throw CancellationError()
             }
@@ -172,6 +197,13 @@ enum Tunnel {
         _ worker: Worker, open: @escaping @Sendable (Gateway) throws -> PulseSession
     ) async throws -> PulseSession {
         guard try worker.change(.connecting, phase: .eapStart) else { throw CancellationError() }
+        return try await awaitingSignIn(worker, open: open)
+    }
+
+    /// A new session, up to where the gateway asks for the sign-in.
+    static func awaitingSignIn(
+        _ worker: Worker, open: @escaping @Sendable (Gateway) throws -> PulseSession
+    ) async throws -> PulseSession {
         let gateway = try Gateway(
             origin: worker.entry.origin.absoluteString, path: worker.entry.url.path(percentEncoded: true))
         return try await whileActive(worker, seconds: 25) {
@@ -279,7 +311,8 @@ enum Tunnel {
     /// was seen to have succeeded. The installation was checked before the sign-in, so a tunnel program that does not
     /// arrive is a timeout.
     static func acceptHelper(
-        _ listener: Int32, owner: uid_t, program: String, patience: Duration = .seconds(15), ended: () -> Int32?
+        _ listener: Int32, owner: uid_t, program: String, patience: Duration = .seconds(15),
+        record: (StartRecord) -> Void = StartRecord.write, ended: () -> Int32?
     ) throws -> Int32 {
         var last: ContinuousClock.Instant?
         while true {
@@ -288,18 +321,25 @@ enum Tunnel {
             var item = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
             if poll(&item, 1, 50) > 0 {
                 let fd = cv_accept(listener, owner, program, 0)
-                if fd >= 0 { return fd }
+                if fd >= 0 {
+                    record(.accepted)
+                    return fd
+                }
+                record(.notAccepted)
             }
             guard let status else { continue }
             guard status == 0 else { throw Failure.notAuthorized }
             let end = last ?? .now.advanced(by: patience)
-            guard ContinuousClock.now < end else { throw Failure.timeout }
+            guard ContinuousClock.now < end else {
+                record(.missing)
+                throw Failure.timeout
+            }
             last = end
         }
     }
 
     private static func configure(_ channel: Int32, plan: AppliedPlan) throws -> Int32 {
-        var timeout = timeval(tv_sec: 60, tv_usec: 0)
+        var timeout = timeval(tv_sec: Int(NetworkControl.patience.components.seconds), tv_usec: 0)
         guard setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0
         else {
             throw Failure.helperUnavailable
@@ -319,38 +359,64 @@ enum Tunnel {
     }
 
     private static func transfer(
-        _ worker: Worker, initial: some Carrier, plan: TunnelPlan, device: Int32,
-        channel: Int32
+        _ worker: Worker, initial: some Carrier, plan: TunnelPlan, scope: [ClosedRange<UInt32>]?, device: Int32,
+        channel: Int32, online: @escaping @Sendable () async throws -> Void, began: () -> Void
     ) async throws {
-        try await keep(
-            initial, channel: channel,
-            change: { try worker.change($0) },
-            relay: { link in
-                try await whileActive(worker, seconds: 0) {
-                    try await link.carry(device: device, channel: channel, plan: plan)
-                }
-            },
-            resume: { link, delay in
-                try await whileActive(worker, seconds: delay + 25) {
-                    try await Task.sleep(for: .seconds(delay))
-                    return try await link.resumed(matching: plan)
-                }
-            })
+        let latest = OSAllocatedUnfairLock(initialState: initial)
+        do {
+            // A session and the settings it came with stay together: a resumed one can have another address.
+            try await keep(
+                (session: initial, plan: plan), channel: channel,
+                change: { state in
+                    let changed = try worker.change(state)
+                    if changed && state == .connected { began() }
+                    return changed
+                },
+                relay: { link in
+                    try await whileActive(worker, seconds: 0, leaving: { await link.session.leave() }) {
+                        try await link.session.carry(device: device, channel: channel, plan: link.plan)
+                    }
+                },
+                pause: { delay in
+                    try await whileActive(worker, seconds: 0) {
+                        try await online()
+                        try await Task.sleep(for: .seconds(delay))
+                        // It can be gone again.
+                        try await online()
+                    }
+                },
+                resume: { link in
+                    let next = try await attempt(worker, leaving: { await link.session.leave() }) {
+                        try await link.session.resumed(matching: link.plan)
+                    }
+                    latest.withLock { $0 = next.session }
+                    return next
+                },
+                restore: { link in NetworkControl.restore(channel, try link.plan.applied(to: scope)) })
+        } catch {
+            // A resumed session that is not used after all is still there. One whose connection is gone hears nothing.
+            await latest.withLock { $0 }.leave()
+            throw error
+        }
     }
 
     /// Transfers until the session ends, and resumes it when only its transport was lost.
     /// While there is no transport, the routes and the DNS of the tunnel lead nowhere: they are withdrawn before the
     /// first attempt, so that the computer keeps its network, and the name of the gateway can be looked up. They come
-    /// back when the session is resumed.
+    /// back when the session is resumed: `restore` asks for those of the resumed one, and says whether they are there.
     /// Three attempts for each loss. A transport that is lost again within two minutes goes on counting, so that
     /// one that keeps failing comes to an end: when nothing is sent, a loss is noticed only after about one minute.
+    /// `pause` returns when it is time for the next attempt and the computer has a network. An attempt without one could
+    /// only fail, so none is spent.
     static func keep<Link>(
         _ initial: Link,
         channel: Int32,
         now: () -> ContinuousClock.Instant = { .now },
         change: (VPNState) throws -> Bool,
         relay: (Link) async throws -> Void,
-        resume: (Link, Int) async throws -> Link
+        pause: (Int) async throws -> Void,
+        resume: (Link) async throws -> Link,
+        restore: (Link) throws -> Bool
     ) async throws {
         var active = initial
         var attempts = 0
@@ -364,16 +430,38 @@ enum Tunnel {
                 if start.duration(to: now()) >= .seconds(120) { attempts = 0 }
                 guard try change(.reconnecting) else { throw CancellationError() }
                 guard NetworkControl.withdraw(channel) else { throw Failure.configurationFailed }
+                var last = PulseError.transport
                 while true {
-                    guard attempts < 3 else { throw PulseError.transport }
-                    let delay = [2, 5, 15][attempts]
+                    guard attempts < 3 else { throw last }
+                    try await pause([2, 5, 15][attempts])
                     attempts += 1
                     do {
-                        active = try await resume(active, delay)
+                        active = try await resume(active)
                         break
-                    } catch let failure as PulseError where lostTransport(failure) { continue }
+                    } catch let failure as PulseError where lostTransport(failure) {
+                        last = .transport
+                    } catch PulseError.certificate {
+                        // The sign-in page of a wireless network can answer in place of the gateway. Nothing was sent.
+                        last = .certificate
+                    }
                 }
-                guard NetworkControl.restore(channel) else { throw Failure.configurationFailed }
+                guard try restore(active) else { throw Failure.configurationFailed }
+            }
+        }
+    }
+
+    /// One attempt to resume the session. One that meets a certificate that is not accepted takes as long as one that gets
+    /// no answer, but for a second: the person can be signing in at the page of a wireless network, and the next attempt
+    /// then finds the gateway.
+    static func attempt<T: Sendable>(
+        _ worker: Worker, seconds: Int = 25, leaving: @escaping @Sendable () async -> Void = {},
+        _ resume: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try await whileActive(worker, seconds: seconds, leaving: leaving) {
+            let end = ContinuousClock.now + .seconds(seconds - 1)
+            do { return try await resume() } catch PulseError.certificate {
+                try await Task.sleep(until: end, clock: .continuous)
+                throw PulseError.certificate
             }
         }
     }
@@ -386,32 +474,80 @@ enum Tunnel {
     /// From the settings the gateway gave to the end of the session. `authorize` asks the person to allow the tunnel
     /// program and gives the channel to it.
     static func run(
-        _ worker: Worker, session: some Carrier, plan: TunnelPlan, authorize: () throws -> Int32
+        _ worker: Worker, session: some Carrier, plan: TunnelPlan,
+        online: @escaping @Sendable () async throws -> Void = { try await NetworkPresence.wait() },
+        authorize: () throws -> Int32
     ) async -> TunnelEvent {
         do {
             // Before the authorization: nobody is asked to allow a tunnel that would carry nothing.
-            let applied = try plan.applied(to: worker.entry.reach())
+            let scope = try worker.entry.reach()
+            let applied = try plan.applied(to: scope)
             guard try worker.change(.connecting, phase: .systemApproval) else { throw CancellationError() }
             let channel = try authorize()
             defer { close(channel) }
             guard try worker.change(.connecting, phase: .tunnel) else { throw CancellationError() }
             let device = try configure(channel, plan: applied)
             var transferError: Error?
+            var established = false
             do {
-                try await transfer(worker, initial: session, plan: plan, device: device, channel: channel)
+                try await transfer(
+                    worker, initial: session, plan: plan, scope: scope, device: device, channel: channel,
+                    online: online, began: { established = true })
             } catch { transferError = error }
-            return conclude(transferError: transferError, restored: shutdownLink(channel, device: device))
+            return conclude(
+                transferError: transferError, restored: shutdownLink(channel, device: device),
+                established: established)
         } catch { return abandon(setupError: error) }
     }
 
-    static func runSession(_ worker: Worker, session: PulseSession, grant: Data) async -> TunnelEvent {
-        defer { session.close() }
-        do {
+    /// Hands the sign-in to the session that waits for it. A gateway can close a session that waits for some minutes,
+    /// and that shows only now: then `reopen` makes another one, once, which gets the same sign-in. Not when the gateway
+    /// has answered it: what is lost after that is not the wait.
+    static func signedIn(
+        _ worker: Worker, session: PulseSession, grant: Data, reopen: () async throws -> PulseSession
+    ) async throws -> PulseSession {
+        func handOver(to session: PulseSession) async throws {
             try await whileActive(worker, seconds: 30) {
                 try await session.finishAuthentication(browserGrant: grant)
             }
+        }
+        do {
+            try await handOver(to: session)
+            return session
+        } catch let error as PulseError where lostTransport(error) {
+            session.close()
+            guard await !session.grantAnswered else { throw error }
+            let fresh = try await reopen()
+            do { try await handOver(to: fresh) } catch {
+                fresh.close()
+                throw error
+            }
+            return fresh
+        }
+    }
+
+    static func runSession(
+        _ worker: Worker, session waiting: PulseSession, grant: Data, patience: Int = 30, reopen: () async throws -> PulseSession
+    ) async -> TunnelEvent {
+        defer { waiting.close() }
+        do {
+            let session = try await signedIn(worker, session: waiting, grant: grant, reopen: reopen)
+            defer { session.close() }
+            let event = await signedIn(worker, session: session, patience: patience)
+            // Whatever it ended with: when the connection is still there, the gateway hears that nobody uses the session.
+            await session.leave()
+            return event
+        } catch { return abandon(setupError: error) }
+    }
+
+    /// From the sign-in the gateway took to the end.
+    private static func signedIn(_ worker: Worker, session: PulseSession, patience: Int) async -> TunnelEvent {
+        do {
             guard try worker.change(.connecting, phase: .tunnelSetup) else { throw CancellationError() }
-            let plan = try await whileActive(worker, seconds: 30) { try await session.receivePlan() }
+            let leave: @Sendable () async -> Void = { await session.leave() }
+            let plan = try await whileActive(worker, seconds: patience, leaving: leave, late: leave) {
+                try await session.receivePlan()
+            }
             return await run(worker, session: session, plan: plan, authorize: connectHelper)
         } catch { return abandon(setupError: error) }
     }

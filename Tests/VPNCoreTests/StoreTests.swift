@@ -195,8 +195,11 @@ private func stateFile(
             #expect(status.gatewayErrorType == reported)
         }
     }
-    // The generic code tells the person what to do, and is not the message of a refused sign-in.
-    #expect(Failure.unrecognized.message.contains("重新啟動"))
+    // The generic code tells the person what to do, and is not the message of a refused sign-in. It does not say which
+    // of the versions is the newer one: it cannot know.
+    let message = Failure.unrecognized.message
+    #expect(message.contains("重新啟動") && message.contains("另一個版本"))
+    for word in ["較新", "較舊", "新版", "舊版"] { #expect(!message.contains(word)) }
     #expect(Failure.unrecognized.message != Failure.gatewayDenied.message)
 }
 
@@ -233,6 +236,28 @@ private func stateFile(
     }
 }
 
+// spectra-scenario: stored-state / A failure that was read is given back
+// spectra-scenario: stored-state / A failure that was read is given back / the generic code is not stored
+@Test func theGenericCodeIsNeverStored() throws {
+    try temporaryStore { store in
+        let item = try stateFile(store, failure: "codeFromANewerVersion", errorType: nil)
+        try store.update { value in
+            let read = value.session?.failure
+            value.session?.failure = read
+            value.session?.state = .connecting
+        }
+        #expect(try store.read().session?.failureCode == "codeFromANewerVersion")
+        let made = Session(id: item.id, run: UUID(), created: Date(), state: .failed, failure: .unrecognized)
+        #expect(made.failureCode == nil)
+        // Any other code, and none, is stored as before.
+        var session = try #require(try store.read().session)
+        session.failure = .timeout
+        #expect(session.failureCode == "timeout")
+        session.failure = nil
+        #expect(session.failureCode == nil)
+    }
+}
+
 // spectra-scenario: stored-state / The state file holds a failure code this version does not know / status as it is sent
 // spec-example: stored-state / status as it is sent
 @Test func statusOfAnUnknownFailureCodeIsSentWithoutAGatewayErrorType() throws {
@@ -244,5 +269,129 @@ private func stateFile(
         #expect(fields["next_action"] as? String == "review_failure")
         #expect(fields["gateway_error_type"] == nil)
         #expect(fields.keys.contains("gateway_error_type") == false)
+    }
+}
+
+// spectra-scenario: stored-state / Two requests ask at the same time whether the sign-in program runs
+// spectra-scenario: stored-state / Two requests ask at the same time whether the sign-in program runs / who holds the lock
+@Test func askingWhetherTheSignInProgramRunsDoesNotAnswerItself() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = Store(directory: folder)
+    let id = try store.add("https://one.example.org").id
+    let run = try #require(try store.request(.connect, id: id).launch)
+    var worker: Worker? = try store.attach(run)
+    let lock = folder.appendingPathComponent("worker.lock")
+    func answers() async throws -> Set<VPNState> {
+        // Not through `status`: reading the file takes turns, and the question comes after it.
+        let read = try store.read()
+        return try await withThrowingTaskGroup(of: Set<VPNState>.self) { group in
+            for _ in 0..<8 {
+                group.addTask { Set(try (0..<2000).map { _ in try store.snapshot(read)[0].state }) }
+            }
+            return try await group.reduce(into: Set()) { $0.formUnion($1) }
+        }
+    }
+    #expect(try Lease.isHeld(lock))
+    #expect(try await answers() == [.authenticationRequired])
+    // The program is gone without a word.
+    worker = nil
+    #expect(worker == nil)
+    #expect(try !Lease.isHeld(lock))
+    #expect(try await answers() == [.failed])
+    #expect(try store.status(id).failure == .workerStopped)
+    // The program gets its lock at every moment, also while the others ask.
+    let read = try store.read()
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        group.addTask { for _ in 0..<2000 { try Lease(lock, wait: false).release() } }
+        for _ in 0..<8 { group.addTask { for _ in 0..<2000 { _ = try store.snapshot(read) } } }
+        try await group.waitForAll()
+    }
+}
+
+/// A state file in which `key` of the session, or of the first connection, has the text `value`.
+private func planted(_ store: Store, _ key: String, _ value: String) throws -> Endpoint {
+    let item = try store.add("https://one.example.org")
+    try store.setProtocol(item.id, to: .pulse)
+    try store.update {
+        $0.session = Session(
+            id: item.id, run: UUID(), created: Date(), attached: true, state: .connected, phase: .online, transport: .pulse)
+    }
+    let file = store.directory.appendingPathComponent("state.json")
+    let known = ["state": "connected", "phase": "online", "transport": "pulse", "selectedProtocol": "pulse"]
+    let old = "\"\(key)\":\"\(try #require(known[key]))\""
+    let text = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+    try #require(text.contains(old))
+    try Data(text.replacingOccurrences(of: old, with: "\"\(key)\":\"\(value)\"").utf8).write(to: file)
+    return item
+}
+
+// spectra-scenario: stored-state / The state file holds another value this version does not know
+// spectra-scenario: stored-state / The state file holds another value this version does not know / values of a newer version
+@Test func otherValuesOfAnotherVersionAreReadAndKept() throws {
+    let rows: [(String, VPNState, Phase, VPNProtocol)] = [
+        ("state", .unknown, .online, .pulse), ("phase", .connected, .unknown, .pulse),
+        ("transport", .connected, .online, .pulse), ("selectedProtocol", .connected, .online, .pulse),
+    ]
+    for (key, state, phase, transport) in rows {
+        try temporaryStore { store in
+            let item = try planted(store, key, "fromANewerVersion")
+            // The program that runs the connection is there.
+            let running = try Lease(store.directory.appendingPathComponent("worker.lock"), wait: false)
+            let status = try withExtendedLifetime(running) { try store.status(item.id) }
+            #expect(status.state == state && status.phase == phase && status.transport == transport, "\(key)")
+            if key == "selectedProtocol" { #expect(try store.read().endpoints[0].transport == .auto) }
+            // A write keeps the text, whatever it is about.
+            _ = try store.add("https://two.example.org")
+            let file = store.directory.appendingPathComponent("state.json")
+            let text = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+            #expect(text.contains("\"\(key)\":\"fromANewerVersion\""), "\(key)")
+            #expect(try store.read().endpoints.count == 2)
+        }
+    }
+}
+
+// spectra-scenario: stored-state / The state file holds another value this version does not know
+@Test func aConnectionInAStateOfAnotherVersionIsNotTouched() throws {
+    try temporaryStore { store in
+        let item = try planted(store, "state", "fromANewerVersion")
+        let running = try Lease(store.directory.appendingPathComponent("worker.lock"), wait: false)
+        let borrow = Loan.identifier()
+        try store.update {
+            var loan = Loan(opened: true)
+            loan.ids.append(borrow)
+            $0.session?.loan = loan
+        }
+        try withExtendedLifetime(running) {
+            for intent in [Intent.connect, .reconnect, .disconnect] {
+                #expect(throws: VPNError.unavailable) { try store.request(intent, id: item.id) }
+            }
+            #expect(throws: VPNError.unavailable) { try store.giveBack(borrow) }
+        }
+        #expect(try store.read().session?.stateCode == "fromANewerVersion")
+        #expect(try store.read().session?.loan?.ids == [borrow])
+    }
+}
+
+// spectra-scenario: stored-state / The program of an unknown state is gone
+@Test func anUnknownStateWithoutItsProgramIsAFailure() throws {
+    try temporaryStore { store in
+        let item = try planted(store, "state", "fromANewerVersion")
+        let status = try store.status(item.id)
+        #expect(status.state == .failed && status.failure == .workerStopped)
+        #expect(try store.request(.reconnect, id: item.id).decision == .start)
+    }
+}
+
+// spectra-scenario: connection-scope / A write would make the file too large
+@Test func valuesOfAnyLengthDoNotKeepTheFileFull() throws {
+    for key in ["state", "phase", "transport", "selectedProtocol"] {
+        try temporaryStore { store in
+            _ = try planted(store, key, String(repeating: "x", count: Store.largest - 600))
+            for n in 1...6 { _ = try store.add("https://more\(n).example.org/a/long/enough/path/to/fill/the/rest") }
+            #expect(try store.read().endpoints.count == 7, "\(key)")
+            let file = store.directory.appendingPathComponent("state.json")
+            #expect(try Data(contentsOf: file).count < 5000, "\(key)")
+        }
     }
 }

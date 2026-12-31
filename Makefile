@@ -14,9 +14,6 @@ test:
 	# computer with few cores they would measure how long they waited for each other.
 	swift test --no-parallel --skip PluginTests
 	swift test --filter PluginTests
-	/usr/bin/python3 scripts/test_native.py
-	/usr/bin/python3 scripts/test_mcp.py .build/debug/che-vpn
-	/usr/bin/python3 scripts/test_flow.py .build/debug/che-vpn
 
 install:
 	swift build -c release

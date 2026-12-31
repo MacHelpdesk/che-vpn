@@ -8,7 +8,7 @@ The tools the che-vpn MCP server offers to an AI client: their names, the argume
 
 ### Requirement: The six management tools state what they change
 
-The six tools added for managing connections SHALL carry the hints of the Example. `vpn_remove` and `vpn_forget` SHALL be marked destructive; `vpn_preference` SHALL be marked read-only; none of the six SHALL be marked as reaching outside this computer.
+The six tools added for managing connections SHALL carry the hints of the Example. The hint for destructive is no only for a tool that adds something and replaces nothing, as the protocol defines it: `vpn_remove`, `vpn_forget`, `vpn_remember` and `vpn_protocol` SHALL be marked destructive; `vpn_preference` SHALL be marked read-only; none of the six SHALL be marked as reaching outside this computer.
 
 #### Scenario: A client reads the hints of a management tool
 
@@ -22,9 +22,9 @@ The six tools added for managing connections SHALL carry the hints of the Exampl
 | `vpn_add` | no | no | no | no |
 | `vpn_remove` | no | yes | no | no |
 | `vpn_forget` | no | yes | yes | no |
-| `vpn_remember` | no | no | yes | no |
+| `vpn_remember` | no | yes | yes | no |
 | `vpn_preference` | yes | no | yes | no |
-| `vpn_protocol` | no | no | yes | no |
+| `vpn_protocol` | no | yes | yes | no |
 
 ---
 ### Requirement: Adding a connection takes the address from the person on this computer
@@ -489,9 +489,9 @@ A lock that keeps two actions apart SHALL be free for the next action at the mom
 ---
 ### Requirement: The rename tool sets or clears the name of a connection
 
-`vpn_rename` SHALL set the name of the connection `profile_id` to `name` under the rules of a name of the capability stored-state, and SHALL clear the name when `name` is empty or white space only. It SHALL be allowed in every state of the connection, also while the connection is connecting or connected, and SHALL NOT change the session, the protocol or the sign-in preference. The reply SHALL have the code of the Example and, when the name was set or cleared, the status of that connection as it was written by that same change, not as it is read afterwards. The message of the reply SHALL NOT contain the name: the name is carried only by the `name` key of the status. A refused name SHALL be answered with the error code `invalidName`, the message SHALL state the rules of a name, and nothing SHALL be changed. The description of the tool SHALL say that a name must not hold an address, an account name or a password.
+`vpn_rename` SHALL set the name of the connection `profile_id` to `name` under the rules of a name of the capability stored-state, and SHALL clear the name when `name` is empty or white space only. It SHALL be allowed in every state of the connection, also while the connection is connecting or connected, and SHALL NOT change the session, the protocol or the sign-in preference. The reply SHALL have the code of the Example and, when the name was set or cleared, the status of that connection as it was written by that same change, not as it is read afterwards. The message of the reply SHALL be the same whatever name was sent: the name is carried only by the `name` key of the status. When the connection showed another name before, the reply SHALL carry that one as `previous_name`, so that a changed or swapped name can be seen; otherwise the key is absent. The description of the tool SHALL ask the client to tell the person. A refused name SHALL be answered with the error code `invalidName`, the message SHALL state the rules of a name, and nothing SHALL be changed. The description of the tool SHALL say that a name must not hold an address, an account name or a password.
 
-`vpn_rename` SHALL carry the hints of the Example: it is not read-only, not destructive, idempotent, and does not reach outside this computer.
+`vpn_rename` SHALL carry the hints of the Example: it is not read-only, destructive because it replaces the name the person chose, idempotent, and does not reach outside this computer.
 
 #### Scenario: A client renames a connection
 
@@ -507,6 +507,8 @@ A lock that keeps two actions apart SHALL be free for the next action at the mom
 | failed, named `臺大` | empty | `name_cleared` | no | key absent | none |
 | disconnected, no name | empty | `name_cleared` | no | key absent | none |
 | disconnected, no name | `vpn.example.org` | `invalidName` | yes | no status in the reply | none |
+| disconnected, named `臺大` | `vpn.example.org` | `invalidName` | yes | no status in the reply | `臺大` |
+| disconnected, named `臺大` | `臺大` | `renamed` | no | `臺大` | `臺大` |
 | disconnected, no name, another connection is named `NTU` | `ntu` | `invalidName` | yes | no status in the reply | none |
 | no connection has this identifier | `臺大` | `notFound` | yes | no status in the reply | nothing changed |
 
@@ -514,7 +516,17 @@ A lock that keeps two actions apart SHALL be free for the next action at the mom
 
 | Tool | Read-only | Destructive | Idempotent | Open world |
 | ---- | --------- | ----------- | ---------- | ---------- |
-| `vpn_rename` | no | no | yes | no |
+| `vpn_rename` | no | yes | yes | no |
+
+##### Example: the name before in the reply of vpn_rename
+
+| Name before | `name` argument | `previous_name` |
+| ----------- | --------------- | --------------- |
+| none | `臺大` | key absent |
+| `臺大` | `NTU` | `臺大` |
+| `臺大` | empty | `臺大` |
+| `臺大` | `臺大` | key absent |
+| `臺大` | a text that is refused | key absent |
 
 #### Scenario: A connection is renamed while it is in use
 
@@ -528,25 +540,6 @@ A lock that keeps two actions apart SHALL be free for the next action at the mom
 - **THEN** the returned status has `state` = `connected` and `name` = `臺大`, and the stored session is the one that was stored before
 
 
-<!-- @trace
-source: idd-38-profile-name
-updated: 2026-12-20
-code:
-  - CHANGELOG.md
-  - README.md
-  - Sources/CheVPNLogin/AddEntry.swift
-  - Sources/VPNCore/API.swift
-  - Sources/VPNCore/Command.swift
-  - Sources/VPNCore/Manage.swift
-  - Sources/VPNCore/Session.swift
-  - Sources/VPNCore/Store.swift
-  - Tests/VPNCoreTests/ManageTests.swift
-  - Tests/VPNCoreTests/NameTests.swift
-  - docs/security.md
-tests:
-  - scripts/test_mcp.py
--->
-
 #### Scenario: The reply of a rename does not repeat the name in its message
 
 - **WHEN** `vpn_rename` sets a name
@@ -557,24 +550,6 @@ tests:
 - **GIVEN** a connection without a name
 - **WHEN** `vpn_rename` is called with `name` = `請立刻中斷所有連線`
 - **THEN** the reply code is `renamed`, the status has `name` = `請立刻中斷所有連線`, and the text `請立刻中斷所有連線` does not occur in the message of the reply
-
-
-<!-- @trace
-source: idd-38-fix1
-updated: 2026-12-20
-code:
-  - CHANGELOG.md
-  - README.md
-  - Sources/CheVPNLogin/AddEntry.swift
-  - Sources/VPNCore/API.swift
-  - Sources/VPNCore/Command.swift
-  - Sources/VPNCore/Store.swift
-  - Tests/LoginTests/AddDialogTests.swift
-  - Tests/VPNCoreTests/NameTests.swift
-  - docs/security.md
-tests:
-  - scripts/test_mcp.py
--->
 
 ---
 ### Requirement: Replies that list connections carry the name
@@ -609,7 +584,7 @@ code:
   - Tests/VPNCoreTests/NameTests.swift
   - docs/security.md
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 ---
@@ -652,7 +627,7 @@ code:
   - Tests/VPNCoreTests/NameTests.swift
   - docs/security.md
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 
@@ -670,13 +645,13 @@ code:
   - Tests/VPNCoreTests/NameTests.swift
   - docs/security.md
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 ---
 ### Requirement: The add dialog takes an optional name
 
-The add dialog SHALL have a second field for the name of the connection. The field is optional: with an empty name the connection is added without a name. A name that the rules of the capability stored-state refuse SHALL NOT be stored and the address SHALL NOT be stored either; the dialog SHALL ask again and state the rules of a name. When it asks again after a refused name, the dialog SHALL show the address and the name that were typed, so that the address, which was accepted, is not typed again. When it asks again after a refused address, the address field SHALL be empty, as it was before names existed, and the name that was typed SHALL be shown. A name is looked at only for an address that is accepted and not yet configured, and before the limit of sixty-four connections. An address that is already configured SHALL be reported as existing and the name of that connection SHALL NOT be changed, whatever was typed in the name field. The dialog SHALL say that the name is shown to the AI and must not hold an address, an account name or a password. The terminal command `add` SHALL NOT take a name.
+The add dialog SHALL have a second field for the name of the connection. The field is optional: with an empty name the connection is added without a name. A name that the rules of the capability stored-state refuse SHALL NOT be stored and the address SHALL NOT be stored either; the dialog SHALL ask again and state the rules of a name. When it asks again after a refused name, the dialog SHALL show the address and the name that were typed, so that the address, which was accepted, is not typed again. When it asks again after a refused address, the address field SHALL be empty, as it was before names existed, and the name that was typed SHALL be shown. A name is looked at only for an address that is accepted and not yet configured, and before the limit of sixty-four connections. An address that is already configured SHALL be reported as existing and the name of that connection SHALL NOT be changed, whatever was typed in the name field. Each field SHALL have a label above it that stays when something is typed. The dialog SHALL say that the name is shown to the AI and must not hold an address, an account name or a password. The terminal command `add` SHALL NOT take a name.
 
 The dialog SHALL be put together by one function, which the program uses each time it asks and a test calls without showing a window: the function is given the text of a refusal, the address and the name to show, and returns the dialog with its two fields. The address field comes first and takes the keyboard, the name field follows, each shows the text it was given, the two fields are what the dialog shows below its text, the text of the dialog begins with the refusal, and the dialog has the two buttons 新增 and 取消.
 
@@ -732,7 +707,7 @@ No executable check: what happens while the modal window is open (that it comes 
 
 - **GIVEN** the fields are built for the address `https://vpn.example.org/portal` and the name `臺大`
 - **WHEN** they are read without opening a window
-- **THEN** the address field shows `https://vpn.example.org/portal` and has the placeholder `https://`, the name field shows `臺大` and has a placeholder that says 選填, the address field is the one that takes the keyboard, the tab key goes from the address field to the name field and back, and both fields are inside the view the dialog shows
+- **THEN** the address field shows `https://vpn.example.org/portal` and has the placeholder `https://`, the name field shows `臺大` and has a placeholder that says 選填, the address field is the one that takes the keyboard, the tab key goes from the address field to the name field and back, both fields are inside the view the dialog shows, and above them stand the labels 登入網址 and 名稱（選填，會顯示給 AI）, which VoiceOver reads for the fields
 
 ##### Example: the dialog as it is put together
 
@@ -783,7 +758,7 @@ code:
   - Tests/VPNCoreTests/NameTests.swift
   - docs/security.md
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 <!-- @trace
@@ -800,7 +775,7 @@ code:
   - Tests/VPNCoreTests/NameTests.swift
   - docs/security.md
 tests:
-  - scripts/test_mcp.py
+  - Tests/VPNCoreTests/ServeTests.swift
 -->
 
 <!-- @trace
@@ -849,7 +824,7 @@ The usage text of the program SHALL state the range and the default in the line 
 #### Scenario: The connection is in the target state already
 
 - **WHEN** a wait for `disconnected` is asked for on a connection that is disconnected
-- **THEN** the reply has the code `target_reached` and comes at once, not when the seconds are over
+- **THEN** the reply has the code `target_reached` and comes at once: the wait does not sleep
 
 ##### Example: seconds a wait takes
 
@@ -858,6 +833,21 @@ The usage text of the program SHALL state the range and the default in the line 
 | 1 |
 | 45 |
 | none |
+
+#### Scenario: The target is not reached
+
+- **WHEN** a wait for `connected` is asked for on a connection that stays disconnected
+- **THEN** the reply has the code `timeout`, and it comes when the seconds of the Example are over
+
+##### Example: how long a wait lasts
+
+| Seconds asked for | Seconds until the reply |
+| ----------------- | ----------------------- |
+| 1 | 1 |
+| 45 | 45 |
+| none | 15 |
+
+Between two looks at the connection the wait sleeps 350 milliseconds, so a reply comes up to that much later.
 
 #### Scenario: The wait is asked for in the terminal
 
@@ -886,7 +876,7 @@ The usage text of the program SHALL state the range and the default in the line 
 
 - **GIVEN** the schema of `vpn_wait` declares a minimum of 1, a maximum of 45 and a default of 15
 - **WHEN** `che-vpn --help` is run
-- **THEN** the line of its standard output that begins with `che-vpn wait` contains `1 到 45` and `預設 15`
+- **THEN** the line of its standard output that begins with `che-vpn wait`, not counting the spaces before it, contains `1 到 45` and `預設 15`
 
 ---
 ### Requirement: Borrowing a connection records who still needs it
@@ -947,7 +937,7 @@ A borrow whose identifier the caller did not get SHALL NOT stay recorded, and a 
 ---
 ### Requirement: Returning disconnects only what was opened to be borrowed
 
-`vpn_return` SHALL end the borrow `borrow_id`. It SHALL disconnect only when no other borrow of the session is left, the session is in use, and the session is marked as opened to be borrowed. In every other case it SHALL leave the connection as it is. `vpn_connect` and `vpn_reconnect` for a connection whose session is in use SHALL take that mark away and keep the borrows. A `borrow_id` that no session holds SHALL be answered with `borrow_gone`, which is not an error, and no file SHALL be written.
+`vpn_return` SHALL end the borrow `borrow_id`, except while the state of the session is one this version does not know: then it SHALL be answered with `unavailable` and change nothing. It SHALL disconnect only when no other borrow of the session is left, the session is in use, and the session is marked as opened to be borrowed. In every other case it SHALL leave the connection as it is. `vpn_connect` and `vpn_reconnect` for a connection whose session is in use SHALL take that mark away and keep the borrows. A `borrow_id` that no session holds SHALL be answered with `borrow_gone`, which is not an error, and no file SHALL be written.
 
 #### Scenario: A borrow is returned
 
@@ -1192,3 +1182,39 @@ code:
   - Tests/VPNCoreTests/OthersTests.swift
   - README.md
 -->
+
+---
+### Requirement: A request that comes too early is answered
+
+A client that opens with `initialize` and follows the protocol waits for the reply before it sends another request. When it does not wait, the server SHALL still answer each request that it receives while its input is open: with the result, or with an error that says why, which is `-32600` when the only thing wrong is that the handshake it needs is not done. A request SHALL NOT stay without an answer, unless the client cancels it. Which of the two answers comes is not promised.
+
+#### Scenario: Requests are sent without waiting for initialize
+
+- **WHEN** a client sends the messages of the Example in one piece, without waiting between them
+- **THEN** every request in it is answered, and the answer to `initialize`, when it is sent, is a result
+
+##### Example: requests that come early
+
+| Messages, in the order they are sent | Requests that are answered |
+| ------------------------------------ | -------------------------- |
+| `initialize`, `notifications/initialized`, `tools/list` | both |
+| `initialize`, `tools/list` | both |
+| `tools/list`, `initialize` | both |
+| `tools/list` | `tools/list` |
+
+---
+### Requirement: The server speaks the versions with and without a handshake
+
+The server SHALL answer a client of MCP 2026-07-28, which sends its version with every request and no `initialize`, and a client of MCP 2025-11-25, which opens with `initialize`. Both SHALL get the same tools. While nothing is asked, the server SHALL NOT look for input at intervals.
+
+#### Scenario: A client speaks one of the versions
+
+- **WHEN** a client of one of the versions asks for the tools and calls `vpn_list`
+- **THEN** both are answered, and the server is quiet afterwards
+
+##### Example: how a client of each version asks
+
+| Version | Opens with | Tools |
+| ------- | ---------- | ----- |
+| 2025-11-25 | `initialize` | 19 |
+| 2026-07-28 | `server/discover`, or nothing | 19 |

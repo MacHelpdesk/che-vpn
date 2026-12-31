@@ -13,7 +13,7 @@ enum VPNError: String, Error, Sendable {
 package enum ProfileName {
     /// What `stored` accepts, for the person whose name was refused. Change both together.
     package static let rules =
-        "名稱去掉頭尾空白後要有 1 到 40 個字元，而且最多 80 個 Unicode 碼位（不能靠疊加符號變長）；不能以疊加符號開頭，空格後面也不能直接接疊加符號；少數再次正規化時會改變的組合也不行。空白只能用一般空格或全形空格。不能有換行、控制字元、私用區的字元或看不見的字元（以零寬連接符號、變體選擇符號或膚色修飾符號組成的表情符號因此也不行）。不能含有 ://、/（分數斜線與除號斜線也算）、\\、@ 或雙引號，不能有連續兩個冒號，也不能含有連線的識別碼（vpn_ 加十六個十六進位字元）。文字、數字或連字號之間不能有點或冒號：這擋的是網址、主機名稱與 IP 位址常見的寫法，用全形字、小型或直排的點與冒號、括號裡的數字或字母，或在符號後面加疊加符號來寫也一樣；v1.2 這種寫法，以及相容寫法裡含有點或斜線的字（例如 ½、℅、㏂）也會被擋。不能與另一組連線的名稱相同：只差在大小寫、全形半形或相容寫法（例如 Ⅱ 與 II、² 與 2）的名稱算相同。名稱會顯示給 AI，請勿放入網址、帳號或密碼。"
+        "名稱去掉頭尾空白後要有 1 到 40 個字元，而且最多 80 個 Unicode 碼位（不能靠疊加符號變長）；不能以疊加符號開頭，空格後面也不能直接接疊加符號；少數再次正規化時會改變的組合也不行。空白只能用一般空格或全形空格。不能有換行、控制字元、私用區的字元或看不見的字元（以零寬連接符號、變體選擇符號或膚色修飾符號組成的表情符號因此也不行）。不能含有 ://、/（分數斜線與除號斜線也算）、\\、@ 或雙引號，不能有連續兩個冒號，也不能含有連線的識別碼（vpn_ 加十六個十六進位字元）。文字、數字或連字號之間不能有點或冒號（冒號後面是漢字或假名時可以）：這擋的是網址、主機名稱與 IP 位址常見的寫法，用全形字、小型或直排的點與冒號、括號裡的數字或字母，或在符號後面加疊加符號來寫也一樣；v1.2 這種寫法，以及相容寫法裡含有點或斜線的字（例如 ½、℅、㏂）也會被擋。不能與另一組連線的名稱相同：只差在大小寫、全形半形或相容寫法（例如 Ⅱ 與 II、² 與 2）的名稱算相同，用西里爾字母、希臘字母或片假名寫成看起來一樣的常見字也算。名稱會顯示給 AI，請勿放入網址、帳號或密碼。"
 
     /// The form in which a name is stored, or nil for a text that means "no name". Throws for a text the rules
     /// refuse. Whether another connection has the name is decided where the other connections are known.
@@ -26,8 +26,8 @@ package enum ProfileName {
         let trimmed = String(String.UnicodeScalarView(all[first..<last]))
         if trimmed.isEmpty { return nil }
         // Before the text is normalized: normalizing a long run of combining marks takes time that grows with the
-        // square of its length, and the dialog normalizes while it holds the lock of the settings. A name of 80
-        // code points is at most 320 bytes, so nothing the rules accept is refused here.
+        // square of its length, and the dialog normalizes while it holds the lock of the settings. A name has at
+        // most 80 code points afterwards, and one of them is at most 12 bytes when it is written in parts.
         guard trimmed.utf8.count <= 1024 else { throw VPNError.invalidName }
         let name = trimmed.precomposedStringWithCanonicalMapping
         if name.isEmpty { return nil }
@@ -82,8 +82,17 @@ package enum ProfileName {
             let form = Array(String(scalar).precomposedStringWithCompatibilityMapping.unicodeScalars)
             return form.count == 1 && [".", "\u{3002}", ":"].contains(form[0])
         }
+        // `臺大：圖書館` is how Chinese and Japanese are written, and no address has such a character after a colon: a port
+        // is a number.
+        func named(_ index: Int, _ reading: [Unicode.Scalar]) -> Bool {
+            // In their compatibility forms: half-width kana, and an ideograph in parentheses.
+            let next = String(reading[index + 1]).precomposedStringWithCompatibilityMapping.unicodeScalars
+            return String(reading[index]).precomposedStringWithCompatibilityMapping == ":"
+                && next.contains { $0.properties.isIdeographic || (0x3041...0x30FF).contains($0.value) }
+                && !next.contains { $0.isASCII && plain($0) }
+        }
         for reading in [skeleton, scalars.filter({ !mark($0) })] {
-            for index in reading.indices.dropFirst().dropLast() where sign(reading[index]) {
+            for index in reading.indices.dropFirst().dropLast() where sign(reading[index]) && !named(index, reading) {
                 if word(reading[index - 1]) && word(reading[index + 1]) { throw VPNError.invalidName }
             }
         }
@@ -101,7 +110,7 @@ package enum ProfileName {
 
     /// Refuses what nobody sees: control characters, line and paragraph separators, direction controls, zero-width
     /// characters, variation selectors, emoji modifiers, every other code point a renderer leaves out, the blank Braille
-    /// pattern, the object replacement character (drawn as a blank on macOS),
+    /// pattern, the object replacement character (drawn as a blank on macOS), the null notehead (a blank in a font for music),
     /// unpaired surrogates, private-use and unassigned code points; and every space but the plain and the wide one.
     private static func allowed(_ scalar: Unicode.Scalar) -> Bool {
         let properties = scalar.properties
@@ -111,15 +120,34 @@ package enum ProfileName {
         default:
             return !properties.isDefaultIgnorableCodePoint && !properties.isVariationSelector
                 && !properties.isEmojiModifier && scalar != "\u{2800}" && scalar != "\u{FFFC}"
+                && scalar != "\u{1D159}"
         }
     }
 
-    /// Two names are the same name: equal without regard to case, to wide or narrow forms and to compatibility forms.
+    /// Letters that look like one of another script, the common ones only: Cyrillic and Greek beside Latin, and
+    /// katakana beside ideographs and hiragana. Unicode lists many more, and two letters of one script (`I` and `l`) can look the
+    /// same as well.
+    private static let twins: [Unicode.Scalar: Unicode.Scalar] = {
+        let pairs = [
+            ("АВСЕЅІЈКМНОРТУХԚԜ", "ABCESIJKMHOPTYXQW"), ("асԁеѕіјорԛухԝһӏ", "acdesijopqyxwhl"),
+            ("ΑΒΕΖΗΙΚΜΝΟΡΤΥΧ", "ABEZHIKMNOPTYX"), ("αονρυικ", "aovpuik"), ("ロエカタトハニー", "口工力夕卜八二一"), ("へ", "ヘ"),
+        ]
+        return Dictionary(uniqueKeysWithValues: pairs.flatMap { zip($0.0.unicodeScalars, $0.1.unicodeScalars) })
+    }()
+
+    /// Two names are the same name: equal without regard to case, to wide or narrow forms and to compatibility forms,
+    /// or equal once each letter of `twins` is the one it looks like. Looked at twice, because a letter can look like
+    /// one of another script in upper case only: then case would count.
     static func same(_ a: String, _ b: String) -> Bool {
         func key(_ text: String) -> String {
-            text.precomposedStringWithCompatibilityMapping.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
+            text.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
         }
-        return key(a) == key(b)
+        func seen(_ text: String) -> String {
+            String(String.UnicodeScalarView(text.decomposedStringWithCompatibilityMapping.unicodeScalars.map { twins[$0] ?? $0 }))
+                .precomposedStringWithCanonicalMapping
+        }
+        return key(a.precomposedStringWithCompatibilityMapping) == key(b.precomposedStringWithCompatibilityMapping)
+            || key(seen(a)) == key(seen(b))
     }
 
     /// The name as a reply may carry it: nothing for a stored text that is not in the stored form, because another
@@ -157,7 +185,13 @@ package struct Endpoint: Codable, Sendable {
 
     package let key: UUID
     var loginPreference: Bool?
-    var selectedProtocol: VPNProtocol?
+    /// The protocol the person chose, exactly as the state file holds it, also when this version does not know it.
+    var protocolCode: String?
+    /// The stored choice as this version understands it. One that it does not know counts as no choice.
+    var selectedProtocol: VPNProtocol? {
+        get { protocolCode.flatMap(VPNProtocol.init) }
+        set { protocolCode = newValue?.rawValue }
+    }
     /// The name the person gave. Absent for a connection without one.
     package var name: String?
     /// Which addresses go through the VPN. Absent for a global connection.
@@ -169,7 +203,10 @@ package struct Endpoint: Codable, Sendable {
     var id: String { Profile.id(for: key.uuidString) }
     package var origin: URL { URL(string: "https://" + url.host! + (url.port.map { ":\($0)" } ?? "") + "/")! }
 
-    private enum CodingKeys: String, CodingKey { case key, loginPreference, selectedProtocol, name, scope, url }
+    private enum CodingKeys: String, CodingKey {
+        case key, loginPreference, name, scope, url
+        case protocolCode = "selectedProtocol"
+    }
 
     /// Written out for the name: a `name` that is not a text is read as no name. The synthesized form would refuse
     /// the whole file for it, and with it every connection.
@@ -177,7 +214,7 @@ package struct Endpoint: Codable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         key = try values.decode(UUID.self, forKey: .key)
         loginPreference = try values.decodeIfPresent(Bool.self, forKey: .loginPreference)
-        selectedProtocol = try values.decodeIfPresent(VPNProtocol.self, forKey: .selectedProtocol)
+        protocolCode = try values.decodeIfPresent(String.self, forKey: .protocolCode)
         url = try values.decode(URL.self, forKey: .url)
         name = (try? values.decodeIfPresent(String.self, forKey: .name)) ?? nil
         // Any value counts, `null` as well: only a file without the key means global.
@@ -227,8 +264,15 @@ struct Registry: Codable, Sendable {
         for index in value.endpoints.indices {
             value.endpoints[index].name = ProfileName.shown(value.endpoints[index].name)
             value.endpoints[index].scope = value.endpoints[index].scope?.legible()
+            value.endpoints[index].selectedProtocol = endpoints[index].selectedProtocol
         }
-        value.session?.failure = session?.failure
+        if let session {
+            value.session?.state = session.state
+            value.session?.phase = session.phase
+            value.session?.transport = session.transport
+        }
+        // Not through `failure`: that never stores the generic code, and here it takes the place of one of any length.
+        value.session?.failureCode = session?.failure?.rawValue
         value.session?.endedCode = session?.endedBy?.rawValue
         return value
     }
@@ -238,7 +282,7 @@ struct Registry: Codable, Sendable {
 package final class Lease: Sendable {
     private let fd: Int32
     private let handedOver = OSAllocatedUnfairLock(initialState: false)
-    init(_ file: URL, wait: Bool = true) throws {
+    private static func opened(_ file: URL) throws -> Int32 {
         let handle = open(file.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o600)
         guard handle >= 0 else { throw VPNError.unsafeStorage }
         var info = stat()
@@ -246,6 +290,22 @@ package final class Lease: Sendable {
             close(handle)
             throw VPNError.unsafeStorage
         }
+        return handle
+    }
+    /// Whether someone holds the lock. It is only asked, never taken: a try to take it holds it for an instant, and two
+    /// that try at the same moment take each other for the holder.
+    static func isHeld(_ file: URL) throws -> Bool {
+        let handle = try opened(file)
+        defer { close(handle) }
+        // macOS keeps both kinds of advisory locks in one list, so this question sees those of `flock` as well.
+        var answer = Darwin.flock()
+        answer.l_type = Int16(F_WRLCK)
+        answer.l_whence = Int16(SEEK_SET)
+        guard fcntl(handle, F_GETLK, &answer) == 0 else { throw VPNError.unsafeStorage }
+        return answer.l_type != Int16(F_UNLCK)
+    }
+    init(_ file: URL, wait: Bool = true) throws {
+        let handle = try Self.opened(file)
         if flock(handle, LOCK_EX | (wait ? 0 : LOCK_NB)) != 0 {
             let locked = errno == EWOULDBLOCK
             close(handle)
@@ -394,13 +454,15 @@ package struct Store: Sendable {
 
     /// The same, with the status of the connection as this change wrote it: a status read afterwards could already
     /// be another one.
-    func named(_ id: String, _ text: String) throws -> (name: String?, status: Status) {
+    /// `before` is the name the connection showed until then, when that was another one.
+    func named(_ id: String, _ text: String) throws -> (name: String?, before: String?, status: Status) {
         let name = try ProfileName.stored(text)
         return try update { value in
             guard let index = value.endpoints.firstIndex(where: { $0.id == id }) else { throw VPNError.notFound }
             if let name { try ProfileName.free(name, in: value.endpoints, except: index) }
+            let before = ProfileName.shown(value.endpoints[index].name)
             value.endpoints[index].name = name
-            return (name, try snapshot(value)[index])
+            return (name, before == name ? nil : before, try snapshot(value)[index])
         }
     }
 

@@ -56,6 +56,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var item: NSStatusItem?
     private let menuStatus = NSMenuItem(title: "等待登入", action: nil, keyEquivalent: "")
     private let location = NSTextField(labelWithString: "")
+    private let about = NSTextField(wrappingLabelWithString: LoginWindow.about)
     private let hint = NSTextField(wrappingLabelWithString: "請在網站上登入並完成驗證。帳密不會傳給 AI。")
     private let button = NSButton(title: "取消登入", target: nil, action: nil)
     private let spinner = NSProgressIndicator()
@@ -64,7 +65,13 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var session: PulseSession?
     private var setup: Task<Void, Never>?
     private var ending = false
+    /// The question whether to cancel is on the screen.
+    private var asking = false
+    /// The end of the sign-in while that question was there: it goes on when the question is gone.
+    private var leaving: (() -> Void)?
     private var lastState: VPNState?
+    /// The connection had been there.
+    private(set) var connected = false
     private var watcher: Task<Void, Never>?
     private var loginStart = ContinuousClock.now
     private var reminder = LoginReminder()
@@ -73,6 +80,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private let installed: () -> Bool
     private let open: @Sendable (Gateway) throws -> PulseSession
     private let show: (NSAlert) -> NSApplication.ModalResponse
+    private let withdraw: () -> Void
     private let quit: () -> Void
 
     init(
@@ -82,12 +90,21 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             NSApp.activate()
             return $0.runModal()
         },
+        withdraw: @escaping () -> Void = {
+            NSApp.stopModal(withCode: .alertFirstButtonReturn)
+            // The modal loop looks at that only after an event.
+            let wake = NSEvent.otherEvent(
+                with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                context: nil, subtype: 0, data1: 0, data2: 0)
+            if let wake { NSApp.postEvent(wake, atStart: true) }
+        },
         quit: @escaping () -> Void = { NSApp.terminate(nil) }
     ) {
         self.worker = worker
         self.installed = installed
         self.open = open
         self.show = show
+        self.withdraw = withdraw
         self.quit = quit
         gate = LoginGate(endpoint: worker.entry)
     }
@@ -120,7 +137,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             prompt.addButton(withTitle: "取消連線").keyEquivalent = "\u{1b}"
             let response = show(prompt)
             guard !ending, response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else {
-                finish(.disconnected)
+                finish(.failed(.loginCancelled, established: false))
                 return
             }
             let remember = response == .alertSecondButtonReturn
@@ -172,24 +189,15 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         let config = WKWebViewConfiguration()
         config.websiteDataStore =
             remember ? WKWebsiteDataStore(forIdentifier: worker.entry.key) : .nonPersistent()
-        hint.stringValue =
-            remember
-            ? "已啟用記住登入。請在網站完成驗證，不要把密碼或驗證碼傳給 AI。"
-            : "本次使用私密視窗。請在網站完成驗證，不要把密碼或驗證碼傳給 AI。"
+        hint.stringValue = LoginWindow.note(remember: remember)
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.uiDelegate = self
         webView = web
 
-        let panel = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 760, height: 730),
-            styleMask: [.titled, .resizable, .closable, .miniaturizable],
-            backing: .buffered, defer: false)
-        panel.title = "Che VPN"
-        panel.isReleasedWhenClosed = false
+        let panel = LoginWindow.make(on: NSScreen.main?.visibleFrame.size ?? .zero)
         panel.delegate = self
-        panel.contentMinSize = NSSize(width: 480, height: 440)
         guard let root = panel.contentView else {
             finish(.failed(.signInFailed, established: false))
             return
@@ -205,9 +213,6 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         button.target = self
         button.action = #selector(stopRequest)
         button.bezelStyle = .rounded
-        button.setContentCompressionResistancePriority(.required, for: .horizontal)
-        hint.textColor = .secondaryLabelColor
-        hint.font = .systemFont(ofSize: 12)
         keyButton.bezelStyle = .rounded
         keyButton.target = self
         keyButton.action = #selector(fillFromKeychain)
@@ -217,8 +222,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         keyButton.toolTip = "先確認網站，再由你決定是否填入。程式不會送出表單。"
         let head = NSStackView(views: [icon, location, spinner, keyButton])
         head.spacing = 9
-        let foot = NSStackView(views: [hint, button])
-        foot.spacing = 15
+        let foot = LoginWindow.foot(about: about, hint: hint, button: button)
         for view in [head, web, foot] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
@@ -258,7 +262,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         Task { @MainActor in
             defer { keyButton.isEnabled = !connecting && !ending }
             do {
-                try await SecureFill.perform(
+                let filled = try await SecureFill.perform(
                     web,
                     confirm: { site, fields in
                         let prompt = NSAlert()
@@ -270,7 +274,9 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                             : "這是不同的網站。請先確認它是你所屬單位的單一登入服務。\n\n"
                         prompt.informativeText =
                             "VPN 入口　" + gateway + "\n登入網站　" + site.origin
-                            + "\n\n" + warning + "網站可以讀取填入的欄位。Che VPN 不會送出表單，也不會填入驗證碼。若 macOS 詢問鑰匙圈權限，可選擇單次允許。"
+                            + "\n\n" + warning
+                            + (site.statesDestination ? "" : "這一頁沒有寫明這些欄位會送到哪裡，由網頁自己的程式送出。\n\n")
+                            + "網站可以讀取填入的欄位。Che VPN 不會送出表單，也不會填入驗證碼。若 macOS 詢問鑰匙圈權限，可選擇單次允許。"
                         prompt.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
                         prompt.addButton(withTitle: "確認填入")
                         let result = await prompt.beginSheetModal(for: window)
@@ -282,7 +288,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                         }
                         return try SecureFill.readFromLoginKeychain(self.worker.entry, fields: fields)
                     })
-                if !connecting && !ending { hint.stringValue = "已填入，請核對後自行按登入。第二步驗證請在網站完成。" }
+                if !connecting && !ending { hint.stringValue = filled.done }
             } catch {
                 if !connecting && !ending { hint.stringValue = (error as? FillError ?? .pageChanged).message }
             }
@@ -297,9 +303,10 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private func refresh() {
         guard !ending else { return }
         guard let state = try? worker.currentState() else {
-            finish(.failed(.transportError, established: false))
+            finish(.failed(.transportError, established: connected))
             return
         }
+        if state == .connected { connected = true }
         if !connecting && state == .disconnecting {
             finish(.disconnected)
             return
@@ -342,20 +349,54 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             accessibilityDescription: menuStatus.title)
     }
 
-    @objc private func stopRequest() {
+    @objc func stopRequest() {
+        guard !ending else { return }
+        let goesOn = !connecting && !confirmsCancelling()
+        // The sign-in ended while the question was there: now that it is gone, the person is told, if there is a reason.
+        if let leaving {
+            self.leaving = nil
+            return leaving()
+        }
+        if goesOn { return }
+        // The sign-in can have ended, or have been finished, in the moment of the answer.
         guard !ending else { return }
         if connecting {
             button.isEnabled = false
             hint.stringValue = "正在結束連線，若系統仍在詢問授權，請按取消。"
             _ = try? worker.change(.disconnecting)
         } else {
-            finish(.disconnected)
+            finish(.failed(.loginCancelled, established: false))
         }
+    }
+
+    /// From here on there is no sign-in to cancel: the question about it goes away with the answer to go on.
+    func signInFinished() {
+        connecting = true
+        if asking { withdraw() }
+    }
+
+    /// The window comes to the front by itself, so a click that was meant for something else can land on it.
+    private func confirmsCancelling() -> Bool {
+        guard !asking else { return false }
+        asking = true
+        defer { asking = false }
+        let question = NSAlert()
+        question.messageText = "要取消這次登入嗎？"
+        question.informativeText = "取消後不會連上 VPN。要再連線時，需要重新開始登入。"
+        question.addButton(withTitle: "繼續登入")
+        question.addButton(withTitle: "取消登入")
+        return show(question) == .alertSecondButtonReturn
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if connecting { sender.orderOut(nil) } else { stopRequest() }
         return false
+    }
+
+    /// Whether the program is asked to quit because the person logs out, restarts or shuts down. The system gives a
+    /// reason then, and none in any other case.
+    static func endsWithTheSession(_ event: NSAppleEventDescriptor?) -> Bool {
+        event?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) != nil
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -364,11 +405,14 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             stopRequest()
             return .terminateCancel
         }
-        _ = try? worker.change(.disconnected)
+        let event: TunnelEvent =
+            Self.endsWithTheSession(NSAppleEventManager.shared().currentAppleEvent)
+            ? .disconnected : .failed(.loginCancelled, established: false)
+        _ = FailureAlert.record(event, worker)
         return .terminateNow
     }
 
-    private func finish(_ result: TunnelEvent) {
+    func finish(_ result: TunnelEvent) {
         guard !ending else { return }
         ending = true
         watcher?.cancel()
@@ -378,17 +422,23 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         webView?.configuration.websiteDataStore.httpCookieStore.remove(self)
         webView?.stopLoading()
         window?.orderOut(nil)
-        if let report = FailureAlert.report(result, transport: worker.entry.transport) {
-            _ = try? worker.change(
-                .failed, failure: report.failure, gatewayErrorType: report.gatewayErrorType,
-                endedBy: report.endedBy)
+        let report = FailureAlert.record(result, worker)
+        if asking {
+            leaving = { [self] in leave(report) }
+            withdraw()
+        } else {
+            leave(report)
+        }
+    }
+
+    private func leave(_ report: FailureReport?) {
+        // The person knows that they have cancelled.
+        if let report, report.failure != .loginCancelled {
             let alert = NSAlert()
             alert.messageText = report.title
             alert.informativeText = report.text + "\n\n診斷代碼  " + report.diagnostic
             alert.addButton(withTitle: "好")
             _ = show(alert)
-        } else {
-            _ = try? worker.change(.disconnected)
         }
         quit()
     }
@@ -471,7 +521,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 finish(.disconnected)
                 return
             }
-            connecting = true
+            signInFinished()
             keyButton.isHidden = true
             store.remove(self)
             web.navigationDelegate = nil
@@ -482,12 +532,13 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             web.removeFromSuperview()
             webView = nil
             hint.stringValue = "網站登入已完成。閘道核准連線後，macOS 才會詢問網路設定權限。"
-            window?.contentMinSize = NSSize(width: 460, height: 110)
-            window?.setContentSize(NSSize(width: 540, height: 110))
+            LoginWindow.withoutPage(window, about: about)
             refresh()
-            let currentWorker = worker
+            let (currentWorker, open) = (worker, open)
             Task.detached { [self] in
-                let outcome = await Tunnel.runSession(currentWorker, session: session, grant: grant)
+                let outcome = await Tunnel.runSession(currentWorker, session: session, grant: grant) {
+                    try await Tunnel.awaitingSignIn(currentWorker, open: open)
+                }
                 await finish(outcome)
             }
         }

@@ -94,7 +94,7 @@ extension PulseSession {
     private func outgoing(_ fd: Int32, channel: Int32, address: UInt32) async throws {
         while !Task.isCancelled {
             guard let packet = try await readDevice(device: fd, channel: channel),
-                let payload = TunnelPacket.outgoing(packet, address: address)
+                let payload = TunnelPacket.outgoing(packet, address: address), !left
             else { continue }
             try await sendFrame(Frame.juniper, 4, payload)
         }
@@ -107,7 +107,7 @@ extension PulseSession {
 
     package func relay(
         device: Int32, channel: Int32, plan: TunnelPlan, grace: Duration = PulseSession.endNoticeGrace,
-        waiting: (@Sendable () -> Void)? = nil
+        waiting: (@Sendable (Duration) -> Void)? = nil
     ) async throws {
         guard case .complete = authentication else { throw PulseError.loginRequired }
         try await withThrowingTaskGroup(of: Void.self) { group in
@@ -132,21 +132,25 @@ extension PulseSession {
                 // the waiting time from the moment the sending side caught its error. The wait ends when
                 // the reader finishes, the time is over, or the transfer is cancelled.
                 group.addTask { try await Task.sleep(until: dropped.at + grace, clock: .continuous) }
-                // Tells the caller that the wait is on. Nothing depends on it here; a test uses it to let a
-                // frame arrive only once relay is waiting.
-                waiting?()
+                // Tells the caller that the wait is on, and how long it is. Nothing depends on it here; a test uses it
+                // to let a frame arrive only once relay is waiting. It is called on this actor: it must not block, the
+                // time would run on.
+                waiting?(grace)
                 do { _ = try await group.next() } catch {}
                 // The reader records an end-of-session frame before it raises the error, so what it has
                 // read counts whichever child finished first, and no moments are compared.
                 throw endNotice ?? dropped.error
+            } catch let error as PulseError where error.givesUp {
+                await leave()
+                throw error
             }
         }
     }
 }
 
-/// The gateway ends a session, established or still being set up, with a Juniper frame of type 0x93 whose
-/// payload is the text
-/// `errorType=<decimal> errorString=<text>`. Only the number is read. The text is server-supplied and is dropped here.
+/// The gateway ends a session, established or still being set up, with a Juniper frame of type 0x93. Its payload
+/// is the text `errorType=<decimal> errorString=<text>`. Only the number is read: the rest is server-supplied and
+/// is dropped here.
 enum SessionEnd {
     private static let prefix = Array("errorType=".utf8)
 

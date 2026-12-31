@@ -114,14 +114,33 @@ private func session(
 // spectra-scenario: session-termination / The failure dialog is shown
 // spectra-scenario: session-termination / The failure dialog is shown / dialog title by failure code
 // spec-example: session-termination / dialog title by failure code
-@Test func failureDialogTitleSaysAnEndedSessionHasEnded() {
-    for code in [Failure.sessionTimedOut, .sessionReplaced, .sessionEnded] {
-        #expect(FailureAlert.title(for: code, established: true) == "Che VPN 連線已結束")
-        // The same code before the session was established: nothing had been connected yet.
-        #expect(FailureAlert.title(for: code, established: false) == "Che VPN 無法完成連線")
+@Test func failureDialogTitleSaysWhetherAConnectionHasEnded() {
+    let codes: [Failure] = [
+        .sessionTimedOut, .sessionReplaced, .sessionEnded, .settingsChanged, .networkCleanup, .transportError, .timeout,
+        .gatewayDenied,
+    ]
+    for code in codes {
+        for (established, title) in [(true, "Che VPN 連線已結束"), (false, "Che VPN 無法完成連線")] {
+            #expect(FailureAlert.report(.failed(code, established: established), transport: .pulse)?.title == title, "\(code)")
+        }
     }
-    #expect(FailureAlert.title(for: .gatewayDenied, established: false) == "Che VPN 無法完成連線")
-    #expect(FailureAlert.title(for: .timeout, established: true) == "Che VPN 無法完成連線")
+}
+
+// spectra-scenario: session-termination / The gateway ends the session before the connection was there
+// spectra-scenario: session-termination / The gateway ends the session before the connection was there / text of an early end
+@Test func anEndBeforeTheConnectionWasThereIsSaidAsSuch() {
+    let start = "登入之後、連線建立之前，閘道就結束了工作階段"
+    let again = "請重新連線並登入。每次都停在這裡時，請向服務單位確認這個帳號能不能用這種方式連線。"
+    let rows: [(Failure, String)] = [
+        (.sessionTimedOut, start + "：工作階段已逾時。" + again),
+        (.sessionReplaced, start + "：同一個帳號在別處建立了新的連線。重新連線可能中斷另一邊，請先確認。"),
+        (.sessionEnded, start + "。" + again),
+        (.gatewayDenied, Failure.gatewayDenied.message),
+    ]
+    for (code, text) in rows {
+        #expect(FailureAlert.report(.failed(code, established: false), transport: .pulse)?.text == text)
+        #expect(FailureAlert.report(.failed(code, established: true), transport: .pulse)?.text == code.message)
+    }
 }
 
 // spectra-scenario: session-termination / A failure is recorded with whether the session was established
@@ -135,8 +154,8 @@ private func session(
         Tunnel.failed(replaced, established: false)
             == .failed(.sessionReplaced, gatewayErrorType: 6, established: false))
     #expect(Tunnel.failed(PulseError.denied, established: false) == .failed(.gatewayDenied, gatewayErrorType: nil, established: false))
-    // A step before the data transfer (signing in, the plan request, the network set-up) is never established:
-    // this is the function runSession calls for those steps, so a wrong flag there fails here.
+    // A step before the data transfer (signing in, the plan request, the network set-up) is never established. That
+    // `runSession` and `run` use these two functions is tested in ScopeTests.
     #expect(
         Tunnel.abandon(setupError: replaced) == .failed(.sessionReplaced, gatewayErrorType: 6, established: false))
     #expect(
@@ -145,12 +164,16 @@ private func session(
     #expect(Tunnel.abandon(setupError: CancellationError()) == .disconnected)
     // The data transfer is the one caller that says "established": its errors reach the dialog with the flag.
     #expect(
-        Tunnel.conclude(transferError: replaced, restored: true)
+        Tunnel.conclude(transferError: replaced, restored: true, established: true)
             == .failed(.sessionReplaced, gatewayErrorType: 6, established: true))
-    #expect(Tunnel.conclude(transferError: nil, restored: true) == .disconnected)
-    #expect(Tunnel.conclude(transferError: CancellationError(), restored: true) == .disconnected)
+    #expect(Tunnel.conclude(transferError: nil, restored: true, established: true) == .disconnected)
+    #expect(Tunnel.conclude(transferError: CancellationError(), restored: true, established: true) == .disconnected)
     // When restoring the network settings fails, that failure is the code that is reported.
-    #expect(Tunnel.conclude(transferError: nil, restored: false) == .failed(.networkCleanup, established: true))
+    #expect(Tunnel.conclude(transferError: nil, restored: false, established: true) == .failed(.networkCleanup, established: true))
+    // The person stopped it before the first data was carried, and the settings were not restored.
+    #expect(
+        Tunnel.conclude(transferError: CancellationError(), restored: false, established: false)
+            == .failed(.networkCleanup, established: false))
     // The two events differ: the dialog reads the flag, so it must not be dropped on the way.
     #expect(Tunnel.failed(replaced, established: true) != Tunnel.failed(replaced, established: false))
 }
@@ -179,21 +202,21 @@ private func session(
 @Test func failedCleanUpKeepsTheReasonTheGatewayEndedTheSession() {
     func ended(_ errorType: UInt32?) -> Error { PulseError.sessionEnded(errorType: errorType) }
     #expect(
-        Tunnel.conclude(transferError: ended(6), restored: false)
+        Tunnel.conclude(transferError: ended(6), restored: false, established: true)
             == .failed(.networkCleanup, gatewayErrorType: 6, established: true, endedBy: .sessionReplaced))
     #expect(
-        Tunnel.conclude(transferError: ended(8), restored: false)
+        Tunnel.conclude(transferError: ended(8), restored: false, established: true)
             == .failed(.networkCleanup, gatewayErrorType: 8, established: true, endedBy: .sessionTimedOut))
     #expect(
-        Tunnel.conclude(transferError: ended(nil), restored: false)
+        Tunnel.conclude(transferError: ended(nil), restored: false, established: true)
             == .failed(.networkCleanup, gatewayErrorType: nil, established: true, endedBy: .sessionEnded))
     // The transfer ended in another way: there is no reason of the gateway to keep.
     let plain = TunnelEvent.failed(.networkCleanup, gatewayErrorType: nil, established: true, endedBy: nil)
-    #expect(Tunnel.conclude(transferError: nil, restored: false) == plain)
-    #expect(Tunnel.conclude(transferError: PulseError.transport, restored: false) == plain)
+    #expect(Tunnel.conclude(transferError: nil, restored: false, established: true) == plain)
+    #expect(Tunnel.conclude(transferError: PulseError.transport, restored: false, established: true) == plain)
     // The settings were restored: the event is the one of the ended session, as before.
     #expect(
-        Tunnel.conclude(transferError: ended(6), restored: true)
+        Tunnel.conclude(transferError: ended(6), restored: true, established: true)
             == .failed(.sessionReplaced, gatewayErrorType: 6, established: true, endedBy: nil))
 }
 
@@ -209,8 +232,11 @@ private func session(
     #expect(line(nil, nil, .auto) == "networkCleanup · auto")
     // The text: the message of the failure, an empty line, the sentence for the ended-by code.
     let both = Failure.networkCleanup.message + "\n\n在這之前，閘道已經結束這次連線：工作階段已逾時。"
-    #expect(FailureAlert.text(for: .networkCleanup, endedBy: .sessionTimedOut) == both)
-    #expect(FailureAlert.text(for: .networkCleanup, endedBy: nil) == Failure.networkCleanup.message)
+    func text(_ endedBy: Failure?) -> String? {
+        FailureAlert.report(.failed(.networkCleanup, established: true, endedBy: endedBy), transport: .pulse)?.text
+    }
+    #expect(text(.sessionTimedOut) == both)
+    #expect(text(nil) == Failure.networkCleanup.message)
 }
 
 // spectra-scenario: session-termination / The failure dialog of a failed clean-up is shown / sentence for the ended-by code
@@ -222,13 +248,13 @@ private func session(
         (.sessionEnded, "在這之前，閘道已經結束這次連線。"),
     ]
     for (code, sentence) in rows {
-        let text = Failure.networkCleanup.explanation(endedBy: code)
+        let text = Failure.networkCleanup.explanation(endedBy: code, established: true)
         #expect(text == Failure.networkCleanup.message + "\n\n" + sentence)
         // The clean-up is what the person acts on: the added sentence does not tell them to reconnect.
         #expect(!text.contains("請重新連線"))
     }
     // A code that is not an ended session adds nothing.
-    #expect(Failure.networkCleanup.explanation(endedBy: .gatewayDenied) == Failure.networkCleanup.message)
+    #expect(Failure.networkCleanup.explanation(endedBy: .gatewayDenied, established: true) == Failure.networkCleanup.message)
 }
 
 // spectra-scenario: session-termination / A tunnel event becomes the stored failure and the dialog
@@ -242,9 +268,9 @@ private func session(
     #expect(cleanUp.failure == .networkCleanup)
     #expect(cleanUp.endedBy == .sessionTimedOut)
     #expect(cleanUp.gatewayErrorType == 8)
-    #expect(cleanUp.title == "Che VPN 無法完成連線")
+    #expect(cleanUp.title == "Che VPN 連線已結束")
     #expect(cleanUp.diagnostic == "networkCleanup · sessionTimedOut (8) · pulse")
-    #expect(cleanUp.text == Failure.networkCleanup.explanation(endedBy: .sessionTimedOut))
+    #expect(cleanUp.text == Failure.networkCleanup.explanation(endedBy: .sessionTimedOut, established: true))
     let replaced = try #require(
         FailureAlert.report(.failed(.sessionReplaced, gatewayErrorType: 6, established: true), transport: .pulse))
     #expect(replaced.failure == .sessionReplaced)
@@ -253,7 +279,7 @@ private func session(
     #expect(replaced.title == "Che VPN 連線已結束")
     #expect(replaced.diagnostic == "sessionReplaced (6) · pulse")
     #expect(replaced.text == Failure.sessionReplaced.message)
-    // The same code before the session was established: the title says so, the rest is the same.
+    // The same code before the session was established: title and text say so, the rest is the same.
     let early = try #require(
         FailureAlert.report(.failed(.sessionReplaced, gatewayErrorType: 6, established: false), transport: .pulse))
     #expect(early.title == "Che VPN 無法完成連線")
@@ -261,6 +287,8 @@ private func session(
     #expect(early.endedBy == nil)
     #expect(early.gatewayErrorType == 6)
     #expect(early.diagnostic == "sessionReplaced (6) · pulse")
+    #expect(early.text == Failure.sessionReplaced.explanation(endedBy: nil, established: false))
+    #expect(early.text != replaced.text)
     let refused = try #require(
         FailureAlert.report(.failed(.gatewayDenied, established: false), transport: .auto))
     #expect(refused.failure == .gatewayDenied)
@@ -269,6 +297,23 @@ private func session(
     #expect(refused.title == "Che VPN 無法完成連線")
     #expect(refused.diagnostic == "gatewayDenied · auto")
     #expect(refused.text == Failure.gatewayDenied.message)
+    // What does not go together is left out, as it is when it is stored.
+    for (failure, endedBy) in [(Failure.gatewayDenied, Failure.sessionTimedOut), (.networkCleanup, .gatewayDenied)] {
+        let odd = try #require(
+            FailureAlert.report(
+                .failed(failure, gatewayErrorType: 8, established: true, endedBy: endedBy), transport: .pulse))
+        #expect(odd.endedBy == nil && odd.gatewayErrorType == nil)
+        #expect(odd.diagnostic == "\(failure.rawValue) · pulse" && odd.text == failure.message)
+    }
     // A session that was disconnected has no failure to store or show.
     #expect(FailureAlert.report(.disconnected, transport: .pulse) == nil)
+}
+
+/// Not the text of a set-up that failed: the interface is fine, and the person has to connect again.
+@Test func aChangeOfTheSettingsIsSaidAsSuch() {
+    #expect(Tunnel.failure(PulseError.settingsChanged) == .settingsChanged)
+    let message = Failure.settingsChanged.message
+    #expect(message.contains("網路設定") && message.contains("重新連線"))
+    #expect(!message.contains("介面"))
+    #expect(NextAction.forStatus(.failed, phase: .unknown, failure: .settingsChanged) == .retry)
 }

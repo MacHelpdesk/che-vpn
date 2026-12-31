@@ -1,6 +1,6 @@
 # Che VPN
 
-在 macOS 用自然語言管理 Pulse VPN。Che VPN 自行處理 TLS、IF-T 訊息、EAP 驗證和 IPv4 通道。執行時無須安裝 Ivanti、OpenConnect 或 Homebrew。網站登入與兩步驟驗證留在 Mac 上。
+在 macOS 用自然語言管理 Pulse VPN。Che VPN 自行處理 TLS、IF-T 訊息、EAP 驗證和 IPv4 通道。執行時無須安裝 Ivanti、OpenConnect 或 Homebrew。它用的就是 Pulse 的協定，只是不經過 Pulse Secure（Ivanti）App：登入視窗裡是同一個閘道的網站登入，登入後由 Che VPN 建立 Pulse 通道，不需要另外開 Pulse Secure。網站登入與兩步驟驗證留在 Mac 上。
 
 目前的版本是 **0.7.0**，[發布檔](https://github.com/MacHelpdesk/che-vpn/releases/tag/v0.7.0)經過 Developer ID 簽章與 Apple 公證。0.3 系列已在一組獲授權的入口完成原生交握、網站登入、EAP 和雙向傳輸。伺服器的驗證方式可能不同，請先看 [支援範圍與實測結果](docs/compatibility.md)。
 
@@ -21,7 +21,7 @@ codex mcp get che-vpn
 4. 只有通過 EAP 且收到有效的網路設定，macOS 才會詢問是否授權建立網路介面。請只在自己發起的連線上授權。
 5. 連線後，登入視窗會收起。可從選單列中斷連線，也可以請 AI 操作。關閉 AI 對話不會中斷 VPN。
 
-升級時執行 `make install`。原有識別碼、登入偏好和 MCP 註冊路徑會保留。已經連線的程序會繼續使用啟動時的版本，下次連線才使用新版。升級後請重新啟動 AI 用戶端，讓 MCP 伺服器換成新版。要替連線取名稱時，請先中斷所有連線再升級，並重新啟動每一個 AI 用戶端：還在執行的舊版程序寫回設定時會把名稱丟掉（見 [MCP 指令](#mcp-指令)裡關於名稱的說明）。新版記錄了舊版認不得的失敗代碼時，還在執行的舊版程序會把那一筆失敗顯示成 `unrecognized`，其他設定照常讀得出來，狀態檔裡原本的代碼不會被改掉，換成認得它的版本就讀得出來；加入這項處理之前建置的程序沒有這個行為（版本號同樣是 0.3.2），會回報設定檔格式不符，重新啟動後就正常，設定本身沒有壞。
+升級時執行 `make install`。原有識別碼、登入偏好和 MCP 註冊路徑會保留。已經連線的程序會繼續使用啟動時的版本，下次連線才使用新版。升級後請重新啟動 AI 用戶端，讓 MCP 伺服器換成新版。要替連線取名稱時，請先中斷所有連線再升級，並重新啟動每一個 AI 用戶端：還在執行的舊版程序寫回設定時會把名稱丟掉（見 [MCP 指令](#mcp-指令)裡關於名稱的說明）。不同版本共用同一份狀態檔：升級後還在執行的舊版程序，或降版後的舊版，讀到自己認不得的失敗代碼時，會把那一筆失敗顯示成 `unrecognized`，其他設定照常讀得出來。下一次連線會換掉整筆紀錄；在那之前，狀態檔裡原本的代碼不會被改掉，換成認得它的版本就讀得出來。加入這項處理之前建置的程序沒有這個行為（版本號同樣是 0.3.2），會回報設定檔格式不符，重新啟動後就正常，設定本身沒有壞。
 
 ### 在 Claude Code 使用
 
@@ -31,6 +31,21 @@ codex mcp get che-vpn
 claude plugin marketplace add MacHelpdesk/mac-helpdesk
 claude plugin install che-vpn@mac-helpdesk
 ```
+
+第一次新增連線：
+
+1. 重新啟動 Claude Code。第一次啟動會下載並安裝程式，在 `/mcp` 看得到 `che-vpn` 是否已連上。
+2. 請 AI「新增一組 VPN」，在本機跳出的視窗貼上服務單位提供的 HTTPS 入口；或在終端機執行 `"$HOME/.local/bin/che-vpn" add`。
+3. 之後從「列出 VPN，幫我連第一組」開始，與上面 Codex 的第 2 到 5 步相同。
+
+升級：
+
+```sh
+claude plugin marketplace update mac-helpdesk
+claude plugin update che-vpn@mac-helpdesk
+```
+
+再重新啟動 Claude Code，plugin 會在啟動時安裝新版的程式。已經連線的程序會繼續使用啟動時的版本。
 
 0.4.0 是從 `psychquant-claude-plugins` 安裝的。換到新的來源時，先移除舊的再安裝。程式、連線設定與已存的帳密都不受影響：
 
@@ -51,7 +66,7 @@ plugin 啟動時會看 `~/.local/bin/che-vpn` 的版本：
 - 與 plugin 相同或更新：直接使用，不下載任何東西。
 - 沒有安裝，或比 plugin 舊：從 GitHub 下載同一版的發布檔，確認 Developer ID 簽章、三個程式的身分與 Apple 公證，通過才安裝到 `~/.local/libexec` 並啟動。
 - 任何一步失敗就停下並寫出原因，不會改用舊版，也不會覆寫不是 Che VPN 建立的檔案。原因可以在 Claude Code 的 `/mcp` 看到。
-- 家目錄、`~/.local` 裡相關的目錄或程式若有其他帳號能改寫，也會停下，連已安裝的版本都不啟動。若你的終端機把 `umask` 設成 `002`，`make install` 裝出來的檔案群組可以改寫，就會遇到；用 `chmod go-w ~/.local ~/.local/bin ~/.local/libexec` 與 `chmod -R go-w ~/.local/libexec/che-vpn-build-*` 修正。家目錄在外接磁碟上時，若那個磁碟設成忽略擁有者，也會停下；用 `sudo diskutil enableOwnership` 加上磁碟的位置修正。家目錄在 SMB、WebDAV、AFP、FAT、exFAT 或 FUSE 的磁碟上時不能使用：那類磁碟的擁有者與權限是這台電腦或某個程式編出來的，看不出實際上誰能改寫。
+- 家目錄、`~/.local` 裡相關的目錄或程式若有其他帳號能改寫，也會停下，連已安裝的版本都不啟動。若你的終端機把 `umask` 設成 `002`，`make install` 裝出來的檔案群組可以改寫，就會遇到；用 `chmod go-w ~/.local ~/.local/bin ~/.local/libexec` 與 `chmod -R go-w ~/.local/libexec/che-vpn-build-*` 修正。家目錄在外接磁碟上時，若那個磁碟設成忽略擁有者，也會停下；用 `sudo diskutil enableOwnership` 加上磁碟的位置修正。家目錄在 SMB、WebDAV、AFP、FAT、exFAT 或 FUSE 的磁碟上時不能使用（FUSE-T 這類由本機程式以 NFS 提供的也算）：那類磁碟的擁有者與權限是這台電腦或某個程式編出來的，看不出實際上誰能改寫。家目錄在別台伺服器的 NFS 上時可以使用，擁有者與權限以伺服器說的為準。
 
 第一次下載可能比 Claude Code 等待 MCP 伺服器啟動的時間久。被中斷的下載不會接續，所以遇到時請用 `MCP_TIMEOUT` 放寬時間再啟動一次，例如 `MCP_TIMEOUT=120000 claude`。
 
@@ -65,7 +80,8 @@ Codex 的註冊不受影響，兩邊可以同時使用同一份安裝。停用�
 | --- | --- |
 | 記住網站登入 | 每組連線有自己的 WebKit 儲存區。網站若允許，可沿用登入狀態。選「不要記住」時使用私密視窗 |
 | 儲存帳號與固定密碼 | 選用 [che-keychain](https://github.com/PsychQuant/che-keychain) 的簽章版本，安裝到 `~/bin/che-keychain`。在該程式的原生視窗輸入帳密，程式分別驗證兩個項目 |
-| 從鑰匙圈填入 | 在 Che VPN 的登入視窗按「從鑰匙圈填入」，核對 VPN 入口與目前登入網站，再確認這一次的填入。若 macOS 詢問權限，可選擇單次允許。請自行按網站的登入按鈕 |
+| 從鑰匙圈填入 | 在 Che VPN 的登入視窗按「從鑰匙圈填入」，核對 VPN 入口與目前登入網站，再確認這一次的填入。登入頁一開始只有帳號欄時先填帳號；選了使用密碼的驗證方式、出現密碼欄之後，再按一次填密碼。不能填時，視窗下方會說明原因。若 macOS 詢問權限，可選擇單次允許。請自行按網站的登入按鈕 |
+| 登入頁的顯示 | 除了你要求填入的欄位，登入視窗照網站給的內容顯示，不修改網頁。實際見過一個 Pulse 閘道的登入頁，密碼欄的中文標籤是亂碼：那是閘道自己的程式把中文逐位元組寫進網頁，別的瀏覽器以中文開同一頁也會這樣，不影響登入 |
 | 第二步驗證 | 由服務單位決定是否重新驗證。程式不儲存驗證碼、不自動送出登入表單，也不會替使用者核准通知 |
 
 若帳密已經存在，Che VPN 不會覆寫。請在 Mac 的「鑰匙圈存取」管理現有項目。簽章驗證失敗、存取受限或資料不完整時，也會保留原有項目。
@@ -143,12 +159,65 @@ che-vpn scope ID 192.0.2.10 198.51.100.0/24
 - `vpn_borrow` 與 `vpn_return` 給「某個步驟需要機構網路」的情況用，見下面的〈借用連線〉。
 - `vpn_wait` 可另指定 `target`（`connected` 或 `disconnected`）、`timeout_seconds`（1 至 45 秒，預設 15）和 `borrow_id`（只有 MCP 工具有，見〈借用連線〉）。逾時只停止等待，終端機回傳狀態碼 2。
 - `vpn_add` 最多等待 45 秒。視窗還開著時回覆 `add_pending`，完成後用 `vpn_list` 查看結果。視窗開啟 120 秒後自動關閉，同時只能開一個，第二次呼叫會回覆 `busy`。
-- 連線可以有名稱，方便分辨哪一組是哪個單位的 VPN。名稱是選填的：在新增連線的視窗裡填，或之後用 `vpn_rename`（終端機是 `che-vpn rename`）設定，`name` 給空字串就是清除。有名稱的連線，回覆裡的狀態多一個 `name` 欄位；沒有名稱的不帶這個欄位。名稱去掉頭尾空白後要有 1 到 40 個字元、最多 80 個 Unicode 碼位，不能以疊加符號開頭，空格後面也不能直接接疊加符號，不能有換行、控制字元或看不見的字元，空白只能用一般空格或全形空格，不能含有 `://`、`/`、`\`、`@` 或雙引號，不能有連續兩個冒號，不能含有連線的識別碼（`vpn_` 加十六個十六進位字元），文字、數字或連字號之間不能有點或冒號，也不能與另一組連線的名稱相同（只差在大小寫、全形半形或相容寫法的算相同，例如 `Ⅱ` 與 `II`）；不合規則時回覆 `invalidName`，設定不變。這些規則擋的是網址、主機名稱與 IP 位址常見的寫法（直接貼上的、用全形字寫的、用括號裡的數字或字母寫的），`v1.2` 這種寫法也會一起被擋。它們擋不住每一種寫法：點的旁邊加空白或別的符號、用其他文字系統的標點代替點或斜線、只有一段的主機名稱（例如 `localhost`）都會通過。一段普通文字是不是帳號、密碼，或是不是一句指令，程式也分辨不出來。連線中也可以改名，不影響通道。指定連線仍然只用 `profile_id`，不能用名稱。名稱會顯示給 AI，請勿放入網址、帳號或密碼。0.4.0 與更早的版本不認得名稱：它讀設定時會略過名稱，寫回設定時會把名稱丟掉。舊版的伺服器與還連著的舊版登入程式都會寫設定（登入程式在連線結束時寫），所以更新之前請先中斷所有連線，更新之後請重新啟動每一個 AI 用戶端（Claude Code 與 Codex 共用同一份安裝時，兩邊都要），再替連線取名稱。
+- 連線可以有名稱，方便分辨哪一組是哪個單位的 VPN。名稱是選填的：在新增連線的視窗裡填，或之後用 `vpn_rename`（終端機是 `che-vpn rename`）設定，`name` 給空字串就是清除。有名稱的連線，回覆裡的狀態多一個 `name` 欄位；沒有名稱的不帶這個欄位。名稱去掉頭尾空白後要有 1 到 40 個字元、最多 80 個 Unicode 碼位，不能以疊加符號開頭，空格後面也不能直接接疊加符號，不能有換行、控制字元或看不見的字元，空白只能用一般空格或全形空格，不能含有 `://`、`/`、`\`、`@` 或雙引號，不能有連續兩個冒號，不能含有連線的識別碼（`vpn_` 加十六個十六進位字元），文字、數字或連字號之間不能有點或冒號（冒號後面是漢字或假名時可以，例如 `臺大：圖書館`），也不能與另一組連線的名稱相同（只差在大小寫、全形半形或相容寫法的算相同，例如 `Ⅱ` 與 `II`；用西里爾字母、希臘字母或片假名寫成看起來一樣的常見字也算，例如 `工` 與片假名 `エ`。其他看起來像的字，例如 `I` 與 `l`，仍算不同）；不合規則時回覆 `invalidName`，設定不變。這些規則擋的是網址、主機名稱與 IP 位址常見的寫法（直接貼上的、用全形字寫的、用括號裡的數字或字母寫的），`v1.2` 這種寫法也會一起被擋。它們擋不住每一種寫法：點的旁邊加空白或別的符號、用其他文字系統的標點代替點或斜線、只有一段的主機名稱（例如 `localhost`）都會通過。一段普通文字是不是帳號、密碼，或是不是一句指令，程式也分辨不出來。連線中也可以改名，不影響通道。原本有別的名稱時，改名的回覆帶 `previous_name`，看得出是從什麼改來的。名稱可以被改成另一組原本的名稱，所以登入前請看視窗上方的主機名稱，那才是真正連的網站。指定連線仍然只用 `profile_id`，不能用名稱。名稱會顯示給 AI，請勿放入網址、帳號或密碼。0.4.0 與更早的版本不認得名稱：它讀設定時會略過名稱，寫回設定時會把名稱丟掉。舊版的伺服器與還連著的舊版登入程式都會寫設定（登入程式在連線結束時寫），所以更新之前請先中斷所有連線，更新之後請重新啟動每一個 AI 用戶端（Claude Code 與 Codex 共用同一份安裝時，兩邊都要），再替連線取名稱。
 - 移除、清除或記住登入、變更協定都要在連線中斷或失敗時才能執行，使用中會回覆 `busy`。`vpn_check` 進行中也不能移除或清除登入；`vpn_connect` 開始時也會檢查版本，這時正在連線的那一組不能移除或清除登入，其他組仍然可以。反過來，移除或清除登入的途中（最長約 40 秒），任何一組連線都不能開始連線或做版本檢查，會回覆 `busy`，稍後再試即可；清除開始前就已經在做開始前版本檢查的那一組不受影響，會繼續連線。清除的途中若關掉 AI 用戶端或終端機，網站資料可能已經清掉而設定沒有改；設定有沒有改看得出來：清除登入用 `vpn_preference`（仍是 `remember` 就是沒有改），移除用 `vpn_list`（連線還在就是沒有移除）。網站資料有沒有清掉則看不出來。再要求一次就會完成。若清除失敗後過了一分鐘，沒有任何一組連線在使用（用 `vpn_list` 確認），也沒有別的 AI 用戶端或終端機正在做版本檢查、清除登入或移除，其他連線卻仍一直回覆 `busy`，請重新啟動這台 Mac。終端機指令相同。
 - `pulse_check_passed` 只表示版本交握通過，`requested` 表示已送出要求。只有 `connected` 代表已建立通道。特定內網服務是否可用仍取決於權限、路由及 DNS。
-- `eap_start` 表示準備登入，`web_login` 等待本人完成網站驗證，`eap_confirm` 等待閘道核准，`tunnel_setup` 取得網路設定，`system_approval` 等待系統授權。授權之後通道程式沒有及時連上時，0.6.0 之後的版本回報 `timeout`，請重新連線；0.6.0 與更早的版本回報 `helperUnavailable`。請依 `next_action` 判斷下一步，不要循環呼叫重連。
-- 登入視窗在背景等待達 90 秒會提醒一次。短暫斷網時，在工作階段仍有效的前提下，每次中斷最多嘗試恢復三次，不重新開登入視窗；恢復後不到兩分鐘又中斷，次數接著算。嘗試恢復的期間（狀態是 `reconnecting`），VPN 的路由與 DNS 會先撤回，這台 Mac 照沒有 VPN 時的樣子上網；恢復後再套用，不必重新授權。所以這段期間，原本走 VPN 的流量會改走一般網路。若要重新驗證、伺服器拒絕，或網路設定改變，就會停止。
-- 下列四種情況，`failure` 會是 `sessionTimedOut`、`sessionReplaced` 或 `sessionEnded` 之一，與登入階段被拒絕的 `gatewayDenied` 不同。前三種發生在已連上的連線。第一種是傳輸中收到閘道的結束通知，第二種是恢復時在取得網路設定那一步收到結束通知。這兩種照通知裡的數字分類：`sessionTimedOut` 表示工作階段逾時，`sessionReplaced` 表示同一個帳號在別處建立了新的連線，其他數字或讀不出數字時是 `sessionEnded`；通知裡有數字時，狀態會多一個 `gateway_error_type` 欄位，視窗的診斷代碼也會附上這個數字，隨通知送來的文字不會顯示或儲存。閘道送出通知後立刻關閉連線時，送出資料可能先以連線中斷或傳輸錯誤失敗；這時 Che VPN 會先等最多半秒，讓已經到達的通知被讀完，讀到了就照通知回報，沒有才當成斷網。這個做法沒有對真的閘道測過。連線若是被重設、已經到達的通知讀不出來，照原本的錯誤回報；送出失敗被歸成逾時或憑證錯誤時不等。第三種是恢復時被閘道拒絕而沒有收到結束通知（HTTP 401、403、驗證階段的拒絕，或閘道要求重新登入），沒有數字，一律回報 `sessionEnded`。第四種是登入成功後、第一次建立通道時收到結束通知，同樣照通知裡的數字分類，通知裡有數字時狀態同樣帶 `gateway_error_type`、診斷代碼同樣附上數字；這時連線還沒有建立過，視窗標題是「Che VPN 無法完成連線」，不是「Che VPN 連線已結束」。`sessionTimedOut` 與 `sessionEnded` 的 `next_action` 是 `retry`：重新連線並由本人登入。`sessionReplaced` 的 `next_action` 是 `review_failure`：重新連線可能中斷另一邊，請本人先確認。這四種以外的情況回報其他代碼，例如：恢復時閘道要求裝置檢查，回報 `hostCheckRequired`；閘道沒有送出結束通知就中斷，三次恢復都連不上時，回報 `transportError`；恢復時在版本交握或驗證階段就收到結束通知，回報 `pulseNegotiation` 或 `protocolMismatch`；連線結束後網路設定還原失敗時，`failure` 是 `networkCleanup`，`next_action` 是 `review_failure`，前三種情況也不例外：這時 `failure` 不是連線結束類的代碼，原本會回報的那個代碼改放在 `ended_by` 欄位（`sessionTimedOut`、`sessionReplaced` 或 `sessionEnded`），有數字時也帶 `gateway_error_type`。視窗與說明這個失敗的回覆（`vpn_status`、`vpn_wait`、被拒絕的 `vpn_connect`）先說明還原失敗，再用一句話說明閘道先前結束了這次連線與原因；診斷代碼寫成 `networkCleanup · sessionTimedOut (8) · pulse` 這樣的形式。連線不是在前三種情況下結束時，沒有 `ended_by`，也沒有 `gateway_error_type`。
+- `eap_start` 表示準備登入，`web_login` 等待本人完成網站驗證，`eap_confirm` 等待閘道核准，`tunnel_setup` 取得網路設定，`system_approval` 等待系統授權。授權之後通道程式沒有及時連上時，0.6.0 之後的版本回報 `timeout`，請重新連線；0.6.0 與更早的版本回報 `helperUnavailable`。要查是哪一步，見下面〈授權之後通道程式沒有連上〉。請依 `next_action` 判斷下一步，不要循環呼叫重連。
+- 在登入視窗按取消或關閉，會先確認一次。本人取消後狀態是 `failed`，`failure` 是 `loginCancelled`；要再登入時用 `vpn_reconnect`。
+- 登入視窗在背景等待達 90 秒會提醒一次。短暫斷網時，在工作階段仍有效的前提下，每次中斷最多嘗試恢復三次，不重新開登入視窗；恢復後不到兩分鐘又中斷，次數接著算。這台 Mac 完全沒有網路時不用掉次數，等網路回來才嘗試；醒著等了 10 分鐘還沒有網路，就結束連線（`transportError`）。嘗試恢復的期間（狀態是 `reconnecting`），VPN 的路由與 DNS 會先撤回，這台 Mac 照沒有 VPN 時的樣子上網；恢復後再套用，不必重新授權。所以這段期間，原本走 VPN 的流量會改走一般網路。恢復時閘道可能核發另一個位址給這台 Mac，換到另一個網路之後，閘道自己的位址也可能不同：路由、DNS 與其他設定都相同時，會用新的位址繼續，但核發的位址換了時，在這之前已經開著的連線（例如 SSH）綁在舊位址上，要重新連。其他設定改變時不會套用，連線結束，`failure` 是 `settingsChanged`，請重新連線並登入。要重新驗證或伺服器拒絕時也會停止。
+
+### 授權之後通道程式沒有連上
+
+這時回報 `timeout`。程式把啟動的每一步寫進這台 Mac 的系統紀錄。剛失敗之後在終端機看（要寫完整路徑，zsh 有同名的內建指令）：
+
+```bash
+/usr/bin/log show --last 15m --predicate 'subsystem == "org.psychquant.che-vpn"'
+```
+
+只看最後一次連線的時間之後，由上往下比對，第一個符合的就是。那段時間沒有任何紀錄時，連線還沒走到授權這一步，`timeout` 來自更早的步驟，例如登入等太久。
+
+| 那一次的紀錄裡 | 表示 |
+| --- | --- |
+| 有 `sign-in program: accepted the tunnel program` | 通道程式有接上，`timeout` 來自別的步驟 |
+| 有 `sign-in program: a program connected and was not accepted, or had left` | 有程式連上，但沒有被接受。也有 `tunnel program: connected` 時是通道程式太早離開；沒有時是別的程式連上來 |
+| 有 `tunnel program: connected` | 通道程式連上了，但太晚 |
+| 有 `tunnel program: started` | 通道程式啟動了，但自己的檢查沒過，或連不到登入程式；接著若有 `ended` 那一句，它寫出是哪一項；沒有就是被強制結束 |
+| 只有 `sign-in program: no tunnel program arrived in time` | 通道程式沒有啟動，例如管理者身分讀不到安裝位置的檔案 |
+
+寫進去的只有固定的英文句子，不含位址、帳號、檔案路徑或伺服器給的內容。系統自己會替每一筆加上程式的路徑與使用者編號，上面的指令不會顯示；要把紀錄交給別人時，請貼這個指令的輸出，不要給整份紀錄檔。
+
+### 閘道結束連線時的回報
+
+閘道結束工作階段時，`failure` 是下面三個代碼之一，與登入階段被拒絕的 `gatewayDenied` 不同。分類看閘道通知裡的數字：
+
+| `failure` | 意思 | 數字 | `next_action` |
+|---|---|---|---|
+| `sessionTimedOut` | 工作階段逾時 | 8 | `retry`：重新連線並由本人登入 |
+| `sessionReplaced` | 同一個帳號在別處建立了新的連線 | 6 | `review_failure`：重新連線可能中斷另一邊，請本人先確認 |
+| `sessionEnded` | 其他原因，或不知道原因 | 其他數字，或沒有 | `retry` |
+
+有數字時，狀態多一個 `gateway_error_type` 欄位，視窗的診斷代碼也附上它。隨通知送來的文字不會顯示或儲存。
+
+這三個代碼會在四種時候出現。前三種，連線已經建立過：
+
+1. 傳輸中收到閘道的結束通知。
+2. 恢復時收到結束通知，不論在哪一步。
+3. 恢復時被閘道拒絕，沒有收到結束通知（HTTP 401、403、驗證階段的拒絕，或要求重新登入）。沒有數字，一律是 `sessionEnded`。
+4. 登入成功後、連線建立之前收到結束通知。這時連線還沒有建立過，說明會寫「連線建立之前」；每次都停在這裡時，請向服務單位確認這個帳號能不能用這種方式連線。等待 macOS 授權的期間送來的通知，要到開始傳輸才讀得到，所以算成第 1 種。
+
+視窗的標題只看連線有沒有建立過：建立過是「Che VPN 連線已結束」，沒有建立過是「Che VPN 無法完成連線」。
+
+閘道送出通知後立刻關閉連線時，送出資料可能先以傳輸錯誤失敗。這時 Che VPN 從送出失敗起最多等半秒，讓已經到達的通知被讀完，讀到了就照通知回報，沒有才當成斷網。半秒是等通知的上限，不是保證多久之內回報。連線若是被重設、已經到達的通知讀不出來，照原本的錯誤回報；送出失敗被歸成逾時或憑證錯誤時不等；在本機量測，對方關閉連線不會被歸成這兩種（見[相容性紀錄](docs/compatibility.md)）。這個做法沒有對真的閘道測過。
+
+其他情況回報別的代碼，例如：
+
+- 閘道沒有送出結束通知就中斷，或很久沒有回應：先嘗試恢復，三次都連不上時是 `transportError`。
+- 閘道的憑證不被 macOS 接受：`certificateInvalid`，馬上回報，不等到時限。恢復時遇到的話，三次嘗試照樣做完，每次約 25 秒，因為無線網路的登入頁也可能代替閘道回答；最後一次仍是這樣才回報。
+- 恢復時閘道要求裝置檢查：`hostCheckRequired`。
+- 第一次連線、登入視窗開啟之前收到結束通知：這時沒有工作階段可以結束，和其他不該出現的回答一樣，版本交握階段是 `pulseNegotiation`，之後是 `protocolMismatch`。登入視窗開著的期間送來的通知，要到登入完成後才讀得到，所以算成上面的第 4 種。
+- 連線結束後網路設定還原失敗：`networkCleanup`，`next_action` 是 `review_failure`。不論連線為什麼結束都一樣，因為這是要先處理的事。
+
+還原失敗、而連線原本是在前三種時候結束的，上面的代碼改放在 `ended_by` 欄位，有數字時也帶 `gateway_error_type`。視窗與說明這個失敗的回覆（`vpn_status`、`vpn_wait`、被拒絕的 `vpn_connect`）先說明還原失敗，再用一句話說明閘道先前結束了這次連線；診斷代碼寫成 `networkCleanup · sessionTimedOut (8) · pulse` 這樣的形式。還原失敗、而連線是因為別的原因結束時，沒有 `ended_by`，也沒有 `gateway_error_type`。
 
 ## 借用連線
 
@@ -197,19 +266,20 @@ che-vpn scope ID 192.0.2.10 198.51.100.0/24
 make test
 make build
 .build/release/che-vpn-package check .build/package
-/usr/bin/python3 scripts/test_mcp.py .build/package/che-vpn
-/usr/bin/python3 scripts/test_flow.py .build/package/che-vpn
+CHE_VPN_PRODUCTS=.build/package swift test --filter ServeTests
 ```
 
-測試使用合成資料與本機通訊，不會登入 VPN 或取用真實密碼。詳見 [安全與儲存設計](docs/security.md)。
+最後一行對 `.build/package` 裡打包好的 `che-vpn` 再跑一次 MCP 與終端機指令的測試。測試使用合成資料、暫時的家目錄與本機通訊，不讀你的連線設定，不會登入 VPN 或取用真實密碼。詳見 [安全與儲存設計](docs/security.md)。
 
-先中斷現有連線。若要保留程式但停用 AI 操作，Codex 執行 `codex mcp remove che-vpn`；Claude Code 從 `/plugin` 停用或移除（用 `--plugin-dir` 載入的，啟動時不加它）。兩者都會留下程式與設定。移除前可先用 `che-vpn remove ID` 清除各組設定，並在「鑰匙圈存取」處理不再需要的項目。程式位於 `~/.local/libexec/che-vpn-build-*`，由 `~/.local/libexec/che-vpn` 及 `~/.local/bin/che-vpn` 連結。Claude Code 的 plugin 另外留下空的鎖檔 `~/.local/libexec/.che-vpn-install.lock`；下載被強制中斷時，還可能留下 `~/.local/libexec/.che-vpn-download.*`。只刪除這些專屬項目。
+先中斷現有連線。若要保留程式但停用 AI 操作，Codex 執行 `codex mcp remove che-vpn`；Claude Code 執行 `claude plugin disable che-vpn@mac-helpdesk` 停用，或 `claude plugin uninstall che-vpn@mac-helpdesk` 移除，再重新啟動（用 `--plugin-dir` 載入的，啟動時不加它）。兩者都會留下程式與設定。移除前可先用 `che-vpn remove ID` 清除各組設定，並在「鑰匙圈存取」處理不再需要的項目。程式位於 `~/.local/libexec/che-vpn-build-*`，由 `~/.local/libexec/che-vpn` 及 `~/.local/bin/che-vpn` 連結。Claude Code 的 plugin 另外留下空的鎖檔 `~/.local/libexec/.che-vpn-install.lock`；下載被強制中斷時，還可能留下 `~/.local/libexec/.che-vpn-download.*`；`make install` 被強制中斷時，可能留下 `~/.local/libexec/.che-vpn-` 加一串識別碼的資料夾，一小時後再安裝時會清掉。只刪除這些專屬項目。
 
 ## 發版（維護者）
 
-發布檔是一個壓縮檔 `che-vpn-<版本>-macos.zip`，最上層只有 `che-vpn` 與 `Che VPN.app`。三個程式都是 arm64 加 x86_64 的通用執行檔，各自以自己的識別名稱用 Developer ID 簽章並開啟強化執行環境，整包送 Apple 公證，公證票證附在 `Che VPN.app` 上，授權條款在 `Che VPN.app/Contents/Resources/LICENSE`。
+發布檔是一個壓縮檔 `che-vpn-<版本>-macos.zip`，最上層只有 `che-vpn` 與 `Che VPN.app`。三個程式都是 arm64 加 x86_64 的通用執行檔，各自以自己的識別名稱用 Developer ID 簽章並開啟強化執行環境，整包送 Apple 公證，公證票證附在 `Che VPN.app` 上，授權條款在 `Che VPN.app/Contents/Resources/LICENSE`，用到的套件的授權條款與聲明在旁邊的 `THIRD-PARTY-NOTICES.txt`。
 
-plugin 的啟動程式檢查壓縮檔裡的檔名、版本、簽章與公證，有一項不符就不安裝。它不另外檢查的有：程式是不是兩種架構都有、有沒有開啟強化執行環境、有沒有附授權條款，以及票證有沒有附在 App 上（它只問有沒有公證；附了票證的 App 不必連線就查得到，`che-vpn` 是獨立的執行檔，附不了票證，一定要連線查）。這些由下面的步驟負責：不是通用執行檔時第一步就停下；強化執行環境在第一步簽章時開啟，授權條款也在第一步放入；票證附不上時第三步就停下。
+第三方聲明每次打包時重新產生，內容取自 `Package.resolved` 鎖定的每一個套件；套件的原始碼不是鎖定的那一版、或最上層找不到授權條款時，打包會停下。打包不會檢查程式是不是用這些套件建置的，所以換過套件之後要先建置；上面的 `make` 指令都會先做。連進程式的套件裡若收了別人的程式卻沒有附授權（目前只有 Yams 裡的 libyaml），把那一份放在 `Resources/notices/<套件>/`；新增或升級套件時要自己看有沒有這種情況，程式看不出來。
+
+plugin 的啟動程式檢查壓縮檔裡的檔名、版本、簽章與公證，有一項不符就不安裝。它不另外檢查的有：程式是不是兩種架構都有、有沒有開啟強化執行環境、有沒有附授權條款與第三方聲明，以及票證有沒有附在 App 上（它只問有沒有公證；附了票證的 App 不必連線就查得到，`che-vpn` 是獨立的執行檔，附不了票證，一定要連線查）。這些由下面的步驟負責：不是通用執行檔時第一步就停下；強化執行環境在第一步簽章時開啟，授權條款與第三方聲明也在第一步放入；票證附不上時第三步就停下。
 
 需要鑰匙圈裡的 Developer ID Application 憑證，以及用 `xcrun notarytool store-credentials` 存好的公證設定。分三步，依序執行，不要在同一個目錄同時跑兩步。三步都會連到 Apple（時間戳、公證、票證），只有第二步會把程式上傳：
 
@@ -219,7 +289,7 @@ make release-notarize NOTARY_PROFILE="<公證設定的名稱>"   # 確認是發�
 make release-finish                                        # 附上票證、重新壓縮、解開後檢查內容、版本、簽章與公證
 ```
 
-`make release-signed` 依序做完三步。公證剛通過時，第三步可能因為 Apple 那邊還查不到 `che-vpn` 的公證而停下；過幾分鐘再執行一次 `make release-finish` 就好，不必重做前兩步（[#36](https://github.com/MacHelpdesk/che-vpn/issues/36)）。
+`make release-signed` 依序做完三步。公證剛通過時，Apple 那邊可能還查不到 `che-vpn` 的公證；第三步會說明原因，每 30 秒再查一次，最多等 15 分鐘。還是查不到才停下，那時確認網路，再執行一次 `make release-finish`，不必重做前兩步。
 
 結果在 `.build/dist/`，旁邊有 SHA-256；沒有通過檢查的檔案不會放進去。那裡已經有同一版的壓縮檔或它的 `.sha256` 時，第三步會停下，不會覆寫；要重做同一版，先把這兩個檔移走。啟動程式不比對這個 `.sha256`。發布到 GitHub 時，tag 是 `v<版本>`，檔名照上面的格式，plugin 才找得到。
 

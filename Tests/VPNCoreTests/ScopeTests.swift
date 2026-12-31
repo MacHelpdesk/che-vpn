@@ -4,10 +4,6 @@ import Testing
 
 @testable import VPNCore
 
-private let products = URL(fileURLWithPath: #filePath)
-    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    .appendingPathComponent(".build/debug")
-
 private func scratch() -> (Store, URL) {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-scope-\(UUID().uuidString)")
     return (Store(directory: folder), folder)
@@ -342,6 +338,22 @@ private func full(_ store: Store, _ open: String, _ unit: String, _ close: Strin
         #expect(try store.status(ids[0]).scope == state)
         if let kept { #expect(try scopes(store) == kept) }
     }
+}
+
+// spectra-scenario: connection-scope / A write would make the file too large
+/// The code of another version is what fills the file.
+@Test func aFailureCodeOfAnyLengthDoesNotKeepTheFileFull() throws {
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let ids = try plant(store, scope: "[\"192.0.2.10/32\"]", name: "Lab", failure: "codeFromANewerVersion")
+    let file = store.directory.appendingPathComponent("state.json")
+    let text = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+    let long = String(repeating: "x", count: Store.largest - text.utf8.count)
+    try Data(text.replacingOccurrences(of: "\"codeFromANewerVersion\"", with: "\"\(long)\"").utf8).write(to: file)
+    #expect(try store.status(ids[1]).failure == .unrecognized)
+    for n in 1...3 { _ = try store.add("https://more\(n).example.org/portal") }
+    #expect(try size(store) < 5000 && store.read().endpoints.count == ids.count + 3)
+    #expect(try store.status(ids[1]).failure == .unrecognized)
 }
 
 /// A write that fits changes nothing about how the file is written.

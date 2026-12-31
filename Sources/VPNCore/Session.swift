@@ -11,9 +11,13 @@ package enum Failure: String, Error, Codable, Sendable {
     case sessionTimedOut, sessionReplaced, sessionEnded
     /// None of the addresses the person limited the connection to is given by the gateway, or the scope cannot be read.
     case scopeUnavailable
+    /// The gateway took the session back after a lost transport, but gave other routes, DNS or other settings than
+    /// before.
+    case settingsChanged
     /// A code the state file holds that this version does not know: another version of Che VPN wrote it
     /// (a newer one while this process was still running, or the one installed before a downgrade).
-    /// It is how such a code is reported, never what is stored: `Session.failureCode` keeps the text.
+    /// It is how such a code is reported, not what is stored: `Session.failureCode` keeps the text. Only a file that
+    /// would be too large gets it in place of the text.
     case unrecognized
 }
 
@@ -50,7 +54,8 @@ enum NextAction: String, Codable, Sendable {
                 return .checkPolicy
             case .helperUnavailable, .launchFailed: return .checkInstallation
             case .transportError, .workerStopped: return .checkNetwork
-            case .timeout, .loginExpired, .loginCancelled, .sessionTimedOut, .sessionEnded: return .retry
+            case .timeout, .loginExpired, .loginCancelled, .sessionTimedOut, .sessionEnded, .settingsChanged:
+                return .retry
             default: return .review
             }
         }
@@ -82,6 +87,17 @@ struct Status: Codable, Sendable {
     var closesOnReturn: Bool? = nil
     /// Whether only addresses the person chose go through the VPN. Absent for a global connection. Never which ones.
     var scope: ScopeState? = nil
+
+    /// Whether the connection had been there. The phase of a failure is the last one before it. An older record without
+    /// a phase says nothing about it: then the text stays the one of an ended connection.
+    var established: Bool {
+        switch phase {
+        case .online, .recovering, .stopping, .unknown, .idle: true
+        case .consent, .tunnel, .checkingPulse, .openingLogin, .webLogin, .eapStart, .eapConfirm, .tunnelSetup,
+            .systemApproval:
+            false
+        }
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id, slot, state, failure, phase, transport, name, borrows, scope
@@ -146,20 +162,36 @@ struct Session: Codable, Sendable {
     let run: UUID
     let created: Date
     var attached = false
-    var state: VPNState = .connecting
+    /// The state, the phase and the protocol are kept as the state file holds them, for the same reason as the failure
+    /// code below. A value this version does not know is read as `unknown`, and an unknown protocol as none.
+    var stateCode: String
+    var state: VPNState {
+        get { VPNState(rawValue: stateCode) ?? .unknown }
+        set { stateCode = newValue.rawValue }
+    }
     /// The failure code exactly as the state file holds it, also when this version does not know it.
     /// Keeping the text means that writing the file back never replaces a code another version recorded.
     var failureCode: String?
     /// The stored code as this version understands it: `unrecognized` for a code it does not know. A code
     /// this version does not know must not make the whole state file unreadable, because after an upgrade
     /// an older process keeps running and shares the file with the newer one.
+    /// `unrecognized` is only ever reported: setting it changes nothing, so that a failure that was read and is given
+    /// back never replaces the code that another version recorded.
     var failure: Failure? {
         get { failureCode.map { Failure(rawValue: $0) ?? .unrecognized } }
-        set { failureCode = newValue?.rawValue }
+        set { if newValue != .unrecognized { failureCode = newValue?.rawValue } }
     }
     // Legacy sessions lacked phase information. Never guess the stage of a previous failure.
-    var phase: Phase?
-    var transport: VPNProtocol?
+    var phaseCode: String?
+    var phase: Phase? {
+        get { phaseCode.map { Phase(rawValue: $0) ?? .unknown } }
+        set { phaseCode = newValue?.rawValue }
+    }
+    var transportCode: String?
+    var transport: VPNProtocol? {
+        get { transportCode.flatMap(VPNProtocol.init) }
+        set { transportCode = newValue?.rawValue }
+    }
     /// The number the gateway gave when it ended this session. Never the text it sent with it.
     var gatewayErrorType: UInt32?
     /// With the failure `networkCleanup`: the code of the gateway's end of session that came before the
@@ -183,16 +215,19 @@ struct Session: Codable, Sendable {
         self.run = run
         self.created = created
         self.attached = attached
-        self.state = state
-        self.failureCode = failure?.rawValue
-        self.phase = phase
-        self.transport = transport
+        self.stateCode = state.rawValue
+        self.failureCode = failure == .unrecognized ? nil : failure?.rawValue
+        self.phaseCode = phase?.rawValue
+        self.transportCode = transport?.rawValue
         self.gatewayErrorType = gatewayErrorType
     }
 
     /// `failureCode` is stored under the key `failure`: the file format is unchanged.
     private enum CodingKeys: String, CodingKey {
-        case id, run, created, attached, state, phase, transport, gatewayErrorType, loan
+        case id, run, created, attached, gatewayErrorType, loan
+        case stateCode = "state"
+        case phaseCode = "phase"
+        case transportCode = "transport"
         case failureCode = "failure"
         case endedCode = "endedBy"
     }
@@ -201,15 +236,9 @@ struct Session: Codable, Sendable {
 extension Store {
     private var workerFile: URL { directory.appendingPathComponent("worker.lock") }
 
-    private func workerRunning() throws -> Bool {
-        do {
-            _ = try Lease(workerFile, wait: false)
-            return false
-        } catch VPNError.busy { return true }
-    }
+    private func workerRunning() throws -> Bool { try Lease.isHeld(workerFile) }
 
-    /// The number a gateway gives belongs to an ended session: a failure carries or reports one only when it
-    /// is an ended session, or the network clean-up that failed after the gateway had ended the session.
+    /// Whether the code is one of the three that say the gateway ended the session.
     static func endedSession(_ failure: Failure?) -> Bool {
         failure == .sessionTimedOut || failure == .sessionReplaced || failure == .sessionEnded
     }
@@ -399,7 +428,8 @@ extension Store {
 
     /// Ends one borrow. Nil when no session holds it: then nothing is known about it and nothing is changed.
     /// The connection is ended in the same change, so that no borrow can come in between.
-    func giveBack(_ borrow: String, now: Date = Date()) throws -> (status: Status, stopped: Bool)? {
+    /// `unread`: the caller never got the identifier, so that nobody could return the borrow later.
+    func giveBack(_ borrow: String, unread: Bool = false, now: Date = Date()) throws -> (status: Status, stopped: Bool)? {
         struct Gone: Error {}
         do {
             return try update { value in
@@ -408,6 +438,8 @@ extension Store {
                     let index = value.endpoints.firstIndex(where: { $0.id == session.id })
                 else { throw Gone() }
                 let state = try snapshot(value, now: now)[index].state
+                // Whether the connection has to end cannot be told, and the borrow is the only record of that.
+                guard unread || state != .unknown else { throw VPNError.unavailable }
                 let left = loan.without(borrow)
                 value.session?.loan = left
                 let stops = left == nil && loan.opened && Self.inUse(state)
@@ -460,6 +492,21 @@ extension Store {
     }
 }
 
+/// What a failure keeps of the gateway's end of the session. What is stored and what the dialog shows both come from
+/// here, so that they cannot disagree.
+package struct EndOfSession: Equatable, Sendable {
+    /// Kept with a failed network clean-up only, and only when it is an ended-session code.
+    package let endedBy: Failure?
+    /// The number belongs to an ended session: the failure itself, or the one before the clean-up.
+    package let errorType: UInt32?
+
+    package init(_ failure: Failure?, endedBy: Failure?, errorType: UInt32?) {
+        let cleanUp = failure == .networkCleanup && Store.endedSession(endedBy)
+        self.endedBy = cleanUp ? endedBy : nil
+        self.errorType = cleanUp || Store.endedSession(failure) ? errorType : nil
+    }
+}
+
 package struct Worker: Sendable {
     let store: Store
     let run: UUID
@@ -472,38 +519,65 @@ package struct Worker: Sendable {
         endedBy: Failure? = nil
     ) throws -> Bool {
         let changed = try store.update { value in
-            guard let current = value.session, current.run == run,
-                current.state != .disconnected, current.state != .failed
-            else { return false }
-            if current.state == .disconnecting && state != .disconnected && state != .failed {
-                return false
-            }
-            value.session?.state = state
-            value.session?.failure = failure
-            // The ended-by code is kept only with a failed network clean-up, and only an ended-session code.
-            let cleanUp = state == .failed && failure == .networkCleanup && Store.endedSession(endedBy)
-            value.session?.endedCode = cleanUp ? endedBy?.rawValue : nil
-            // The number belongs to an ended session: the failure itself, or the one before the clean-up.
-            let ended = Store.endedSession(failure) || cleanUp
-            value.session?.gatewayErrorType = state == .failed && ended ? gatewayErrorType : nil
-            switch state {
-            case .connected: value.session?.phase = .online
-            case .reconnecting: value.session?.phase = .recovering
-            case .disconnecting: value.session?.phase = .stopping
-            case .disconnected: value.session?.phase = .idle
-            case .authenticationRequired: value.session?.phase = .webLogin
-            case .connecting:
-                switch phase {
-                case .eapStart, .eapConfirm, .tunnelSetup, .systemApproval: value.session?.phase = phase
-                default: value.session?.phase = .tunnel
-                }
-            case .unknown, .failed: break
-            }
-            return true
+            apply(state, failure: failure, phase: phase, gatewayErrorType: gatewayErrorType, endedBy: endedBy, to: &value)
         }
         // The local failure dialog may outlive the tunnel. It must not own the next session.
         if changed && (state == .disconnected || state == .failed) { lease.release() }
         return changed
+    }
+
+    /// Records how a tunnel failed. `established` is whether the connection had been there. False when there is nothing
+    /// to report: the person had asked to disconnect before the connection was there, and what stopped it then does
+    /// not matter any more, unless network settings may be left. The look at what the person asked and the record are
+    /// one step, so that a request in between cannot make the stored state and the dialog disagree.
+    package func fail(
+        _ failure: Failure, gatewayErrorType: UInt32?, endedBy: Failure?, established: Bool
+    ) throws -> Bool {
+        let reported = try store.update { value in
+            let current = value.session?.run == run ? value.session : nil
+            let asked = current?.state == .disconnecting && !established
+            if asked && failure != .networkCleanup && failure != .configurationFailed {
+                _ = apply(.disconnected, to: &value)
+                return false
+            }
+            // The phase of a failure says whether the connection had been there, and `stopping` hides it.
+            if asked { value.session?.phase = .tunnel }
+            _ = apply(.failed, failure: failure, gatewayErrorType: gatewayErrorType, endedBy: endedBy, to: &value)
+            return true
+        }
+        lease.release()
+        return reported
+    }
+
+    private func apply(
+        _ state: VPNState, failure: Failure? = nil, phase: Phase? = nil, gatewayErrorType: UInt32? = nil,
+        endedBy: Failure? = nil, to value: inout Registry
+    ) -> Bool {
+        guard let current = value.session, current.run == run,
+            current.state != .disconnected, current.state != .failed
+        else { return false }
+        if current.state == .disconnecting && state != .disconnected && state != .failed {
+            return false
+        }
+        value.session?.state = state
+        value.session?.failure = failure
+        let kept = EndOfSession(state == .failed ? failure : nil, endedBy: endedBy, errorType: gatewayErrorType)
+        value.session?.endedCode = kept.endedBy?.rawValue
+        value.session?.gatewayErrorType = kept.errorType
+        switch state {
+        case .connected: value.session?.phase = .online
+        case .reconnecting: value.session?.phase = .recovering
+        case .disconnecting: value.session?.phase = .stopping
+        case .disconnected: value.session?.phase = .idle
+        case .authenticationRequired: value.session?.phase = .webLogin
+        case .connecting:
+            switch phase {
+            case .eapStart, .eapConfirm, .tunnelSetup, .systemApproval: value.session?.phase = phase
+            default: value.session?.phase = .tunnel
+            }
+        case .unknown, .failed: break
+        }
+        return true
     }
 
     package func chooseRememberLogin(_ enabled: Bool) throws {
