@@ -13,6 +13,29 @@ private func next(_ store: Store, _ id: String) throws -> Worker {
 }
 private let site = "https://login.example.org"
 
+/// A login that did not lead to a sign-in pauses it. Taking back one of two sites leaves the pause; switching it off
+/// altogether and allowing it again does not.
+@Test func onlySwitchingItOffAltogetherLiftsThePause() async throws {
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let id = try store.add("https://vpn.example.org/").id
+    let (one, two) = ("https://login.example.org", "https://sso.example.org")
+    let first = try next(store, id)
+    for site in [one, two] { try first.allowAutoLogin(true, on: site) }
+    try first.startAutoLogin(on: one)
+    try first.change(.disconnected)
+    #expect(try store.status(id).autoLogin == .paused)
+    let second = try next(store, id)
+    try second.allowAutoLogin(false, on: one)
+    try second.allowAutoLogin(true, on: one)
+    #expect(!second.maySendLogin)
+    for site in [one, two] { try second.allowAutoLogin(false, on: site) }
+    try second.allowAutoLogin(true, on: one)
+    #expect(second.maySendLogin)
+    try second.change(.disconnected)
+    #expect(try store.status(id).autoLogin == .on)
+}
+
 // spectra-scenario: auto-login / The choice is stored / what is read as no choice
 @Test func aChoiceThatCannotBeReadIsNoChoice() throws {
     let rows: [(String, Bool)] = [
