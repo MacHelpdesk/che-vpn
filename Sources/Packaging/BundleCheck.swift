@@ -1,4 +1,5 @@
 import Foundation
+import Installing
 
 /// Checks a staged or installed layout without opening the login page.
 package enum BundleCheck {
@@ -8,7 +9,7 @@ package enum BundleCheck {
 
     package static func run(_ root: URL) throws {
         let files = FileManager.default
-        let cli = root.appendingPathComponent("che-vpn")
+        let cli = Layout.command(root)
         let app = Layout.application(root)
         let login = app.appendingPathComponent("Contents/MacOS/che-vpn-login")
         let tunnel = app.appendingPathComponent("Contents/MacOS/che-vpn-tunnel")

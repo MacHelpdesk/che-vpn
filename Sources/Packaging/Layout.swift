@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Installing
 
 /// The names under which the three programs are signed. The launcher of the plugin asks for the same ones.
 package enum Identity {
@@ -24,11 +25,11 @@ package enum Signing: Equatable {
     }
 }
 
-/// The layout that is installed and released: the program `che-vpn` beside the application `Che VPN.app`.
+/// The layout that is installed and released: the application `Che VPN.app`, with the program `che-vpn` in it.
 package enum Layout {
     static let programs = [
-        "che-vpn": ["VPNCore", "CheVPN"],
-        "che-vpn-login": ["VPNCore", "CheVPNLogin", "NativePulse", "LocalChannel"],
+        "che-vpn": ["VPNCore", "CheVPN", "Installing"],
+        "che-vpn-login": ["VPNCore", "CheVPNLogin", "NativePulse", "LocalChannel", "Installing"],
         "che-vpn-tunnel": ["CheVPNTunnel", "NativePulse", "LocalChannel"],
     ]
 
@@ -40,7 +41,9 @@ package enum Layout {
         ]
     }
 
-    package static func application(_ root: URL) -> URL { root.appendingPathComponent("Che VPN.app") }
+    package static func application(_ root: URL) -> URL { root.appendingPathComponent(Installer.application) }
+    /// Not beside the program that the application names as its own: this one is no application.
+    package static func command(_ root: URL) -> URL { application(root).appendingPathComponent(Installer.command) }
 
     /// Refuses programs that are older than their sources: never a new helper together with an old program.
     package static func fresh(project: URL, products: URL) throws {
@@ -82,19 +85,20 @@ package enum Layout {
         let resources = app.appendingPathComponent("Contents/Resources")
         try files.createDirectory(at: mac, withIntermediateDirectories: true)
         try files.createDirectory(at: resources, withIntermediateDirectories: false)
+        let command = command(root)
+        try files.createDirectory(at: command.deletingLastPathComponent(), withIntermediateDirectories: false)
         // The licence asks for its text with every copy, also with one that comes without this repository.
         for item in ["Resources/CheVPN.icns", "LICENSE"] {
             try Data(contentsOf: project.appendingPathComponent(item))
                 .write(to: resources.appendingPathComponent(Links.name(item)))
         }
         try Data(try Notices.text(project: project).utf8).write(to: resources.appendingPathComponent(Notices.name))
-        for (name, directory) in [("che-vpn", root), ("che-vpn-login", mac), ("che-vpn-tunnel", mac)] {
-            let target = directory.appendingPathComponent(name)
+        for target in [command, mac.appendingPathComponent("che-vpn-login"), mac.appendingPathComponent("che-vpn-tunnel")] {
             // The bytes only: no attribute of the built file comes along.
-            try Data(contentsOf: products.appendingPathComponent(name)).write(to: target)
+            try Data(contentsOf: products.appendingPathComponent(target.lastPathComponent)).write(to: target)
             try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: target.path)
         }
-        let words = try Tool.run(root.appendingPathComponent("che-vpn").path, ["--version"]).text.split(separator: " ")
+        let words = try Tool.run(command.path, ["--version"]).text.split(separator: " ")
         guard words.count == 2, words[0] == "che-vpn" else { throw Refusal("che-vpn --version 的輸出不是預期的格式。") }
         let version = words[1].trimmingCharacters(in: .whitespacesAndNewlines)
         let info: [String: Any] = [
@@ -110,9 +114,9 @@ package enum Layout {
         try files.createDirectory(at: services, withIntermediateDirectories: true)
         try PropertyListSerialization.data(fromPropertyList: service, format: .xml, options: 0)
             .write(to: services.appendingPathComponent(Identity.service + ".plist"))
-        // From the inside out: the signature of the application covers the helper as it is then.
+        // From the inside out: the signature of the application covers the other two as they are then.
         try sign(mac.appendingPathComponent("che-vpn-tunnel"), Identity.tunnel, signing)
-        try sign(root.appendingPathComponent("che-vpn"), Identity.cli, signing)
+        try sign(command, Identity.cli, signing)
         try sign(app, Identity.login, signing)
     }
 

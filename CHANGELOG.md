@@ -2,6 +2,18 @@
 
 這份檔案記錄使用者看得到的行為變更。格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)。
 
+## 未發布
+
+### 變更
+
+- Che VPN 裝在 `/Applications`，在 Finder 與 Spotlight 找得到。以前裝在隱藏的 `~/.local/libexec`，每一版一個資料夾。更新時會換到新的位置，舊的資料夾在沒有程式執行時移除；連線設定、已存的帳密與指令 `~/.local/bin/che-vpn` 都不變。沒有管理者權限的帳號可以把 App 放在自己家目錄的 `Applications`。(#108)
+- 登入視窗開著或 VPN 連著時不更新，已安裝的版本照常使用，中斷連線後下次啟動再更新。(#108)
+- 發布檔裡只有 `Che VPN.app`，指令在 App 裡面。以前指令放在 App 旁邊，會驗證檔案的工具要跟著改。(#108)
+
+### 新增
+
+- `che-vpn install` 把這個程式所在的 App 放到位置上並做好指令的連結。`make install` 與 Claude Code 的 plugin 都用它。(#108)
+
 ## 0.8.0（2026-12-31）
 
 ### 新增

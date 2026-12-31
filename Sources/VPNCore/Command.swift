@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import CheMCPKit
+import Installing
 
 public enum Command {
     static let version = "0.8.0"
@@ -29,6 +30,7 @@ public enum Command {
           che-vpn disconnect <id>              中斷目前的通道
           che-vpn service                      查看建立通道的背景服務是否已允許
           che-vpn service off                  取消登記背景服務，移除 Che VPN 之前使用
+          che-vpn install                      把這個程式所在的 App 裝到「應用程式」，更新也用它
           che-vpn others                       查有沒有別的 VPN 用戶端連著，只讀取
           che-vpn borrow <id>                  借用連線，沒連上時開啟登入視窗
           che-vpn return <借用識別碼>          歸還借用，只中斷為借用而開的連線
@@ -51,7 +53,12 @@ public enum Command {
             switch args.first {
             case nil, "serve":
                 guard args.count <= 1 else { throw VPNError.invalidArguments }
+                // What an update could not remove while it was in use.
+                Installer(source: "").removeOldLayout()
                 try await serve(api)
+            case "install":
+                guard args.count == 1 else { throw VPNError.invalidArguments }
+                return install()
             case "help", "--help", "-h": print(usage)
             case "version", "--version": print("che-vpn \(version)")
             case "add":
@@ -162,28 +169,68 @@ public enum Command {
         await StdioServer.run(server)
     }
 
-    /// The login program: inside the application bundle when installed, beside this executable in a build.
-    private static func loginProgram() throws -> URL {
-        guard let url = Bundle.main.executableURL else { throw VPNError.unavailable }
-        let base = url.resolvingSymlinksInPath().deletingLastPathComponent()
-        let app = base.appendingPathComponent("Che VPN.app/Contents/MacOS/che-vpn-login")
-        return FileManager.default.fileExists(atPath: app.path) ? app : base.appendingPathComponent("che-vpn-login")
+    private static func install() -> Int32 {
+        func say(_ text: String) { FileHandle.standardError.write(Data((text + "\n").utf8)) }
+        guard let own = Bundle.main.executableURL?.resolvingSymlinksInPath().path,
+            let source = Installer.application(holding: own)
+        else {
+            say("這個程式不在 Che VPN.app 裡，不能安裝。")
+            return 1
+        }
+        do {
+            switch try Installer(source: source).run() {
+            case .installed(let place): print("已安裝 \(place)")
+            case .kept(let place): print("已經是這個版本或更新的版本：\(place)")
+            case .busy(let place):
+                say("Che VPN 正在使用中，沒有更新 \(place)。中斷連線並關閉登入視窗後，再試一次。")
+                return Installer.busyStatus
+            }
+            return 0
+        } catch {
+            say((error as? Refusal)?.description ?? error.localizedDescription)
+            return 1
+        }
     }
+
+    /// Where the other programs are: in the application this one is part of, or beside it in a build. Read again for each
+    /// use: the command leads to the version that is installed now, also when this one was started before an update.
+    struct Programs: Equatable {
+        var directory: URL
+        /// The application, when there is one.
+        var application: URL?
+        var login: URL { directory.appendingPathComponent("che-vpn-login") }
+        var tunnel: URL { directory.appendingPathComponent("che-vpn-tunnel") }
+
+        init(beside program: URL) {
+            let program = program.resolvingSymlinksInPath()
+            guard let holding = Installer.application(holding: program.path) else {
+                directory = program.deletingLastPathComponent()
+                return
+            }
+            let application = URL(fileURLWithPath: holding, isDirectory: true)
+            self.application = application
+            directory = application.appendingPathComponent("Contents/MacOS")
+        }
+        static func installed() throws -> Programs {
+            guard let url = Bundle.main.executableURL else { throw VPNError.unavailable }
+            return Programs(beside: url)
+        }
+    }
+
+    private static func loginProgram() throws -> URL { try Programs.installed().login }
 
     private static func clearWebsiteData(_ id: String, holding lock: Lease) throws {
         try Clearer(executable: loginProgram()).run(id, holding: lock)
     }
 
     private static func launchLogin(_ run: UUID) throws {
-        guard let url = Bundle.main.executableURL else { throw VPNError.unavailable }
-        let directory = url.resolvingSymlinksInPath().deletingLastPathComponent()
-        let bundle = directory.appendingPathComponent("Che VPN.app")
+        let programs = try Programs.installed()
         let process = Process()
-        if FileManager.default.fileExists(atPath: bundle.path) {
+        if let bundle = programs.application {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
             process.arguments = ["-n", bundle.path, "--args", "--session", run.uuidString]
         } else {
-            process.executableURL = directory.appendingPathComponent("che-vpn-login")
+            process.executableURL = programs.login
             process.arguments = ["--session", run.uuidString]
         }
         process.standardInput = FileHandle.nullDevice

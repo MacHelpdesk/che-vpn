@@ -18,7 +18,8 @@ test:
 # Only a build that is signed with DEVELOPER_ID can connect: see below for what that is.
 install:
 	swift build -c release
-	.build/release/che-vpn-package stage --install $${DEVELOPER_ID:+--identity "$$DEVELOPER_ID"}
+	program="$$(.build/release/che-vpn-package stage $${DEVELOPER_ID:+--identity "$$DEVELOPER_ID"})" && "$$program" install
+	@test -n "$$DEVELOPER_ID" || echo "這個版本沒有開發者簽章，不能建立 VPN 通道。要連線時，用 make install DEVELOPER_ID=<憑證> 重新安裝。" >&2
 
 # A release, in three steps. All of them ask Apple for something: a time stamp, the notarization, the ticket. Only the
 # second one uploads the programs.

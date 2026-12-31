@@ -8,26 +8,27 @@ How the programs of Che VPN are put together, checked and installed on this Mac,
 
 ### Requirement: The layout is built and installed by a program of this repository
 
-`che-vpn-package stage` SHALL put the program `che-vpn` beside the application `Che VPN.app`, which holds `che-vpn-login`, `che-vpn-tunnel`, the text of the licence, the notices of the packages and the description of the background service, sign each under its own name for this Mac, or with the identity of a developer when one is given, check the layout, and keep it as `.build/che-vpn-build-` followed by sixteen hexadecimal digits of a digest over the names and contents, to which `.build/package` leads. It SHALL refuse programs that are older than one of their sources, and SHALL refuse when a module of a program has no source file to compare with. `stage --install` SHALL copy the layout to `~/.local/libexec`, and make the link `~/.local/libexec/che-vpn` to it and the link `~/.local/bin/che-vpn` to the program in it. Both links SHALL be known to be free for that before anything is changed, and the copy SHALL be complete and checked before it comes to the place of a version. The link of the command SHALL be made before the link of the version is exchanged, so that the version in use stays when it cannot be made. A copy that an interrupted installation left SHALL be removed by one that begins at least an hour later, and by none before that: the time counts from the installation, whenever the layout was built. The home directory SHALL be written into the links as the launcher of the plugin reads it, taken apart at each byte that is a slash; without an absolute home directory other than `/` nothing SHALL be installed. A file SHALL never be replaced by a link, and a link only when it was made by an installation of Che VPN: the link of the version leads to `che-vpn-build-` and exactly sixteen hexadecimal digits in `~/.local/libexec`, the link of the command to the program behind the link of the version. `check` SHALL look at the directory it is given and work in every directory, and a link SHALL NOT count as one of the three programs; `stage` and the steps of a release that use the sources or `.build` SHALL refuse when the current directory is not that of the sources.
+`che-vpn-package stage` SHALL put together the application `Che VPN.app`, which holds `che-vpn-login` and `che-vpn-tunnel` in `Contents/MacOS`, `che-vpn` in `Contents/Helpers`, the text of the licence, the notices of the packages and the description of the background service, sign each program under its own name for this Mac, or with the identity of a developer when one is given, check the layout, and keep it as `.build/che-vpn-build-` followed by sixteen hexadecimal digits of a digest over the names and contents, to which `.build/package` leads. It SHALL refuse programs that are older than one of their sources, and SHALL refuse when a module of a program has no source file to compare with. It SHALL print the path of `che-vpn` in the layout, and `make install` SHALL run that program with `install`. `check` SHALL look at the directory it is given and work in every directory, and a link SHALL NOT count as one of the three programs; `stage` and the steps of a release that use the sources or `.build` SHALL refuse when the current directory is not that of the sources.
 
-#### Scenario: The programs are staged and installed
+`che-vpn` SHALL find the two other programs from where it is itself, through the link with which it was started: in the application, or, in a build that is not in an application, beside it. It SHALL look for them when it needs them, so that a server that was started before an update starts the programs of the version that is there now.
 
-- **WHEN** the programs of this repository are staged and the result is installed into an empty home directory
+#### Scenario: The programs are staged
+
+- **WHEN** the programs of this repository are staged
 - **THEN** each place is as the Example says
 
-##### Example: what is staged and installed
+##### Example: what is staged
 
 | Place | Holds |
 | ----- | ----- |
-| `.build/che-vpn-build-` and the digest | `che-vpn`, and in `Che VPN.app` the two other programs, the icon, the licence, the notices of the packages, the description, the description of the background service and the signature; nothing else |
+| `.build/che-vpn-build-` and the digest | `Che VPN.app`, and in it the three programs, the icon, the licence, the notices of the packages, the description, the description of the background service and the signature; nothing else |
 | each of the three programs there | a signature for this Mac only, under its own name |
 | the description of the application | macOS 15.0 as the oldest system |
 | the description of the background service | the tunnel program of the application with `--service`, under the name that the sign-in program asks for, started only when it is asked for |
 | `.build/package` | a link to that directory; no unfinished directory is left beside it |
 | staged a second time | the same directory |
 | the digest of a layout in which one name, or one byte of a file, is different | another one |
-| `~/.local/libexec`, after `stage --install` | a copy with the same digest, and the link `che-vpn` to it |
-| `~/.local/bin/che-vpn` | a link to `~/.local/libexec/che-vpn/che-vpn`; run through it, the program says its version |
+| the path that is printed | `che-vpn` in it; run there, it says its version |
 
 #### Scenario: What was put together does not work
 
@@ -39,66 +40,6 @@ How the programs of Che VPN are put together, checked and installed on this Mac,
 | Programs | Outcome |
 | -------- | ------- |
 | all three print only a version | refused, no directory of a version and no `.build/package` |
-
-#### Scenario: The home directory is written into the links
-
-- **WHEN** a layout is installed and the home directory is given in one of the forms of the Example, where `H` stands for its absolute path
-- **THEN** both links are written as the Example says, or nothing is installed and the message says that no home directory is set
-
-##### Example: the home directory in the links
-
-| Given | Written |
-| ----- | ------- |
-| `H` | `H` |
-| `/H`, two slashes at the start | `/H` |
-| `//H`, three slashes at the start | `H` |
-| `H/` | `H` |
-| `H//./a` | `H/a` |
-| `H/a/../b` | `H/a/../b` |
-| `H/./` and a name that begins with a combining accent | `H/` and that name |
-| empty | refused |
-| `H` without its first slash | refused |
-| `.` | refused |
-| `/` | refused |
-| `//` | refused |
-
-#### Scenario: Something is in the place of a link
-
-- **WHEN** a layout is installed and the place of the Example holds something already
-- **THEN** the outcome is the one of the Example; what is refused stays as it was, and no unfinished link stays behind
-
-##### Example: links that are replaced
-
-`BASE` stands for `~/.local/libexec`.
-
-| Place | There already | Outcome |
-| ----- | ------------- | ------- |
-| the link of the version | nothing | made |
-| the link of the version | a link to `BASE/che-vpn-build-0123456789abcdef` | replaced |
-| the link of the version | a link to `BASE/che-vpn-build-0123456789abcdef/`, with a slash at the end | refused |
-| the link of the version | a link to `BASE/che-vpn-build-backup` | refused |
-| the link of the version | a link to `BASE/che-vpn-build-0123456789abcde`, one digit less | refused |
-| the link of the version | a link to `BASE/che-vpn-build-0123456789ABCDEF`, capital letters | refused |
-| the link of the version | a link to `/usr/local/che-vpn-build-0123456789abcdef` | refused |
-| the link of the version | a link to `/usr/bin/true` | refused |
-| the link of the version | a file | refused |
-| the link of the command | nothing | made |
-| the link of the command | a link to `BASE/che-vpn/che-vpn` | made again |
-| the link of the command | a link to `/usr/bin/true` | refused |
-| the link of the command | a file | refused |
-
-#### Scenario: An installation is refused on the way
-
-- **WHEN** a version is installed and active, and another one is installed for which the reason of the Example holds
-- **THEN** the installation is refused, the version in use is the same, and `~/.local` holds what it held before; a complete copy of the new version can be there as well
-
-##### Example: what a refused installation leaves
-
-| Reason |
-| ------ |
-| the place of the command holds a file |
-| the copy does not pass the check |
-| nothing can be written where the command goes |
 
 #### Scenario: A source is newer than its program
 
@@ -142,6 +83,42 @@ How the programs of Che VPN are put together, checked and installed on this Mac,
 | `release-verify missing.zip 0.4.0` | the archive cannot be read |
 | `check . --products x` | the usage: `check` takes one directory |
 
+#### Scenario: The command starts the other programs
+
+- **WHEN** `che-vpn` is started through a link, and the link leads to the place of the Example
+- **THEN** it finds the others as the Example says; when the link is led elsewhere meanwhile, it finds those there
+
+##### Example: where the other programs are
+
+| `che-vpn` is | The other two are |
+| ------------ | ----------------- |
+| in a build | beside it |
+| in `Contents/Helpers` of `Che VPN.app` | in `Contents/MacOS` of the same application |
+
+
+<!-- @trace
+source: idd-108-applications
+updated: 2027-01-01
+code:
+  - Sources/Installing/Tool.swift
+  - Sources/VPNCore/Command.swift
+  - docs/security.md
+  - Sources/CheVPNPackage/main.swift
+  - Sources/Packaging/Release.swift
+  - README.md
+  - Tests/VPNCoreTests/PluginTests.swift
+  - Sources/Installing/Links.swift
+  - Sources/Packaging/Notices.swift
+  - Sources/VPNCore/PulseCheck.swift
+  - Sources/Packaging/BundleCheck.swift
+  - CHANGELOG.md
+  - Tests/PackagingTests/PackagingTests.swift
+  - Sources/Packaging/Layout.swift
+  - Package.swift
+  - plugin/scripts/serve.sh
+  - Makefile
+-->
+
 ---
 ### Requirement: Only the login program reads the keychain
 
@@ -162,9 +139,9 @@ Of the sources of Che VPN, only those of `che-vpn-login` SHALL use the keychain.
 ---
 ### Requirement: A release is an archive the launcher accepts
 
-`che-vpn-package release-sign` SHALL refuse programs that are not built for both arm64 and x86_64 before it signs anything, SHALL sign the three programs with the Developer ID of the publisher, each under the name the launcher asks for, with the hardened runtime and a time stamp, and SHALL send nothing away apart from the request for the time stamp. With the identity `-` it signs for this Mac only, so that the step can be tried without the certificate; the steps that follow SHALL refuse such a layout. `release-notarize` SHALL take a copy of the archive that no other step can reach, unpack it and check that the publisher signed each program in it, and only then send this same copy to the notary service; it SHALL stop unless the answer is that it was accepted. `release-finish` SHALL attach the ticket to the application, pack the layout again as `che-vpn-<version>-macos.zip` with `che-vpn` and `Che VPN.app` at its top, and SHALL check that archive as it will be downloaded: its names, that it holds only files and directories, its version, the requirement of the launcher for each program and the notarization of `che-vpn` and of the application, and only then the layout, for which the programs are run. The ticket of `che-vpn` cannot be attached and can be missing at Apple for some minutes after the answer: when the notarization cannot be found, `release-finish` SHALL say so once, with what codesign said, and look again after every 30 seconds, until 15 minutes have passed since the first lookup, before it refuses. The time of the lookups counts. `release-verify` SHALL NOT wait. Only an archive that passed SHALL come into `.build/dist`, together with a file `.sha256` that holds its SHA-256 and its name; when the check fails, or the archive cannot take its place there, that directory SHALL hold what it held before; when the sum cannot follow, the archive SHALL be taken away again, and the message SHALL say so when that is not possible either. Nothing that is there SHALL be exchanged: when something has the name of the archive or of its sum already, `release-finish` SHALL refuse before it does anything and name it. So at no moment does a sum lie beside an archive it does not belong to. `release-verify` SHALL do the same check on an archive and a version that it is given; it needs the network, but no certificate. Only one of the three commands SHALL work at a time in a project, because they share a directory; a second one SHALL refuse. `release-sign` and `release-finish` SHALL sign, attach the ticket and pack in a directory with a name of its own, so that a tool that a killed step left running does not reach what the next one works on. The value of an option SHALL be taken as a value also when it looks like an option. The values the maintainer gives to make SHALL reach these commands as they are: neither make nor the shell SHALL read a quote, a `$` or a backquote in them. Blanks at the start of a value given as `NAME=value` are taken away by make itself, before this Makefile sees them; in the environment they are kept.
+`che-vpn-package release-sign` SHALL refuse programs that are not built for both arm64 and x86_64 before it signs anything, SHALL sign the three programs with the Developer ID of the publisher, each under the name the launcher asks for, with the hardened runtime and a time stamp, and SHALL send nothing away apart from the request for the time stamp. With the identity `-` it signs for this Mac only, so that the step can be tried without the certificate; the steps that follow SHALL refuse such a layout. `release-notarize` SHALL take a copy of the archive that no other step can reach, unpack it and check that the publisher signed each program in it, and only then send this same copy to the notary service; it SHALL stop unless the answer is that it was accepted. `release-finish` SHALL attach the ticket to the application, pack the layout again as `che-vpn-<version>-macos.zip` with `Che VPN.app` at its top, and SHALL check that archive as it will be downloaded: its names, that it holds only files and directories, its version, the requirement of the launcher for each program and the notarization of the application, and only then the layout, for which the programs are run. The check asks Apple, although the ticket is attached, and the answer can be missing there for some minutes: when the notarization cannot be found, `release-finish` SHALL say so once, with what codesign said, and look again after every 30 seconds, until 15 minutes have passed since the first lookup, before it refuses. The time of the lookups counts. `release-verify` SHALL NOT wait. Only an archive that passed SHALL come into `.build/dist`, together with a file `.sha256` that holds its SHA-256 and its name; when the check fails, or the archive cannot take its place there, that directory SHALL hold what it held before; when the sum cannot follow, the archive SHALL be taken away again, and the message SHALL say so when that is not possible either. Nothing that is there SHALL be exchanged: when something has the name of the archive or of its sum already, `release-finish` SHALL refuse before it does anything and name it. So at no moment does a sum lie beside an archive it does not belong to. `release-verify` SHALL do the same check on an archive and a version that it is given; it needs the network, but no certificate. Only one of the three commands SHALL work at a time in a project, because they share a directory; a second one SHALL refuse. `release-sign` and `release-finish` SHALL sign, attach the ticket and pack in a directory with a name of its own, so that a tool that a killed step left running does not reach what the next one works on. The value of an option SHALL be taken as a value also when it looks like an option. The values the maintainer gives to make SHALL reach these commands as they are: neither make nor the shell SHALL read a quote, a `$` or a backquote in them. Blanks at the start of a value given as `NAME=value` are taken away by make itself, before this Makefile sees them; in the environment they are kept.
 
-No executable check: making an archive that passes needs the certificate and the account of the publisher; the maintainer does it once for each release, and `release-finish` checks the result. Checking one that is published needs neither, but the network, so it is not a test either: `release-verify` passed for the archive of version 0.4.0 on 2026-12-21. The tests stand in for the publisher and for Apple where the Examples below need an archive or an answer that is accepted.
+No executable check: making an archive that passes needs the certificate and the account of the publisher; the maintainer does it once for each release, and `release-finish` checks the result. Checking one that is published needs neither, but the network, so it is not a test either: `release-verify` passed for the archive of version 0.4.0 on 2026-12-21, in the layout of that time; archives from before 0.9.0 are refused now. The tests stand in for the publisher and for Apple where the Examples below need an archive or an answer that is accepted.
 
 #### Scenario: The programs are signed
 
@@ -240,7 +217,7 @@ No executable check: making an archive that passes needs the certificate and the
 
 | Flaw | Reason |
 | ---- | ------ |
-| another name beside the two items | a name the launcher does not accept |
+| another name beside the application | a name the launcher does not accept |
 | a link in the application | not only files and directories |
 | another version | the version |
 | signed for this Mac only | the requirement of the launcher |
@@ -255,7 +232,7 @@ No executable check: making an archive that passes needs the certificate and the
 
 | At the top | Other names |
 | ---------- | ----------- |
-| `che-vpn` and `Che VPN.app` | all of them in the application, and accepted by the launcher; none for the attribute |
+| `Che VPN.app` | all of them in the application, and accepted by the launcher; none for the attribute |
 
 #### Scenario: Programs of someone else are to be notarized
 
@@ -323,6 +300,30 @@ No executable check: making an archive that passes needs the certificate and the
 | `a$b$(HOME)` | handed on |
 | empty | refused, and the message names the variable |
 
+
+<!-- @trace
+source: idd-108-applications
+updated: 2027-01-01
+code:
+  - Sources/Installing/Tool.swift
+  - Sources/VPNCore/Command.swift
+  - docs/security.md
+  - Sources/CheVPNPackage/main.swift
+  - Sources/Packaging/Release.swift
+  - README.md
+  - Tests/VPNCoreTests/PluginTests.swift
+  - Sources/Installing/Links.swift
+  - Sources/Packaging/Notices.swift
+  - Sources/VPNCore/PulseCheck.swift
+  - Sources/Packaging/BundleCheck.swift
+  - CHANGELOG.md
+  - Tests/PackagingTests/PackagingTests.swift
+  - Sources/Packaging/Layout.swift
+  - Package.swift
+  - plugin/scripts/serve.sh
+  - Makefile
+-->
+
 ---
 ### Requirement: The layout holds the licences of the packages it is built with
 
@@ -359,3 +360,204 @@ The application SHALL hold a file `THIRD-PARTY-NOTICES.txt` with the licences an
 | only a notice among the licences |
 | a link in place of the licence |
 | a text of a package that is gone |
+
+---
+### Requirement: The application installs itself into one standard place
+
+`che-vpn install` SHALL install the application that it is part of: into `/Applications`, or into `~/Applications` when Che VPN is there and not in `/Applications`. When `/Applications` holds a Che VPN of another account and `~/Applications` has one, the latter SHALL be the one that is updated. Two of the same account SHALL be refused, and both named with their versions. An account that cannot write `/Applications` SHALL get no other place chosen for it; the message SHALL say how it can use its own copy. `make install` and the launcher of the plugin SHALL both install in this way and in no other.
+
+It SHALL make the link `~/.local/bin/che-vpn` to the program in the application. A file there SHALL never be replaced, and a link only when it leads to `Contents/Helpers/che-vpn` in one of the two places, or to `~/.local/libexec/che-vpn/che-vpn`, where versions before 0.9.0 were. This SHALL be known before anything is changed. The home directory SHALL be written into the link as the launcher of the plugin reads it, taken apart at each byte that is a slash; without an absolute home directory other than `/` nothing SHALL be installed.
+
+What is in the place of the application SHALL be exchanged only when it is a directory of this account, is signed as Che VPN and unchanged since, and has a version of three numbers. A newer version, or the same build, SHALL stay, and the link SHALL be made to it. The new one SHALL be copied into a directory of its own in the same folder, and be complete and checked there, before it takes the place of the old one in a single step. From this step until the link is made, the signals HUP, INT, TERM and PIPE SHALL NOT end the installation. When the link cannot be made, the old application SHALL be put back.
+
+While a program from `Contents/MacOS` of the installed application runs, of whichever account, Che VPN is in use: a sign-in window is open or a connection is there. Then nothing SHALL be changed and the exit status SHALL be 75. This SHALL be looked at before anything is done, and once more after the exchange, because a program can be started meanwhile; the old application SHALL then be put back. A server for an AI client, which runs from `Contents/Helpers`, SHALL NOT count.
+
+One installation of an account at a time SHALL work; another one waits up to a minute for it and then refuses. The lock SHALL be free when the program that holds it has ended, however it ended. Its empty file `~/.local/bin/.che-vpn-install.lock` stays. After KILL a directory `.che-vpn-` and an identifier MAY stay in the folder; an installation that begins more than an hour later SHALL remove it, when it belongs to the account and nothing runs from it.
+
+When the link no longer leads to the layout of the versions before 0.9.0, that layout SHALL be removed: the link `~/.local/libexec/che-vpn`, the lock file there, and each directory `che-vpn-build-` with sixteen hexadecimal digits from which nothing runs. One from which something runs SHALL stay until an installation or the start of a server finds that nothing does. Nothing else in `~/.local/libexec` SHALL be touched.
+
+No executable check: whether macOS asks the person for the permission "App Management" when an application of the same publisher is exchanged, and that a connection goes on when the update waits, need a real installation in `/Applications`; they are looked at by hand before a release.
+
+#### Scenario: The application is installed
+
+- **WHEN** version 0.9.0 is installed, and the places hold what the Example says
+- **THEN** it is in the place of the Example, a copy of the same build that only its owner can write; the link leads to it, nothing that was begun stays, and the source is still there
+
+##### Example: where the application goes
+
+| There before | Installed into |
+| ------------ | -------------- |
+| nothing | `/Applications` |
+| an older version in `/Applications` | `/Applications` |
+| an older version in `~/Applications` | `~/Applications` |
+| another build of the same version in `/Applications` | `/Applications` |
+| an older version in `~/Applications`, and one of another account in `/Applications` | `~/Applications`; the other one stays |
+
+#### Scenario: A version is there already
+
+- **WHEN** version 0.9.0 is installed, and `/Applications` holds the version of the Example
+- **THEN** that version stays, and the link leads to it
+
+##### Example: versions that stay
+
+| There |
+| ----- |
+| 1.0.0 |
+| 0.10.0 |
+| the same build |
+| the application that is asked to install itself |
+
+#### Scenario: The application cannot be installed
+
+- **WHEN** the reason of the Example holds
+- **THEN** the installation is refused with that reason, and everything is as before
+
+##### Example: what an installation is refused for
+
+| Reason |
+| ------ |
+| both places have one of this account |
+| `/Applications` cannot be written, with an older version there or without |
+| the one that is there belongs to another account |
+| a file or a link is in the place of the application |
+| the one that is there was changed after it was signed, is not signed, or is another application |
+| the one that is there has no version of three numbers |
+| the new application is damaged |
+| macOS does not allow the exchange: the message names the setting "App 管理" |
+| the place of the command holds a file, or a link that leads elsewhere |
+| the link cannot be made after the exchange |
+| no home directory is set |
+
+#### Scenario: Che VPN is in use
+
+- **WHEN** an older version is installed, and the program of the Example runs from it
+- **THEN** the older one is exchanged or not, as the Example says, and the program runs on; when it has ended, the next installation goes on
+
+##### Example: what counts as in use
+
+| Program | Exchanged |
+| ------- | --------- |
+| `Contents/MacOS/che-vpn-login` | no, exit status 75, and no exchange was begun |
+| `Contents/MacOS/che-vpn-tunnel` | no, exit status 75, and no exchange was begun |
+| `Contents/Helpers/che-vpn` | yes |
+
+#### Scenario: Che VPN is started during the installation
+
+- **WHEN** the program of the Example starts at the moment of the Example
+- **THEN** the exit status is 75, the older version is in its place again and the program runs on
+
+##### Example: started between the look and the exchange
+
+| Program | Started |
+| ------- | ------- |
+| `Contents/MacOS/che-vpn-login` of the older version | after the first look, before the exchange |
+
+#### Scenario: A version from before 0.9.0 is there
+
+- **WHEN** three versions are in `~/.local/libexec`, a sign-in program runs from the second one, and version 0.9.0 is installed
+- **THEN** the link of the command leads to the new application, and in `~/.local/libexec` there is what the Example says
+
+##### Example: what is left of the old layout
+
+| When | Left |
+| ---- | ---- |
+| after the installation | the directory of the second one, and what is not Che VPN's: `che-vpn-build-mine` and `other` |
+| after the start of a server, when the sign-in program has ended | only what is not Che VPN's |
+
+##### Example: the old layout stays as long as it is needed
+
+| Situation |
+| --------- |
+| the link of the command still leads there |
+| there is no link of the command |
+| the installation is refused |
+
+#### Scenario: Two installations at the same time
+
+- **WHEN** another program holds the lock
+- **THEN** the installation is as the Example says
+
+##### Example: the second one waits
+
+| The other program | The installation |
+| ----------------- | ---------------- |
+| ends while this one waits | goes on |
+| does not end in time | refused, and nothing is changed |
+
+#### Scenario: An installation was ended by force
+
+- **WHEN** one was ended after the exchange and before the link was made
+- **THEN** the next one does what the Example says
+
+##### Example: what the next installation does
+
+| Left | Next installation |
+| ---- | ----------------- |
+| the new application in its place, and the link leading to the old layout | makes the link to the application |
+| a directory `.che-vpn-` and an identifier, more than an hour old | removes it |
+| the same, younger | leaves it |
+| another name that begins with `.che-vpn-` | leaves it |
+
+#### Scenario: The home directory is written into the links
+
+- **WHEN** the application is installed, an older version is in `~/Applications`, and the home directory is given in one of the forms of the Example, where `H` stands for its absolute path
+- **THEN** the link of the command and the way to the application in it are written as the Example says, or nothing is installed and the message says that no home directory is set
+
+##### Example: the home directory in the links
+
+| Given | Written |
+| ----- | ------- |
+| `H` | `H` |
+| `/H`, two slashes at the start | `/H` |
+| `//H`, three slashes at the start | `H` |
+| `H/` | `H` |
+| `H//./a` | `H/a` |
+| `H/a/../b` | `H/a/../b` |
+| `H/./` and a name that begins with a combining accent | `H/` and that name |
+| empty | refused |
+| `H` without its first slash | refused |
+| `.` | refused |
+| `/` | refused |
+| `//` | refused |
+
+#### Scenario: Something is in the place of the command
+
+- **WHEN** version 0.9.0 is installed and the link of the command holds the path of the Example
+- **THEN** it is replaced or the installation is refused; what is refused stays as it was, and nothing is installed
+
+##### Example: links that are replaced
+
+| The link holds | Outcome |
+| -------------- | ------- |
+| `~/.local/libexec/che-vpn/che-vpn` | replaced |
+| the same with two slashes at the start | replaced |
+| `/Applications/Che VPN.app/Contents/Helpers/che-vpn` | replaced |
+| `~/Applications/Che VPN.app/Contents/Helpers/che-vpn` | replaced |
+| `/Applications/Che VPN.app/Contents/MacOS/che-vpn-login` | refused |
+| `/Applications/Che VPN.app/Contents/Helpers/che-vpn/`, with a slash at the end | refused |
+| `/Applications/Other.app/Contents/Helpers/che-vpn` | refused |
+| `~/.local/libexec/che-vpn` | refused |
+| `/usr/bin/true` | refused |
+
+<!-- @trace
+source: idd-108-applications
+updated: 2027-01-01
+code:
+  - Sources/Installing/Tool.swift
+  - Sources/VPNCore/Command.swift
+  - docs/security.md
+  - Sources/CheVPNPackage/main.swift
+  - Sources/Packaging/Release.swift
+  - README.md
+  - Tests/VPNCoreTests/PluginTests.swift
+  - Sources/Installing/Links.swift
+  - Sources/Packaging/Notices.swift
+  - Sources/VPNCore/PulseCheck.swift
+  - Sources/Packaging/BundleCheck.swift
+  - CHANGELOG.md
+  - Tests/PackagingTests/PackagingTests.swift
+  - Sources/Packaging/Layout.swift
+  - Package.swift
+  - plugin/scripts/serve.sh
+  - Makefile
+-->

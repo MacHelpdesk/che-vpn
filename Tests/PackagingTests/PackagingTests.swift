@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 
+@testable import Installing
 @testable import Packaging
 
 private let repository = URL(fileURLWithPath: #filePath)
@@ -98,34 +99,9 @@ private func signature(_ item: URL) throws -> String {
     try Tool.run("/usr/bin/codesign", ["--display", "--verbose=4", item.path]).messages
 }
 
-// spectra-scenario: claude-code-plugin / The path of the home directory is unusual / home directories
-// spec-example: claude-code-plugin / home directories
-@Test func makeInstallRecognisesTheLinksOfTheLauncher() throws {
-    // make install keeps two slashes at the start; the launcher writes one. A link written without any is not the
-    // same place and stays.
-    let scratch = try Scratch()
-    func install(_ name: String, _ written: (String) -> String) throws -> String? {
-        let files = FileManager.default
-        let home = try scratch.directory(name).path
-        let given = "//" + home.drop { $0 == "/" }
-        let base = home + "/.local/libexec"
-        try files.createDirectory(atPath: home + "/.local/bin", withIntermediateDirectories: true)
-        try files.createDirectory(atPath: base + "/che-vpn-build-1111111111111111", withIntermediateDirectories: true)
-        try files.createSymbolicLink(
-            atPath: base + "/che-vpn", withDestinationPath: written(base + "/che-vpn-build-1111111111111111"))
-        try files.createSymbolicLink(atPath: home + "/.local/bin/che-vpn", withDestinationPath: base + "/che-vpn/che-vpn")
-        let root = try scratch.directory(name + "-build/che-vpn-build-2222222222222222")
-        try Data("x".utf8).write(to: root.appendingPathComponent("che-vpn"))
-        do { try Installation.install(root, home: given, check: { _ in }) } catch is Refusal { return nil }
-        return try files.destinationOfSymbolicLink(atPath: base + "/che-vpn")
-    }
-    #expect(try install("launcher") { $0 }?.hasSuffix("che-vpn-build-2222222222222222") == true)
-    #expect(try install("relative") { String($0.drop { $0 == "/" }) } == nil)
-}
-
-// spectra-scenario: packaging / The programs are staged and installed
-// spectra-scenario: packaging / The programs are staged and installed / what is staged and installed
-// spec-example: packaging / what is staged and installed
+// spectra-scenario: packaging / The programs are staged
+// spectra-scenario: packaging / The programs are staged / what is staged
+// spec-example: packaging / what is staged
 @Test func theProgramsAreStagedCheckedAndInstalled() throws {
     let scratch = try Scratch()
     let files = FileManager.default
@@ -144,7 +120,7 @@ private func signature(_ item: URL) throws -> String {
     }
     #expect(
         Set(parts) == [
-            "che-vpn", app + "Info.plist", app + "MacOS/che-vpn-login", app + "MacOS/che-vpn-tunnel",
+            app + "Helpers/che-vpn", app + "Info.plist", app + "MacOS/che-vpn-login", app + "MacOS/che-vpn-tunnel",
             app + "Resources/CheVPN.icns", app + "Resources/LICENSE", app + "Resources/THIRD-PARTY-NOTICES.txt",
             app + "Library/LaunchDaemons/org.psychquant.che-vpn.service.plist", app + "_CodeSignature/CodeResources",
         ])
@@ -168,7 +144,7 @@ private func signature(_ item: URL) throws -> String {
     #expect(service.count == 4)
     // Each under its own name, for this Mac only.
     for (item, name) in [
-        ("che-vpn", Identity.cli), ("Che VPN.app", Identity.login), (app + "MacOS/che-vpn-tunnel", Identity.tunnel),
+        (app + "Helpers/che-vpn", Identity.cli), ("Che VPN.app", Identity.login), (app + "MacOS/che-vpn-tunnel", Identity.tunnel),
     ] {
         let said = try signature(artifact.appendingPathComponent(item))
         #expect(said.contains("\nIdentifier=\(name)\n") && said.contains("Signature=adhoc"), "\(said)")
@@ -190,31 +166,33 @@ private func signature(_ item: URL) throws -> String {
     // The same programs again: the same directory.
     #expect(try Layout.stage(project: project, products: built).path == artifact.path)
 
-    // Installed with the command, as make install does. It asks for the sources by their Package.swift.
-    let home = try scratch.directory("home").path
-    let command = home + "/.local/bin/che-vpn"
+    // Installed as make install does it: the path that stage prints is the program that installs. It asks for the sources
+    // by their Package.swift.
     try Data().write(to: project.appendingPathComponent("Package.swift"))
     let said = try Tool.run(
-        built.appendingPathComponent("che-vpn-package").path, ["stage", "--install", "--products", built.path],
-        directory: project, environment: ["HOME": home, "PATH": "/usr/bin:/bin"])
-    #expect(said.text == "已安裝 \(command)\n")
+        built.appendingPathComponent("che-vpn-package").path, ["stage", "--products", built.path], directory: project)
+    #expect(said.text == artifact.path + "/Che VPN.app/Contents/Helpers/che-vpn\n")
+    let source = try #require(Installer.application(holding: String(said.text.dropLast())))
+    let home = try scratch.directory("home").path
+    let shared = try scratch.directory("Applications").path
+    #expect(try Installer(source: source, home: home, shared: shared).run() == .installed(shared + "/Che VPN.app"))
+    try BundleCheck.run(URL(fileURLWithPath: shared))
+    let version = try Tool.run(built.appendingPathComponent("che-vpn").path, ["--version"]).text
+    #expect(try Tool.run(home + "/.local/bin/che-vpn", ["--version"]).text == version)
+    // Without a home directory nothing is installed, and a program that is in no application cannot install itself.
+    for (program, messages) in [
+        (String(said.text.dropLast()), "沒有設定家目錄。\n"),
+        (built.appendingPathComponent("che-vpn").path, "這個程式不在 Che VPN.app 裡，不能安裝。\n"),
+    ] {
+        let refused = try Tool.result(program, ["install"], directory: project, environment: ["HOME": "", "PATH": "/usr/bin:/bin"])
+        #expect(refused.status == 1 && refused.messages == messages && refused.text.isEmpty, "\(refused.messages)")
+    }
+    #expect(!files.fileExists(atPath: project.path + "/.local"))
     // Signed with an identity, as make install does with DEVELOPER_ID. "-" is the one that needs no certificate.
     let arguments = ["stage", "--identity", "-", "--products", built.path]
     try Tool.run(built.appendingPathComponent("che-vpn-package").path, arguments, directory: project)
     let hardened = try signature(build.appendingPathComponent("package/" + app + "MacOS/che-vpn-tunnel"))
     #expect(hardened.contains(/flags=0x[0-9a-f]+\([a-z,]*runtime/), "\(hardened)")
-    let copy = home + "/.local/libexec/" + artifact.lastPathComponent
-    #expect(try Layout.digest(URL(fileURLWithPath: copy)) == Layout.digest(artifact))
-    #expect(try files.destinationOfSymbolicLink(atPath: home + "/.local/libexec/che-vpn") == copy)
-    #expect(try files.destinationOfSymbolicLink(atPath: command) == home + "/.local/libexec/che-vpn/che-vpn")
-    // Without a home directory in the environment nothing is installed, also not beside the sources.
-    let homeless = try Tool.result(
-        built.appendingPathComponent("che-vpn-package").path, ["stage", "--install", "--products", built.path],
-        directory: project, environment: ["HOME": "", "PATH": "/usr/bin:/bin"])
-    #expect(homeless.status == 1 && homeless.messages == "沒有設定家目錄。\n", "\(homeless.messages)")
-    #expect(!files.fileExists(atPath: project.path + "/.local"))
-    let version = try Tool.run(built.appendingPathComponent("che-vpn").path, ["--version"]).text
-    #expect(try Tool.run(command, ["--version"]).text == version)
 }
 
 // spectra-scenario: packaging / What was put together does not work / a layout that does not pass its check
@@ -230,166 +208,6 @@ private func signature(_ item: URL) throws -> String {
     #expect(try FileManager.default.contentsOfDirectory(atPath: project.path + "/.build") == ["checkouts"])
 }
 
-/// Installs a directory with one file. Returns what the link of the version holds afterwards.
-private func installed(_ scratch: Scratch, home: String, at place: String) throws -> String {
-    let root = try scratch.directory("build/che-vpn-build-2222222222222222")
-    try Data("x".utf8).write(to: root.appendingPathComponent("che-vpn"))
-    try Installation.install(root, home: home, check: { _ in })
-    return try FileManager.default.destinationOfSymbolicLink(atPath: place + "/.local/libexec/che-vpn")
-}
-
-// spectra-scenario: packaging / The home directory is written into the links
-// spectra-scenario: packaging / The home directory is written into the links / the home directory in the links
-// spec-example: packaging / the home directory in the links
-@Test(arguments: [
-    ("H", "H"), ("/H", "/H"), ("//H", "H"), ("H/", "H"), ("H//./a", "H/a"), ("H/a/../b", "H/a/../b"),
-    ("H/./\u{301}a", "H/\u{301}a"),
-    ("", nil), ("H without its first slash", nil), (".", nil), ("/", nil), ("//", nil),
-] as [(String, String?)])
-func theHomeDirectoryIsWrittenAsTheLauncherReadsIt(given: String, written: String?) throws {
-    let scratch = try Scratch()
-    let place = scratch.url.resolvingSymlinksInPath().path
-    _ = try scratch.directory("a")
-    _ = try scratch.directory("b")
-    _ = try scratch.directory("\u{301}a")
-    let relative = given == "H without its first slash"
-    let home = relative ? String(place.dropFirst()) : given.replacingOccurrences(of: "H", with: place)
-    guard let written else {
-        #expect(throws: Refusal("沒有設定家目錄。")) { try installed(scratch, home: home, at: place) }
-        #expect(!FileManager.default.fileExists(atPath: Installation.tidy(home) + "/.local/libexec/che-vpn-build-2222222222222222"))
-        return
-    }
-    let expected = written.replacingOccurrences(of: "H", with: place)
-    let held = try installed(scratch, home: home, at: expected)
-    #expect(held == expected + "/.local/libexec/che-vpn-build-2222222222222222")
-    #expect(
-        try FileManager.default.destinationOfSymbolicLink(atPath: expected + "/.local/bin/che-vpn")
-            == expected + "/.local/libexec/che-vpn/che-vpn")
-}
-
-// spectra-scenario: packaging / An installation is refused on the way
-// spectra-scenario: packaging / An installation is refused on the way / what a refused installation leaves
-@Test(arguments: [
-    "the place of the command holds a file", "the copy does not pass the check", "nothing can be written where the command goes",
-])
-func aRefusedInstallationChangesNothing(reason: String) throws {
-    let scratch = try Scratch()
-    let files = FileManager.default
-    let old = try scratch.directory(".local/libexec/che-vpn-build-1111111111111111")
-    let home = scratch.url.path
-    let active = home + "/.local/libexec/che-vpn"
-    try files.createSymbolicLink(atPath: active, withDestinationPath: old.path)
-    let command = try scratch.directory(".local/bin").appendingPathComponent("che-vpn")
-    let shut = reason.contains("written")
-    if reason.contains("file") {
-        try Data("mine".utf8).write(to: command)
-    } else if !shut {
-        try files.createSymbolicLink(atPath: command.path, withDestinationPath: active + "/che-vpn")
-    }
-    let folder = command.deletingLastPathComponent().path
-    if shut { try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder) }
-    defer { try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder) }
-    let root = try scratch.directory("build/che-vpn-build-2222222222222222")
-    try Data("x".utf8).write(to: root.appendingPathComponent("che-vpn"))
-    let before = try files.subpathsOfDirectory(atPath: home + "/.local").sorted()
-    #expect(throws: (any Error).self) {
-        try Installation.install(root, home: home) { copy in
-            // Not in the place of a version yet.
-            #expect(copy.path != home + "/.local/libexec/" + root.lastPathComponent && !reason.contains("file"))
-            if !shut { throw Refusal("the check") }
-        }
-    }
-    // Only the copy of the new version can be there more. Nothing leads to it.
-    #expect(
-        try files.subpathsOfDirectory(atPath: home + "/.local").filter { !$0.contains(root.lastPathComponent) }.sorted() == before)
-    #expect(try files.destinationOfSymbolicLink(atPath: active) == old.path)
-}
-
-/// To Swift a slash and an accent after it are one character. To the launcher, and to the system, they are two.
-@Test func aSlashBeforeAnAccentIsASlash() {
-    let path = "/home/\u{301}a/\u{301}b/"
-    #expect(Array(Links.name(path).utf8) == Array("\u{301}b".utf8))
-    #expect(Array(Links.parent(path).utf8) == Array("/home/\u{301}a".utf8))
-    #expect(Array(Installation.tidy("//house/./\u{301}a//").utf8) == Array("//house/\u{301}a".utf8))
-}
-
-/// An installation that was ended by force leaves its copy. A later one removes it, and nothing else.
-@Test func theCopyOfAnInterruptedInstallationIsRemovedLater() throws {
-    let scratch = try Scratch()
-    let old = ".che-vpn-" + UUID().uuidString.lowercased()
-    for name in [old, ".che-vpn-download.1.abc", ".che-vpn-mine", "che-vpn-build-1111111111111111"] { _ = try scratch.directory(name) }
-    Installation.removeLeftovers(scratch.url.path)
-    #expect(scratch.remains(old))
-    // The copy of a layout that was built long ago is not old itself: another installation leaves it alone.
-    let source = try scratch.directory("source/che-vpn-build-2222222222222222")
-    try FileManager.default.setAttributes([.creationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: source.path)
-    try Installation.install(source, home: scratch.url.appendingPathComponent("home").path) { copy in
-        Installation.removeLeftovers(scratch.url.appendingPathComponent("home/.local/libexec").path)
-        #expect(FileManager.default.fileExists(atPath: copy.path))
-    }
-    for name in ["source", "home"] { try FileManager.default.removeItem(at: scratch.url.appendingPathComponent(name)) }
-    Installation.removeLeftovers(scratch.url.path, before: Date(timeIntervalSinceNow: 60))
-    #expect(
-        try FileManager.default.contentsOfDirectory(atPath: scratch.url.path).sorted()
-            == [".che-vpn-download.1.abc", ".che-vpn-mine", "che-vpn-build-1111111111111111"])
-}
-
-// spectra-scenario: packaging / Something is in the place of a link
-// spectra-scenario: packaging / Something is in the place of a link / links that are replaced
-// spec-example: packaging / links that are replaced
-@Test(arguments: [
-    ("the link of the version", "nothing", true),
-    ("the link of the version", "BASE/che-vpn-build-0123456789abcdef", true),
-    ("the link of the version", "BASE/che-vpn-build-0123456789abcdef/", false),
-    ("the link of the version", "BASE/che-vpn-build-backup", false),
-    ("the link of the version", "BASE/che-vpn-build-0123456789abcde", false),
-    ("the link of the version", "BASE/che-vpn-build-0123456789ABCDEF", false),
-    ("the link of the version", "/usr/local/che-vpn-build-0123456789abcdef", false),
-    ("the link of the version", "/usr/bin/true", false),
-    ("the link of the version", "a file", false),
-    ("the link of the command", "nothing", true),
-    ("the link of the command", "BASE/che-vpn/che-vpn", true),
-    ("the link of the command", "/usr/bin/true", false),
-    ("the link of the command", "a file", false),
-])
-func aLinkIsReplacedOnlyWhenItBelongsToAnInstallation(place: String, before: String, replaced: Bool) throws {
-    let scratch = try Scratch()
-    let files = FileManager.default
-    let home = scratch.url.path
-    let base = home + "/.local/libexec"
-    let link = place == "the link of the version" ? base + "/che-vpn" : home + "/.local/bin/che-vpn"
-    for directory in [base, home + "/.local/bin"] {
-        try files.createDirectory(atPath: directory, withIntermediateDirectories: true)
-    }
-    let held = before.replacingOccurrences(of: "BASE", with: base)
-    func item() -> Int? { (try? files.attributesOfItem(atPath: link))?[.systemFileNumber] as? Int }
-    switch before {
-    case "nothing": break
-    case "a file": try Data("kept".utf8).write(to: URL(fileURLWithPath: link))
-    default: try files.createSymbolicLink(atPath: link, withDestinationPath: held)
-    }
-    let old = item()
-    if replaced {
-        #expect(try installed(scratch, home: home, at: home).hasSuffix("/che-vpn-build-2222222222222222"))
-        #expect(
-            try files.destinationOfSymbolicLink(atPath: home + "/.local/bin/che-vpn") == base + "/che-vpn/che-vpn")
-        // Another link, also where it leads to the same place as before.
-        #expect(item() != nil && item() != old)
-    } else {
-        let kind = before == "a file" ? "檔案" : "連結"
-        #expect(throws: Refusal("保留原有\(kind)，未覆寫 \(link)")) { try installed(scratch, home: home, at: home) }
-        if before == "a file" {
-            #expect(try String(contentsOfFile: link, encoding: .utf8) == "kept")
-        } else {
-            #expect(try files.destinationOfSymbolicLink(atPath: link) == held)
-        }
-    }
-    // Nothing that was begun stays behind.
-    for directory in [base, home + "/.local/bin"] {
-        #expect(try files.contentsOfDirectory(atPath: directory).filter { $0.hasPrefix(".") }.isEmpty)
-    }
-}
-
 // spectra-scenario: packaging / A source is newer than its program
 // spectra-scenario: packaging / A source is newer than its program / programs older than their sources
 // spec-example: packaging / programs older than their sources
@@ -397,7 +215,7 @@ func aLinkIsReplacedOnlyWhenItBelongsToAnInstallation(place: String, before: Str
     let scratch = try Scratch()
     let files = FileManager.default
     let products = try scratch.directory("products")
-    for module in ["VPNCore", "CheVPN", "CheVPNLogin", "CheVPNTunnel", "NativePulse", "LocalChannel"] {
+    for module in ["VPNCore", "CheVPN", "CheVPNLogin", "CheVPNTunnel", "NativePulse", "LocalChannel", "Installing"] {
         try Data().write(to: try scratch.directory("Sources/" + module).appendingPathComponent("a.swift"))
     }
     let old = Date(timeIntervalSinceNow: -600)
@@ -434,7 +252,7 @@ func aLinkIsReplacedOnlyWhenItBelongsToAnInstallation(place: String, before: Str
     for (signing, hardened) in [(Signing.local, false), (Signing.developerID("-"), true)] {
         let scratch = try Scratch()
         let root = try markedLayout(scratch, signing: signing)
-        for item in ["che-vpn", "Che VPN.app", "Che VPN.app/Contents/MacOS/che-vpn-tunnel"] {
+        for item in ["Che VPN.app/Contents/Helpers/che-vpn", "Che VPN.app", "Che VPN.app/Contents/MacOS/che-vpn-tunnel"] {
             let flags = try signature(root.appendingPathComponent(item)).firstMatch(of: /flags=0x[0-9a-f]+\(([a-z,]*)\)/)?.1
             #expect(flags.map { $0.split(separator: ",").contains("runtime") } == hardened, "\(item)")
         }
@@ -442,19 +260,20 @@ func aLinkIsReplacedOnlyWhenItBelongsToAnInstallation(place: String, before: Str
 }
 
 private let archives: [([String], Bool)] = [
-    (["che-vpn", ""], false),
-    (["che-vpn", "Che VPN.app/", "Che VPN.app/Contents/Info.plist", "Che VPN.app/Contents/_CodeSignature/CodeResources"], true),
-    (["che-vpn"], true),
+    (["Che VPN.app/", ""], false),
+    (["Che VPN.app/", "Che VPN.app/Contents/Info.plist", "Che VPN.app/Contents/_CodeSignature/CodeResources"], true),
+    (["Che VPN.app/"], true),
     ([], false),
-    (["che-vpn", "README"], false),
-    (["./che-vpn"], false),
-    (["che-vpn", "__MACOSX/._che-vpn"], false),
-    (["che-vpn", "Che VPN.app/../x"], false),
-    (["/che-vpn"], false),
-    (["che-vpn", "CHE-VPN"], false),
+    (["Che VPN.app/", "che-vpn"], false),
+    (["Che VPN.app/", "README"], false),
+    (["./Che VPN.app/"], false),
+    (["Che VPN.app/", "__MACOSX/._Che VPN.app"], false),
+    (["Che VPN.app/", "Che VPN.app/../x"], false),
+    (["/Che VPN.app/"], false),
+    (["Che VPN.app/", "CHE VPN.app/"], false),
     (["Che VPN.app/Contents/a", "Che VPN.app/Contents/A"], false),
     (["Che VPN.app/Contents/MacOS/che-vpn-login", "Che VPN.app/Contents/MacOS/che-vpn-login/"], false),
-    (["che-vpn", "Che VPN.app/Contents/入口"], false),
+    (["Che VPN.app/", "Che VPN.app/Contents/入口"], false),
 ]
 
 // spectra-scenario: packaging / The names in the archive are checked / names in the archive of a release
@@ -466,8 +285,8 @@ func onlyTheNamesTheLauncherAcceptsAreInARelease(names: [String], accepted: Bool
 
 /// The lines of zipinfo as the launcher reads them: an empty one is a name, and one it does not accept.
 @Test func anEmptyNameIsAName() {
-    #expect(Release.lines("che-vpn\nChe VPN.app/\n") == ["che-vpn", "Che VPN.app/"])
-    #expect(!Release.accepted(names: Release.lines("che-vpn\n\n")) && !Release.accepted(names: Release.lines("")))
+    #expect(Release.lines("Che VPN.app/\nChe VPN.app/a\n") == ["Che VPN.app/", "Che VPN.app/a"])
+    #expect(!Release.accepted(names: Release.lines("Che VPN.app/\n\n")) && !Release.accepted(names: Release.lines("")))
 }
 
 // spectra-scenario: packaging / The check uses the words of the launcher / what the launcher asks of a release
@@ -565,7 +384,7 @@ func onlyTheNamesTheLauncherAcceptsAreInARelease(names: [String], accepted: Bool
 // spectra-scenario: packaging / An archive is checked / what an archive is refused for
 // spec-example: packaging / what an archive is refused for
 @Test(arguments: [
-    ("another name beside the two items", "發布檔裡有啟動程式不接受的名稱。"),
+    ("another name beside the application", "發布檔裡有啟動程式不接受的名稱。"),
     ("a link in the application", "發布檔裡有連結或其他不是檔案的項目。"),
     ("another version", "發布檔裡的版本不是 9.8.8。"),
     ("signed for this Mac only", "/usr/bin/codesign --verify --strict --deep 失敗"),
@@ -609,16 +428,16 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
 // spectra-scenario: packaging / The layout is packed
 // spectra-scenario: packaging / The layout is packed / what is at the top of an archive
 // spec-example: packaging / what is at the top of an archive
-@Test func theArchiveHoldsTheTwoItemsAtItsTop() throws {
+@Test func theArchiveHoldsTheApplicationAtItsTop() throws {
     let scratch = try Scratch()
     let archive = scratch.url.appendingPathComponent("release.zip")
     let root = try markedLayout(scratch)
     // An attribute of this Mac, which would come along as a file of its own.
-    try Tool.run("/usr/bin/xattr", ["-w", "org.example.note", "x", root.appendingPathComponent("che-vpn").path])
+    try Tool.run("/usr/bin/xattr", ["-w", "org.example.note", "x", root.appendingPathComponent("Che VPN.app/Contents/Helpers/che-vpn").path])
     try Release.pack(root, to: archive)
     let names = try Release.names(in: archive)
     #expect(Release.accepted(names: names), "\(names)")
-    #expect(Set(names.map { String($0.prefix { $0 != "/" }) }) == ["che-vpn", "Che VPN.app"])
+    #expect(Set(names.map { String($0.prefix { $0 != "/" }) }) == ["Che VPN.app"])
 }
 
 // spectra-scenario: packaging / Programs of someone else are to be notarized
