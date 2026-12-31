@@ -1,0 +1,94 @@
+import Foundation
+
+/// On which sites the sign-in window may fill in and send the login by itself. The person allows a site in that window.
+package struct AutoLogin: Codable, Sendable, Equatable {
+    /// More than a sign-in goes through. It also keeps the state file small.
+    static let limit = 4
+    package var sites: [String]
+    /// The connection that sent a login and has not been signed in yet. While it is there, another connection sends
+    /// nothing: the account or the password can be wrong, and a site locks an account after a few wrong ones.
+    var unproven: UUID?
+
+    /// Nil when it is not what this version writes. Then nothing is sent, and the person can allow it again.
+    func legible() -> AutoLogin? {
+        guard (1...Self.limit).contains(sites.count), sites.allSatisfy(Self.isSite) else { return nil }
+        return self
+    }
+
+    static func isSite(_ text: String) -> Bool {
+        text.utf8.count <= 300 && text.wholeMatch(of: /https:\/\/[a-z0-9.-]+(:[0-9]{1,5})?/) != nil
+    }
+
+    /// Whether the connection `run` may send a login.
+    func mayStart(_ run: UUID) -> Bool { unproven == nil || unproven == run }
+}
+
+enum AutoLoginState: String, Codable, Sendable { case on, paused }
+
+extension Endpoint {
+    /// `run` is the connection in use. The login it has sent is not one that failed.
+    func autoLoginState(during run: UUID?) -> AutoLoginState? {
+        autoLogin.map { $0.unproven == nil || $0.unproven == run ? .on : .paused }
+    }
+}
+
+extension Store {
+    /// What `che-vpn autologin` shows.
+    func autoLoginText(_ id: String) throws -> String {
+        try status(id).autoLogin?.rawValue ?? "off"
+    }
+
+    /// There is no way to switch it on here: that takes the person, in the sign-in window.
+    func stopAutoLogin(_ id: String) throws {
+        try update { value in
+            guard let index = value.endpoints.firstIndex(where: { $0.id == id }) else { throw VPNError.notFound }
+            value.endpoints[index].autoLogin = nil
+        }
+    }
+}
+
+extension Worker {
+    /// Whether the logins sent so far leave this connection free to send one.
+    package var maySendLogin: Bool { entry.autoLogin?.mayStart(run) == true }
+
+    private func changing(_ change: (inout Endpoint) throws -> Void) throws {
+        try store.update { value in
+            guard value.session?.run == run, value.session?.state == .authenticationRequired,
+                let index = value.endpoints.firstIndex(where: { $0.key == entry.key })
+            else { throw VPNError.busy }
+            try change(&value.endpoints[index])
+        }
+    }
+
+    /// The person allowed or forbade it for a site, in the window.
+    package func allowAutoLogin(_ allowed: Bool, on site: String) throws {
+        try changing { entry in
+            var sites = (entry.autoLogin?.sites ?? []).filter { $0 != site }
+            if allowed {
+                guard AutoLogin.isSite(site), sites.count < AutoLogin.limit else { throw VPNError.invalidArguments }
+                sites.append(site)
+            }
+            entry.autoLogin = sites.isEmpty ? nil : AutoLogin(sites: sites, unproven: entry.autoLogin?.unproven)
+        }
+    }
+
+    /// Recorded before the login is sent, so that nothing that happens afterwards lets another connection send it again.
+    /// Throws when it is not allowed any more, or paused.
+    package func startAutoLogin(on site: String) throws {
+        try changing { entry in
+            guard let allowed = entry.autoLogin, allowed.sites.contains(site), allowed.mayStart(run) else {
+                throw VPNError.busy
+            }
+            entry.autoLogin?.unproven = run
+        }
+    }
+
+    /// The person is signed in, whoever sent the login: the next connection may send it again.
+    package func signedIn() throws {
+        try store.update { value in
+            guard value.session?.run == run, let index = value.endpoints.firstIndex(where: { $0.key == entry.key })
+            else { return }
+            value.endpoints[index].autoLogin?.unproven = nil
+        }
+    }
+}

@@ -87,6 +87,8 @@ struct Status: Codable, Sendable {
     var closesOnReturn: Bool? = nil
     /// Whether only addresses the person chose go through the VPN. Absent for a global connection. Never which ones.
     var scope: ScopeState? = nil
+    /// Whether the window may send the login by itself. Absent when not. Never on which sites.
+    var autoLogin: AutoLoginState? = nil
 
     /// Whether the connection had been there. The phase of a failure is the last one before it. An older record without
     /// a phase says nothing about it: then the text stays the one of an ended connection.
@@ -102,6 +104,7 @@ struct Status: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, slot, state, failure, phase, transport, name, borrows, scope
         case closesOnReturn = "closes_on_return"
+        case autoLogin = "auto_login"
         case endedBy = "ended_by"
         case nextAction = "next_action"
         case gatewayErrorType = "gateway_error_type"
@@ -199,6 +202,8 @@ struct Session: Codable, Sendable {
     var endedCode: String?
     /// Who still needs this session. Absent when nobody borrowed it.
     var loan: Loan?
+    /// Whether the person asked for this session, in a terminal. Absent when an AI tool or another program did.
+    var byPerson: Bool?
     /// The stored code when it is one of the three ended-session codes; nothing else is reported.
     var endedBy: Failure? {
         guard let code = endedCode.flatMap(Failure.init(rawValue:)), Store.endedSession(code) else { return nil }
@@ -224,7 +229,7 @@ struct Session: Codable, Sendable {
 
     /// `failureCode` is stored under the key `failure`: the file format is unchanged.
     private enum CodingKeys: String, CodingKey {
-        case id, run, created, attached, gatewayErrorType, loan
+        case id, run, created, attached, gatewayErrorType, loan, byPerson
         case stateCode = "state"
         case phaseCode = "phase"
         case transportCode = "transport"
@@ -276,7 +281,7 @@ extension Store {
                     ? current?.gatewayErrorType : nil,
                 endedBy: endedBy, name: ProfileName.shown(entry.name),
                 borrows: loan?.ids.count, closesOnReturn: loan?.opened,
-                scope: entry.scope?.state)
+                scope: entry.scope?.state, autoLogin: entry.autoLoginState(during: Self.inUse(state) ? current?.run : nil))
         }
     }
 
@@ -375,7 +380,8 @@ extension Store {
     /// a session in use the person's: no return ends it from then on.
     /// Without `starting`, nothing is changed when a session would have to be started, and the decision says so.
     func request(
-        _ intent: Intent, id: String, borrowing: Bool = false, starting: Bool = true, now: Date = Date()
+        _ intent: Intent, id: String, borrowing: Bool = false, starting: Bool = true, byPerson: Bool = false,
+        now: Date = Date()
     ) throws -> Receipt {
         try update { value in
             let statuses = try snapshot(value, now: now)
@@ -398,6 +404,7 @@ extension Store {
                 let transport = value.endpoints[index].transport
                 let phase: Phase = transport == .pulse ? .checkingPulse : .openingLogin
                 value.session = Session(id: id, run: run, created: now, phase: phase, transport: transport)
+                value.session?.byPerson = byPerson ? true : nil
                 launch = run
             case .stop: Self.stop(&value)
             case .busy: throw VPNError.busy
@@ -476,7 +483,8 @@ extension Store {
             value.session?.attached = true
             value.session?.state = .authenticationRequired
             value.session?.phase = entry.askOnFirstLogin ? .consent : .webLogin
-            return Worker(store: self, run: run, entry: entry, lease: lease)
+            return Worker(
+                store: self, run: run, entry: entry, lease: lease, byPerson: active.byPerson == true)
         }
     }
 
@@ -512,6 +520,8 @@ package struct Worker: Sendable {
     let run: UUID
     package let entry: Endpoint
     let lease: Lease
+    /// Whether the person asked for this connection, and not an AI tool or another program.
+    package let byPerson: Bool
 
     @discardableResult
     package func change(

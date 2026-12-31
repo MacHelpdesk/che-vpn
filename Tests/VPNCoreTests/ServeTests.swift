@@ -46,7 +46,7 @@ private let program = products.appendingPathComponent("che-vpn")
         #expect(
             Set(entry.keys).isSubset(of: [
                 "id", "slot", "state", "failure", "phase", "transport", "next_action", "gateway_error_type", "ended_by",
-                "name", "borrows", "closes_on_return", "scope",
+                "name", "borrows", "closes_on_return", "scope", "auto_login",
             ]))
         #expect(["pulse", "auto"].contains(entry["transport"] as? String))
         #expect((entry["phase"] as? String)?.isEmpty == false && (entry["next_action"] as? String)?.isEmpty == false)
