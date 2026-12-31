@@ -6,6 +6,7 @@ package enum Identity {
     package static let cli = "org.psychquant.che-vpn.cli"
     package static let login = "org.psychquant.che-vpn.login"
     package static let tunnel = "org.psychquant.che-vpn.tunnel"
+    package static let service = "org.psychquant.che-vpn.service"
 }
 
 /// How the programs are signed: for this Mac only, or with the Developer ID of the publisher for a release.
@@ -30,6 +31,14 @@ package enum Layout {
         "che-vpn-login": ["VPNCore", "CheVPNLogin", "NativePulse", "LocalChannel"],
         "che-vpn-tunnel": ["CheVPNTunnel", "NativePulse", "LocalChannel"],
     ]
+
+    /// What the system is told about the background service: it is started when it is asked for.
+    static var service: [String: Any] {
+        [
+            "Label": Identity.service, "BundleProgram": "Contents/MacOS/che-vpn-tunnel",
+            "ProgramArguments": ["che-vpn-tunnel", "--service"], "MachServices": [Identity.service: true],
+        ]
+    }
 
     package static func application(_ root: URL) -> URL { root.appendingPathComponent("Che VPN.app") }
 
@@ -92,11 +101,15 @@ package enum Layout {
             "CFBundleDevelopmentRegion": "zh_TW", "CFBundleName": "Che VPN", "CFBundleDisplayName": "Che VPN",
             "CFBundlePackageType": "APPL", "CFBundleIconFile": "CheVPN.icns", "CFBundleExecutable": "che-vpn-login",
             "CFBundleIdentifier": Identity.login, "CFBundleShortVersionString": version, "CFBundleVersion": "5",
-            "NSHighResolutionCapable": true, "LSMinimumSystemVersion": "14.0", "NSPrincipalClass": "NSApplication",
+            "NSHighResolutionCapable": true, "LSMinimumSystemVersion": "15.0", "NSPrincipalClass": "NSApplication",
             "NSSupportsAutomaticTermination": false, "NSSupportsSuddenTermination": false,
         ]
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
             .write(to: app.appendingPathComponent("Contents/Info.plist"))
+        let services = app.appendingPathComponent("Contents/Library/LaunchDaemons")
+        try files.createDirectory(at: services, withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: service, format: .xml, options: 0)
+            .write(to: services.appendingPathComponent(Identity.service + ".plist"))
         // From the inside out: the signature of the application covers the helper as it is then.
         try sign(mac.appendingPathComponent("che-vpn-tunnel"), Identity.tunnel, signing)
         try sign(root.appendingPathComponent("che-vpn"), Identity.cli, signing)

@@ -33,12 +33,17 @@ struct LoginApp {
             exit(1)
         }
         if args == ["--add"] { AddDialog.run() }
+        if args.first == "--service" {
+            guard let text = TunnelService.system.answer(Array(args.dropFirst())) else { exit(1) }
+            print(text)
+            return
+        }
         guard args.count == 2, args[0] == "--session",
             let run = UUID(uuidString: args[1]),
             let worker = try? Store.local.attach(run)
         else { exit(1) }
         let app = NSApplication.shared
-        let controller = LoginController(worker)
+        let controller = LoginController(worker, service: .system)
         app.delegate = controller
         app.setActivationPolicy(.regular)
         withExtendedLifetime(controller) { app.run() }
@@ -61,8 +66,6 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private let button = NSButton(title: "取消登入", target: nil, action: nil)
     private let spinner = NSProgressIndicator()
     private let keyButton = NSButton(title: "從鑰匙圈填入", target: nil, action: nil)
-    /// An AI tool asked for the connection: nothing is sent by itself before the person presses this.
-    private let permitButton = NSButton(title: "允許這次連線", target: nil, action: nil)
     private let signIn: SignIn
     /// The page is being looked at or filled in.
     private var filling = false
@@ -70,8 +73,10 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var session: PulseSession?
     private var setup: Task<Void, Never>?
     private var ending = false
-    /// The question whether to cancel is on the screen.
+    /// A question is on the screen that has to go away when there is nothing to ask any more.
     private var asking = false
+    /// It is the one about the background service.
+    private var allowing = false
     /// The end of the sign-in while that question was there: it goes on when the question is gone.
     private var leaving: (() -> Void)?
     private var lastState: VPNState?
@@ -81,6 +86,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var loginStart = ContinuousClock.now
     private var reminder = LoginReminder()
 
+    private let service: TunnelService
     /// What a test replaces: the look at the tunnel program, the way to the gateway, a dialog, and the end of the program.
     private let installed: () -> Bool
     private let open: @Sendable (Gateway) throws -> PulseSession
@@ -89,7 +95,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private let quit: () -> Void
 
     init(
-        _ worker: Worker, installed: @escaping () -> Bool = { Tunnel.check() },
+        _ worker: Worker, service: TunnelService, installed: @escaping () -> Bool = { Tunnel.check() },
         open: @escaping @Sendable (Gateway) throws -> PulseSession = { try PulseSession(gateway: $0) },
         show: @escaping (NSAlert) -> NSApplication.ModalResponse = {
             NSApp.activate()
@@ -107,6 +113,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     ) {
         self.worker = worker
         signIn = SignIn(worker)
+        self.service = service
         self.installed = installed
         self.open = open
         self.show = show
@@ -118,6 +125,10 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let obstacle = Tunnel.obstacle(worker.entry, installed: installed) {
             finish(.failed(obstacle, established: false))
+            return
+        }
+        guard service.prepare() != .missing else {
+            finish(.failed(.helperUnavailable, established: false))
             return
         }
         guard (try? worker.shouldStop()) == false else {
@@ -132,6 +143,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 try? await Task.sleep(for: .milliseconds(700))
             }
         }
+        var remember = worker.entry.rememberLogin
         if worker.entry.askOnFirstLogin {
             let prompt = NSAlert()
             prompt.messageText = "要在這台 Mac 記住這組 VPN 的登入狀態嗎？"
@@ -146,15 +158,79 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 finish(.failed(.loginCancelled, established: false))
                 return
             }
-            let remember = response == .alertSecondButtonReturn
+            remember = response == .alertSecondButtonReturn
             do { try worker.chooseRememberLogin(remember) } catch {
                 finish(.disconnected)
                 return
             }
-            begin(remember: remember)
-        } else {
-            begin(remember: worker.entry.rememberLogin)
         }
+        guard isPermitted(), isServiceAllowed() else { return }
+        begin(remember: remember)
+    }
+
+    /// Shows a question about the connection. True for the first button. Otherwise the connection has ended: the person
+    /// cancelled it, or it ended while the question was there. That takes the question away and is no answer.
+    private func agrees(_ question: NSAlert) -> Bool {
+        guard (try? worker.change(.connecting, phase: .systemApproval)) == true else {
+            finish(.disconnected)
+            return false
+        }
+        asking = true
+        let response = show(question)
+        asking = false
+        if let leaving {
+            self.leaving = nil
+            leaving()
+            return false
+        }
+        guard !ending else { return false }
+        guard response == .alertFirstButtonReturn else {
+            finish(.failed(.loginCancelled, established: false))
+            return false
+        }
+        return true
+    }
+
+    /// Nothing but this stands between an AI tool and the tunnel, once the service is allowed. So it comes before the
+    /// gateway is contacted: a remembered sign-in needs nobody.
+    private func isPermitted() -> Bool {
+        if worker.byPerson { return true }
+        let question = NSAlert()
+        question.messageText = "要允許這次 VPN 連線嗎？"
+        question.informativeText =
+            "VPN 入口　\(worker.entry.origin.absoluteString)\n\n這次連線不是你在終端機要求的，可能是 AI 工具。允許之後才會開啟登入頁；網站還記得你，或開了自動登入時，會直接登入並連線。"
+        let allow = question.addButton(withTitle: "允許這次連線")
+        // It comes up while the person may be typing: a Return meant for something else must not allow it.
+        allow.keyEquivalent = ""
+        allow.bezelColor = .controlAccentColor
+        question.addButton(withTitle: "取消連線").keyEquivalent = "\u{1b}"
+        return agrees(question)
+    }
+
+    /// Now and not after the sign-in: the gateway does not wait as long as this can take.
+    private func isServiceAllowed() -> Bool {
+        guard service.state() != .allowed else { return true }
+        let question = NSAlert()
+        question.messageText = "請在系統設定允許 Che VPN"
+        question.informativeText =
+            "建立 VPN 通道需要管理者權限。只要允許一次，以後連線與更新版本都不再詢問。\n\n1. 按「打開系統設定」，會開啟「一般 → 登入項目與延伸功能」。\n2. 在「背景 App 活動」的清單找到 Che VPN，打開開關，並輸入管理者密碼。\n\n打開之後，這裡會自己繼續。要收回時，在同一個地方關掉。"
+        let open = question.addButton(withTitle: "打開系統設定")
+        question.addButton(withTitle: "取消連線").keyEquivalent = "\u{1b}"
+        // With an action of its own the button leaves the question where it is.
+        question.layout()
+        open.target = self
+        open.action = #selector(openSettings)
+        allowing = true
+        defer { allowing = false }
+        return agrees(question)
+    }
+
+    @objc private func openSettings(_ sender: NSButton) {
+        // Out of the way of the settings, which open in the middle.
+        if let window = sender.window, let screen = window.screen?.visibleFrame {
+            window.setFrameTopLeftPoint(NSPoint(x: screen.minX + 20, y: screen.maxY - 20))
+        }
+        service.openSettings()
     }
 
     private func begin(remember: Bool) {
@@ -226,16 +302,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         keyButton.imagePosition = .imageLeading
         keyButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         keyButton.toolTip = "先確認網站，再由你決定是否填入。這一次由你按登入。"
-        permitButton.bezelStyle = .rounded
-        permitButton.bezelColor = .controlAccentColor
-        permitButton.target = self
-        permitButton.action = #selector(permit)
-        permitButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        permitButton.isHidden = !signIn.asks
-        if !permitButton.isHidden {
-            hint.stringValue = LoginWindow.allowFirst
-        }
-        let head = NSStackView(views: [icon, location, spinner, permitButton, keyButton])
+        let head = NSStackView(views: [icon, location, spinner, keyButton])
         head.spacing = 9
         let foot = LoginWindow.foot(about: about, hint: hint, button: button)
         for view in [head, web, foot] {
@@ -271,15 +338,8 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
     }
 
-    @objc private func permit() {
-        signIn.permit()
-        permitButton.isHidden = true
-        hint.stringValue = "已允許這次連線，正在自動登入。"
-        signInByItself()
-    }
-
     private func signInByItself() {
-        guard !filling, !connecting, !ending, signIn.isOn, !signIn.asks, let web = webView else { return }
+        guard !filling, !connecting, !ending, signIn.isOn, let web = webView else { return }
         filling = true
         Task { @MainActor in
             let outcome = await signIn.look(web)
@@ -293,7 +353,6 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         keyButton.isEnabled = false
         // The person does it now.
         signIn.stop()
-        permitButton.isHidden = true
         Task { @MainActor in
             defer { keyButton.isEnabled = !connecting && !ending }
             while filling { try? await Task.sleep(for: .milliseconds(20)) }
@@ -346,8 +405,12 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         NSApp.activate()
     }
 
-    private func refresh() {
+    func refresh() {
         guard !ending else { return }
+        if allowing, asking, service.state() == .allowed {
+            allowing = false
+            withdraw()
+        }
         guard let state = try? worker.currentState() else {
             finish(.failed(.transportError, established: connected))
             return
@@ -366,7 +429,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 elapsed: loginStart.duration(to: .now),
                 isActive: NSApp.isActive && window?.isKeyWindow == true)
         {
-            hint.stringValue = LoginWindow.reminder(asks: signIn.asks)
+            hint.stringValue = LoginWindow.reminder
             NSApp.requestUserAttention(.informationalRequest)
         }
         if state == .authenticationRequired { signInByItself() }
@@ -409,7 +472,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         guard !ending else { return }
         if connecting {
             button.isEnabled = false
-            hint.stringValue = "正在結束連線，若系統仍在詢問授權，請按取消。"
+            hint.stringValue = "正在結束連線。"
             _ = try? worker.change(.disconnecting)
         } else {
             finish(.failed(.loginCancelled, established: false))
@@ -576,7 +639,6 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             try? worker.signedIn()
             signInFinished()
             keyButton.isHidden = true
-            permitButton.isHidden = true
             store.remove(self)
             web.navigationDelegate = nil
             web.stopLoading()
@@ -585,7 +647,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
             web.isHidden = true
             web.removeFromSuperview()
             webView = nil
-            hint.stringValue = "網站登入已完成。閘道核准連線後，macOS 才會詢問網路設定權限。"
+            hint.stringValue = "網站登入已完成。閘道核准連線後就會建立通道。"
             LoginWindow.withoutPage(window, about: about)
             refresh()
             let (currentWorker, open) = (worker, open)

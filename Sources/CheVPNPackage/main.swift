@@ -3,7 +3,7 @@ import Packaging
 
 /// The packaging of Che VPN. check and release-verify look at the path they are given and work anywhere; the others
 /// need the directory of the sources.
-///   che-vpn-package stage [--install] [--products DIR]
+///   che-vpn-package stage [--install] [--identity ID] [--products DIR]
 ///   che-vpn-package check DIR
 ///   che-vpn-package release-sign --identity ID [--products DIR]
 ///   che-vpn-package release-notarize --profile NAME
@@ -42,12 +42,19 @@ do {
     let command = arguments.isEmpty ? "" : arguments.removeFirst()
     switch command {
     case "stage":
-        let given = options(["--products"])
+        let given = options(["--identity", "--products"])
         let install = flag("--install")
         guard arguments.isEmpty else { throw Refusal("不認得的引數：\(arguments.joined(separator: " "))") }
         try needsSources()
-        let artifact = try Layout.stage(project: project, products: products(given))
-        if install { print("已安裝 " + (try Installation.install(artifact))) }
+        let artifact = try Layout.stage(
+            project: project, products: products(given), signing: given["--identity"].map(Signing.developerID) ?? .local)
+        if install {
+            print("已安裝 " + (try Installation.install(artifact)))
+            if given["--identity"] == nil {
+                FileHandle.standardError.write(
+                    Data("這個版本沒有開發者簽章，不能建立 VPN 通道。要連線時，用 make install DEVELOPER_ID=<憑證> 重新安裝。\n".utf8))
+            }
+        }
     case "check":
         guard arguments.count == 1 else { throw Refusal("用法：che-vpn-package check <目錄>") }
         try BundleCheck.run(URL(fileURLWithPath: NSString(string: arguments[0]).expandingTildeInPath))

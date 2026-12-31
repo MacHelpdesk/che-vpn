@@ -29,8 +29,6 @@ final class SignIn {
     /// The sites whose login was filled in, and those where only the account was.
     private var done = Set<String>(), named = Set<String>()
     private(set) var stopped = false
-    /// An AI tool asked for the connection: nothing is done before the person allows this one.
-    private(set) var permitted: Bool
     /// The person is asked whether to cancel: nothing is done until they have answered.
     var held = false
     /// A login was sent in this connection.
@@ -38,24 +36,18 @@ final class SignIn {
 
     init(_ worker: Worker, read: SecureFill.Read? = nil) {
         self.worker = worker
-        permitted = worker.byPerson
         self.read = read ?? { try SecureFill.readFromLoginKeychain(worker.entry, fields: $0) }
     }
 
     /// Whether the window has anything to do with it in this connection.
     var isOn: Bool { !stopped && worker.entry.autoLogin != nil }
 
-    /// Whether the person has to allow this connection first.
-    var asks: Bool { isOn && !permitted }
-
-    func permit() { permitted = true }
-
-    /// The person does it, or has not allowed it.
+    /// The person does it.
     func stop() { stopped = true }
 
     /// Looks at the page once. Called again and again, because a page can show its fields later.
     func look(_ web: WKWebView) async -> Outcome {
-        guard isOn, permitted, !held, !web.isLoading, let url = web.url,
+        guard isOn, !held, !web.isLoading, let url = web.url,
             let site = try? FillSite(url).origin, worker.autoLoginSites.contains(site)
         else { return .nothing }
         guard worker.maySendLogin else {

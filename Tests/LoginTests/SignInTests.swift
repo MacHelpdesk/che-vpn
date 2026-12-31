@@ -166,22 +166,6 @@ struct SignInTests {
         #expect(await SignIn(try next(store, id), read: { _ in secret }).look(try await page(login)) == .sent)
     }
 
-    // spectra-scenario: auto-login / An AI tool asks for the connection
-    @Test func aConnectionAnAIToolAskedForWaitsForThePerson() async throws {
-        let (store, folder) = scratch()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let id = try allowed(store)
-        let signIn = SignIn(try next(store, id, byPerson: false), read: { _ in secret })
-        let web = try await page(login)
-        #expect(signIn.asks)
-        #expect(await signIn.look(web) == .nothing)
-        #expect(try await value(web, "who") == "")
-        #expect(try await value(web, "pw") == "")
-        signIn.permit()
-        #expect(!signIn.asks)
-        #expect(await signIn.look(web) == .sent)
-    }
-
     // spectra-scenario: auto-login / A page asks for the login in parts
     @Test func theAccountAloneIsNotSent() async throws {
         let (store, folder) = scratch()
@@ -268,12 +252,7 @@ struct SignInTests {
         // The person does it.
         let taken = SignIn(worker, read: { _ in secret })
         taken.stop()
-        #expect(!taken.isOn && !taken.asks)
-    }
-
-    @Test func theReminderNamesTheButtonThatIsWaitedFor() {
-        #expect(LoginWindow.reminder(asks: true).contains("按右上方的「允許這次連線」"))
-        #expect(!LoginWindow.reminder(asks: false).contains("允許這次連線"))
+        #expect(!taken.isOn)
     }
 
     // spectra-scenario: keychain-fill / The keychain is asked for the login / what it says

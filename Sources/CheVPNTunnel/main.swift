@@ -1,6 +1,5 @@
 import Darwin
 import Foundation
-import LocalChannel
 import NativePulse
 
 func prepare() async -> Int32 {
@@ -36,18 +35,13 @@ func prepare() async -> Int32 {
 switch Array(CommandLine.arguments.dropFirst()) {
 case ["--prepare-pulse"]: exit(await prepare())
 case ["--check"]: print(TunnelSettings.answer)
-default:
+case ["--service"]:
     exit(
-        TunnelProgram.run(
-            Array(CommandLine.arguments.dropFirst()), asRoot: getuid() == 0 && geteuid() == 0,
-            prepare: {
-                umask(0o077)
-                signal(SIGPIPE, SIG_IGN)
-                var limit = rlimit(rlim_cur: 0, rlim_max: 0)
-                return setrlimit(RLIMIT_CORE, &limit) == 0
-            }, dial: { cv_dial($0, $1, $2) },
-            serve: { channel in
-                defer { close(channel) }
-                return NetworkControl.serve(channel)
-            }))
+        TunnelProgram.serve(asRoot: getuid() == 0 && geteuid() == 0) {
+            umask(0o077)
+            signal(SIGPIPE, SIG_IGN)
+            var limit = rlimit(rlim_cur: 0, rlim_max: 0)
+            return setrlimit(RLIMIT_CORE, &limit) == 0
+        })
+default: exit(64)
 }

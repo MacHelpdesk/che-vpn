@@ -34,7 +34,7 @@ import Testing
         return below(foot).compactMap { $0 as? NSTextField }
     }
     // The other line changes while the person signs in. This one stays.
-    for text in [LoginWindow.note(remember: true), LoginWindow.note(remember: false), LoginWindow.reminder(asks: true), LoginWindow.reminder(asks: false)] {
+    for text in [LoginWindow.note(remember: true), LoginWindow.note(remember: false), LoginWindow.reminder] {
         hint.stringValue = text
         let shown = labels().map(\.stringValue)
         #expect(shown == [LoginWindow.about, text])

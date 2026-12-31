@@ -27,6 +27,8 @@ public enum Command {
           che-vpn connect <id>                 開啟本機登入視窗
           che-vpn reconnect <id>               重試已中斷或失敗的連線
           che-vpn disconnect <id>              中斷目前的通道
+          che-vpn service                      查看建立通道的背景服務是否已允許
+          che-vpn service off                  取消登記背景服務，移除 Che VPN 之前使用
           che-vpn others                       查有沒有別的 VPN 用戶端連著，只讀取
           che-vpn borrow <id>                  借用連線，沒連上時開啟登入視窗
           che-vpn return <借用識別碼>          歸還借用，只中斷為借用而開的連線
@@ -70,6 +72,18 @@ public enum Command {
                 guard args.count == 2 || args.dropFirst(2) == ["off"] else { throw VPNError.invalidArguments }
                 if args.count == 3 { try store.stopAutoLogin(args[1]) }
                 print(try store.autoLoginText(args[1]))
+            case "service":
+                // The sign-in program is the one the system knows the service by. It writes the answer itself.
+                guard args.count == 1 || args.dropFirst() == ["off"] else { throw VPNError.invalidArguments }
+                // The tunnel of a connection ends with the service.
+                if args.count == 2, try store.hasConnection() { throw VPNError.busy }
+                let program = Process()
+                program.executableURL = try loginProgram()
+                program.arguments = ["--service"] + args.dropFirst()
+                program.standardInput = FileHandle.nullDevice
+                try program.run()
+                program.waitUntilExit()
+                return program.terminationReason == .exit && program.terminationStatus == 0 ? 0 : 1
             case "keychain":
                 guard args.count == 3, ["status", "save"].contains(args[2]) else {
                     throw VPNError.invalidArguments

@@ -25,6 +25,11 @@ package enum BundleCheck {
             .appendingPathComponent(info["CFBundleIconFile"] as? String ?? "missing.icns")
         try need((try? Data(contentsOf: icon))?.starts(with: Data("icns".utf8)) == true, "缺少應用程式圖示")
         try need(info["CFBundleIdentifier"] as? String == Identity.login, "應用程式的識別名稱")
+        try need(info["LSMinimumSystemVersion"] as? String == "15.0", "最低的 macOS 版本")
+        let described = try? Data(
+            contentsOf: app.appendingPathComponent("Contents/Library/LaunchDaemons/\(Identity.service).plist"))
+        let service = try described.flatMap { try PropertyListSerialization.propertyList(from: $0, format: nil) } as? NSDictionary
+        try need(service == Layout.service as NSDictionary, "背景服務的設定")
         try Tool.run("/usr/bin/codesign", ["--verify", "--strict", "--deep", app.path])
         try Tool.run("/usr/bin/codesign", ["--verify", "--strict", cli.path])
 
@@ -32,6 +37,7 @@ package enum BundleCheck {
         try need(check.status == 0 && check.text.trimmingCharacters(in: .whitespacesAndNewlines) == "che-vpn/5", "通道程式的版本")
         let refused = try Tool.result(tunnel.path, ["--prepare-pulse"], limit: 5)
         try need(refused.status == 64 && refused.out.isEmpty && refused.error.isEmpty, "通道程式沒有拒絕空的輸入")
+        try need(try Tool.result(tunnel.path, ["--service"], limit: 5).status == 64, "背景服務沒有拒絕一般使用者")
         let ready = try Tool.result(login.path, ["--check"], limit: 10)
         try need(
             ready.status == 0 && ready.text.trimmingCharacters(in: .whitespacesAndNewlines) == "Che VPN login ready",

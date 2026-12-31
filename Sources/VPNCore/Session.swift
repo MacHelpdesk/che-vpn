@@ -256,6 +256,11 @@ extension Store {
         }
     }
 
+    /// Whether any connection is there, or on its way in either direction.
+    func hasConnection() throws -> Bool {
+        try snapshot(read()).contains { $0.state != .disconnected && $0.state != .failed }
+    }
+
     func snapshot(_ value: Registry, now: Date = Date()) throws -> [Status] {
         var session = value.session
         if let active = session, active.state != .failed && active.state != .disconnected {

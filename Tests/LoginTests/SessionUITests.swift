@@ -4,14 +4,6 @@ import Testing
 @testable import CheVPNLogin
 @testable import VPNCore
 
-@MainActor
-@Test func administratorPromptIsValidAppleScriptWithoutExecutingIt() throws {
-    let compiled = try #require(NSAppleScript(source: Tunnel.authorizationScript))
-    var error: NSDictionary?
-    #expect(compiled.compileAndReturnError(&error))
-    #expect(error == nil)
-}
-
 @Test func quittingLoginCannotCancelAnUnrelatedProfile() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
