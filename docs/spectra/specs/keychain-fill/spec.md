@@ -88,7 +88,7 @@ When nothing is filled in, the window SHALL say which of the reasons of the Exam
 ---
 ### Requirement: The keychain decides whether the login may be read
 
-Before the login is read the window SHALL ask che-keychain whether it is there. When it is missing, or when that tool cannot be used, nothing SHALL be read. When the tool cannot confirm that the item is its own alone, as after the person chose 永遠允許 for Che VPN, the window SHALL read the item and go by the answer of the keychain. The window SHALL NOT change who may read it. The dialog in which the person allows the automatic sign-in SHALL say that macOS asks again at every connection unless they choose 永遠允許.
+Before the login is read the window SHALL ask che-keychain whether it is there. When it is missing, or when that tool cannot be used, nothing SHALL be read. When the tool cannot confirm that the item is its own alone, as after the person chose 永遠允許 for Che VPN, the window SHALL read the item and go by the answer of the keychain. The window SHALL NOT change who may read it.
 
 #### Scenario: The keychain is asked for the login
 
