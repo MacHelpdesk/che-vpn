@@ -3,20 +3,18 @@ import Foundation
 import LocalChannel
 import OSLog
 
-/// What the tunnel program and the sign-in program that waits for it write to the log of the system, so that a tunnel
-/// program that did not arrive can be told from one that refused and from one that left too early.
+/// What the tunnel program and the sign-in program that asks for it write to the log of the system, so that a tunnel
+/// program that did not come can be told from one that refused and from one that left too early.
 /// Fixed sentences and nothing else: there is no place for an address, an account or a path.
 package enum StartRecord: String, CaseIterable, Sendable {
     case started = "tunnel program: started"
     case unprepared = "tunnel program: ended, it could not turn off core files"
     case refused = "tunnel program: refused a request"
-    case notConnected = "tunnel program: did not reach the sign-in program"
-    case connected = "tunnel program: connected to the sign-in program"
+    case connected = "tunnel program: took a connection"
     case ended = "tunnel program: ended a connection"
+    case serviceBusy = "sign-in program: the tunnel program serves another connection"
     case serviceSilent = "sign-in program: the tunnel program did not take the request"
-    case accepted = "sign-in program: accepted the tunnel program"
-    case notAccepted = "sign-in program: a program connected and was not accepted, or had left"
-    case missing = "sign-in program: no tunnel program arrived in time"
+    case accepted = "sign-in program: the tunnel program took the request"
 
     package static let subsystem = "org.psychquant.che-vpn"
 
@@ -26,7 +24,7 @@ package enum StartRecord: String, CaseIterable, Sendable {
 }
 
 /// The tunnel program as the background service that the system runs as root when it is asked for. For one connection
-/// it reaches the sign-in program that asked, and serves it until that one has ended.
+/// it serves the sign-in program that asked, over the channel it was given, until that one has ended.
 ///
 /// It starts no other copy of itself. The system checks the signature when it starts the service; a program that the
 /// service started by its path could be another one by then, because the person's account can write there.
@@ -35,8 +33,8 @@ package final class TunnelProgram: NSObject, NSXPCListenerDelegate, TunnelServin
     package static let service = "org.psychquant.che-vpn.service"
 
     private let own: String
+    private let owner: UInt32
     private let idle: TimeInterval
-    private let dial: @Sendable (String, UInt32, Int32) -> Int32
     private let serve: @Sendable (Int32) -> Void
     private let record: @Sendable (StartRecord) -> Void
     private let leave: @Sendable () -> Void
@@ -44,11 +42,11 @@ package final class TunnelProgram: NSObject, NSXPCListenerDelegate, TunnelServin
     /// How often it had something to do, and how many connections are there.
     private var turns = 0, connections = 0
 
-    /// `own` is the place of this program. After `idle` seconds without a connection it ends. The system does not start
-    /// one again at once that ended within ten seconds.
+    /// `own` is the place of this program, and `owner` the account that installed it there: nobody else is
+    /// served. After `idle` seconds without a connection it ends. The system does not start one again at once that ended
+    /// within ten seconds.
     init(
-        own: String, idle: TimeInterval = 20,
-        dial: @escaping @Sendable (String, UInt32, Int32) -> Int32 = { cv_dial($0, $1, $2) },
+        own: String, owner: UInt32, idle: TimeInterval = 20,
         serve: @escaping @Sendable (Int32) -> Void = { channel in
             defer { close(channel) }
             _ = NetworkControl.serve(channel)
@@ -57,8 +55,8 @@ package final class TunnelProgram: NSObject, NSXPCListenerDelegate, TunnelServin
         leave: @escaping @Sendable () -> Void = { exit(0) }
     ) {
         self.own = own
+        self.owner = owner
         self.idle = idle
-        self.dial = dial
         self.serve = serve
         self.record = record
         self.leave = leave
@@ -72,8 +70,9 @@ package final class TunnelProgram: NSObject, NSXPCListenerDelegate, TunnelServin
             StartRecord.write(.unprepared)
             return 1
         }
-        guard let rule = CodeRule.sibling(CodeRule.login), let own = ownPath() else { return 1 }
-        let program = TunnelProgram(own: own)
+        var info = stat()
+        guard let rule = CodeRule.sibling(CodeRule.login), let own = ownPath(), stat(own, &info) == 0 else { return 1 }
+        let program = TunnelProgram(own: own, owner: info.st_uid)
         let listener = NSXPCListener(machServiceName: service)
         program.listen(on: listener, rule: rule)
         program.waitForWork()
@@ -108,33 +107,38 @@ package final class TunnelProgram: NSObject, NSXPCListenerDelegate, TunnelServin
         return true
     }
 
-    package func connect(to socket: String, helper: String, reply: @escaping @Sendable (Bool) -> Void) {
-        guard let connection = NSXPCConnection.current() else { return reply(false) }
-        reply(take(socket, helper: helper, uid: connection.effectiveUserIdentifier, pid: connection.processIdentifier))
+    package func connect(over channel: FileHandle?, helper: String, reply: @escaping @Sendable (Int) -> Void) {
+        guard let connection = NSXPCConnection.current() else { return reply(TunnelAnswer.refused.rawValue) }
+        // A copy of its own: the one of the request is closed with it.
+        let copy = channel.map { fcntl($0.fileDescriptor, F_DUPFD_CLOEXEC, 0) } ?? -1
+        reply(take(copy, helper: helper, uid: connection.effectiveUserIdentifier).rawValue)
     }
 
-    /// True once the sign-in program is reached. The connection is served after that, on a thread of its own.
-    func take(_ socket: String, helper: String, uid: UInt32, pid: Int32) -> Bool {
-        defer { waitForWork() }
-        guard helper == own, uid > 0, pid > 0 else {
-            record(.refused)
-            return false
+    /// The connection is served after the answer, on a thread of its own. The channel is closed in any case.
+    func take(_ channel: Int32, helper: String, uid: UInt32) -> TunnelAnswer {
+        let (allowed, others) = lock.withLock {
+            let allowed = channel >= 0 && helper == own && uid == owner && uid > 0
+            if allowed { connections += 1 }
+            return (allowed, connections > 0)
         }
-        // That the place belongs to this user, and that this process waits there, is checked by `dial`.
-        let channel = dial(socket, uid, pid)
-        guard channel >= 0 else {
-            record(.notConnected)
-            return false
+        guard allowed else {
+            if channel >= 0 { close(channel) }
+            record(.refused)
+            waitForWork()
+            return others ? .busy : .refused
         }
         record(.connected)
-        lock.withLock { connections += 1 }
         Thread { [self] in
             serve(channel)
             record(.ended)
-            lock.withLock { connections -= 1 }
-            waitForWork()
+            finished()
         }.start()
-        return true
+        return .taken
+    }
+
+    private func finished() {
+        lock.withLock { connections -= 1 }
+        waitForWork()
     }
 
     /// Ends the program after a while, unless there is a connection by then or it had something to do since.
@@ -144,8 +148,9 @@ package final class TunnelProgram: NSObject, NSXPCListenerDelegate, TunnelServin
             return turns
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + idle) { [weak self] in
-            guard let self, lock.withLock({ self.turns == seen && self.connections == 0 }) else { return }
-            leave()
+            guard let self else { return }
+            // Under the lock: a request that comes now is not taken by a program that is about to end.
+            lock.withLock { if self.turns == seen && self.connections == 0 { self.leave() } }
         }
     }
 }

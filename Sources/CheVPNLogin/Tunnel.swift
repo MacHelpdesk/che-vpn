@@ -264,48 +264,17 @@ enum Tunnel {
         return exitStatus(process) == 0
     }
 
-    /// Asks the tunnel program for this connection, and accepts it.
+    /// The channel to the tunnel program that serves this connection. The installation was checked before the sign-in, so
+    /// one that does not take the request is a timeout.
     static func connectHelper(_ service: TunnelService = .system) throws -> Int32 {
         guard let helper, let program = TunnelProgram.realPath(helper.path) else { throw Failure.helperUnavailable }
-        var path = [CChar](repeating: 0, count: 108)
-        let listener = cv_listen(&path, path.count)
-        guard listener >= 0 else { throw Failure.helperUnavailable }
-        defer { cv_dispose(listener, path) }
-        let socket = path.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-        try service.launch(socket: socket, helper: program)
-        return try acceptHelper(listener, owner: 0, program: program)
+        return try service.launch(helper: program)
     }
 
     /// Nil while the program runs. Asked again and again, and not `waitUntilExit`: see `PulseCheck.ended`.
     static func exitStatus(_ process: Process) -> Int32? {
         if process.isRunning { return nil }
         return process.terminationReason == .exit ? process.terminationStatus : -1
-    }
-
-    /// Waits for the tunnel program that was asked to come. The installation was checked before the sign-in, so
-    /// one that does not arrive is a timeout.
-    static func acceptHelper(
-        _ listener: Int32, owner: uid_t, program: String, patience: Duration = .seconds(15),
-        record: (StartRecord) -> Void = StartRecord.write
-    ) throws -> Int32 {
-        let end = ContinuousClock.now.advanced(by: patience)
-        while true {
-            // Before the look at the listener, so that one that connected in time is still seen.
-            let late = ContinuousClock.now >= end
-            var item = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
-            if poll(&item, 1, 50) > 0 {
-                let fd = cv_accept(listener, owner, program, 0)
-                if fd >= 0 {
-                    record(.accepted)
-                    return fd
-                }
-                record(.notAccepted)
-            }
-            guard !late else {
-                record(.missing)
-                throw Failure.timeout
-            }
-        }
     }
 
     private static func configure(_ channel: Int32, plan: AppliedPlan) throws -> Int32 {

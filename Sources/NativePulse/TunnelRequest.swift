@@ -3,9 +3,16 @@ import Security
 
 /// What the sign-in program asks the background service for, over XPC. There is nothing else to ask for.
 @objc(CheVPNTunnelServing) package protocol TunnelServing {
-    /// `socket` is where the sign-in program waits for the tunnel program. `helper` is the tunnel program it expects
-    /// there: a service of another version is another one, and refuses. Who asks is read from the connection.
-    func connect(to socket: String, helper: String, reply: @escaping @Sendable (Bool) -> Void)
+    /// `channel` is one end of the channel over which the sign-in program gives the network settings. `helper` is the
+    /// tunnel program it expects: a service of another version is another one, and refuses. Who asks is read from the
+    /// connection. The answer is the number of a `TunnelAnswer`.
+    func connect(over channel: FileHandle?, helper: String, reply: @escaping @Sendable (Int) -> Void)
+}
+
+package enum TunnelAnswer: Int, Sendable {
+    case taken, refused
+    /// Refused, and a connection is there that would end with the service.
+    case busy
 }
 
 /// Which programs talk to each other: those with the team of this program and one of the names of Che VPN.
@@ -26,16 +33,25 @@ package enum CodeRule {
         return rule(team: team, identifier: identifier)
     }
 
-    private static func ownTeam() -> String? {
+    private static func ownTeam() -> String? { ownTeam(as: [login, tunnel]) }
+
+    /// The team that signed this program, when it is one of `names`. What a signature says is read from the file, and the
+    /// person's account can put another file there after the start. So the system is asked whether the program that runs
+    /// is one of that team and that name.
+    static func ownTeam(as names: [String]) -> String? {
         var code: SecCode?
         var file: SecStaticCode?
         var info: CFDictionary?
+        var rule: SecRequirement?
         guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
             SecCodeCopyStaticCode(code, [], &file) == errSecSuccess, let file,
             SecCodeCopySigningInformation(file, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
             let values = info as? [CFString: Any], let name = values[kSecCodeInfoIdentifier] as? String,
-            [login, tunnel].contains(name)
+            names.contains(name), let team = values[kSecCodeInfoTeamIdentifier] as? String,
+            let text = sibling(name, team: team),
+            SecRequirementCreateWithString(text as CFString, [], &rule) == errSecSuccess, let rule,
+            SecCodeCheckValidity(code, [], rule) == errSecSuccess
         else { return nil }
-        return values[kSecCodeInfoTeamIdentifier] as? String
+        return team
     }
 }

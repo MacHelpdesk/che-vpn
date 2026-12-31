@@ -6,7 +6,7 @@
 ## 2. Sign-in program
 
 - [ ] 2.1 Example "how often the service is asked": register again once, then give up
-- [ ] 2.2 Example "how the wait for the tunnel program ends": without `osascript`
+- [ ] 2.2 A channel without a name in place of a socket in the file system, and no `osascript`
 - [ ] 2.3 Example "what the state of the service leads to": ask before the gateway is contacted
 - [ ] 2.4 Example "who has to allow it": the question for a connection of an AI tool
 

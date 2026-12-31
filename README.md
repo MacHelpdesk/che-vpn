@@ -78,6 +78,7 @@ Codex 的註冊不受影響，兩邊可以同時使用同一份安裝。停用�
 
 - **AI 工具要求的連線，每次都要你按「允許這次連線」**，不用密碼；按之前不會接觸閘道，也不會開登入頁。直接在終端機下指令的，算是你要求的，不問；其他都算 AI 工具。這是用有沒有終端機來分的，用來避免弄錯，擋不住刻意假裝的程式。
 - `che-vpn service` 查看是否已允許。要收回，在系統設定的同一個地方關掉 Che VPN。
+- 背景服務只給安裝它的帳號用，同一台 Mac 一次只能有一個帳號連線。
 - 允許之後，建立通道就少了密碼這道防線。詳見[安全與儲存設計](docs/security.md#允許一次的背景服務)。
 
 ## 帳密與兩步驟驗證
@@ -206,11 +207,9 @@ che-vpn scope ID 192.0.2.10 198.51.100.0/24
 
 | 那一次的紀錄裡 | 表示 |
 | --- | --- |
-| 有 `sign-in program: accepted the tunnel program` | 通道程式有接上，`timeout` 來自別的步驟 |
-| 有 `sign-in program: a program connected and was not accepted, or had left` | 有程式連上，但沒有被接受。也有 `tunnel program: connected` 時是通道程式太早離開；沒有時是別的程式連上來 |
-| 有 `tunnel program: connected` | 通道程式連上了，但太晚 |
-| 有 `tunnel program: refused a request` | 執行中的背景服務是別的版本，拒絕了要求。再連線一次 |
-| 有 `tunnel program: did not reach the sign-in program` | 通道程式收到要求，但連不到登入程式 |
+| 有 `sign-in program: the tunnel program took the request` | 通道程式接下了連線，`timeout` 來自別的步驟 |
+| 有 `sign-in program: the tunnel program serves another connection` | 這台 Mac 的另一個帳號正在連線。等它中斷之後再連 |
+| 有 `tunnel program: refused a request` | 執行中的背景服務是別的版本，或是另一個帳號安裝的，拒絕了要求。再連線一次；仍然一樣時，用自己的帳號安裝一份 |
 | 有 `tunnel program: started` | 背景服務啟動了，但沒有接下要求；接著若有 `ended, it could not turn off core files`，是自己的檢查沒過 |
 | 只有 `sign-in program: the tunnel program did not take the request` | 背景服務沒有回應。用 `che-vpn service` 確認是已允許，再連線一次 |
 

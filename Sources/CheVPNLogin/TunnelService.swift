@@ -1,4 +1,5 @@
 import Foundation
+import LocalChannel
 import NativePulse
 import ServiceManagement
 import VPNCore
@@ -14,44 +15,67 @@ struct TunnelService: Sendable {
         case missing
     }
 
+    /// Without the signature of a developer nobody could be told apart, so nothing is registered.
+    var isSigned: Bool
     var state: @Sendable () -> State
     var register: @Sendable () -> Void
-    var unregister: @Sendable () -> Void
-    /// Asks the tunnel program at this path to come to the socket. False without an answer as well.
-    var start: @Sendable (_ socket: String, _ helper: String) -> Bool
+    /// Whether it was done.
+    var unregister: @Sendable () -> Bool
+    /// Asks the tunnel program at this path to serve the channel. Nil without an answer.
+    var start: @Sendable (_ channel: FileHandle?, _ helper: String) -> TunnelAnswer?
     var openSettings: @Sendable () -> Void
     /// Between two looks at a service that was just registered again.
     var pause: @Sendable () -> Void = { usleep(200_000) }
 
     /// Registers the service. Before each connection: the system starts the one of the version that did this last.
     func prepare() -> State {
+        guard isSigned else { return .missing }
         register()
         return state()
     }
 
-    /// Has the tunnel program come to the socket. A service whose program was deleted, or that is of another version, does not do
-    /// it: registered again, it is the one of this version, and needs no new permission. So that is tried, once.
-    func launch(
-        socket: String, helper: String, record: (StartRecord) -> Void = StartRecord.write
-    ) throws(Failure) {
-        if start(socket, helper) { return }
-        record(.serviceSilent)
+    /// Has the tunnel program serve this connection, and returns the channel to it. A service whose program was deleted, or
+    /// that is of another version, does not do it: registered again, it is the one of this version, and needs no new
+    /// permission. So that is tried, once.
+    func launch(helper: String, record: (StartRecord) -> Void = StartRecord.write) throws(Failure) -> Int32 {
+        /// Nil when it does not take it. One that serves another account is left alone: that connection would end.
+        /// A channel for each time, so that an answer that comes too late has nothing to do with the next one.
+        func asked() throws(Failure) -> Int32? {
+            var ends: [Int32] = [-1, -1]
+            guard cv_pair(&ends) == 0 else { throw .helperUnavailable }
+            let theirs = FileHandle(fileDescriptor: ends[1], closeOnDealloc: true)
+            let answer = start(theirs, helper)
+            // Kept open here, the end of the tunnel program would not be noticed.
+            try? theirs.close()
+            if answer != .taken { close(ends[0]) }
+            switch answer {
+            case .taken:
+                record(.accepted)
+                return ends[0]
+            case .busy:
+                record(.serviceBusy)
+                throw .timeout
+            case .refused, nil:
+                record(.serviceSilent)
+                return nil
+            }
+        }
+        if let channel = try asked() { return channel }
         guard state() != .needsPermission else { throw .notAuthorized }
-        unregister()
+        _ = unregister()
         // The system can refuse to take it while it still removes the old one.
         for _ in 0..<25 {
             guard prepare() == .missing else { break }
             pause()
         }
         guard state() != .needsPermission else { throw .notAuthorized }
-        if start(socket, helper) { return }
-        record(.serviceSilent)
+        if let channel = try asked() { return channel }
         throw state() == .needsPermission ? .notAuthorized : .timeout
     }
 
     private static let place = "「系統設定 → 一般 → 登入項目與延伸功能」"
 
-    /// What `che-vpn service` says. Nil when the arguments are none it knows.
+    /// What `che-vpn service` says. Nil when the arguments are none it knows, or when it could not be done.
     func answer(_ arguments: [String]) -> String? {
         switch arguments {
         case []:
@@ -62,7 +86,9 @@ struct TunnelService: Sendable {
             }
         case ["off"]:
             {
-                unregister()
+                // The connection of another account would end with the service. It takes no request without a channel.
+                if state() == .allowed, start(nil, "") == .busy { return nil }
+                guard unregister() || state() == .missing else { return nil }
                 return "已取消登記。下次連線時會再登記，而且不會重新詢問；要收回允許，請在\(Self.place)關掉 Che VPN。"
             }()
         default: nil
@@ -72,41 +98,40 @@ struct TunnelService: Sendable {
     static let system: TunnelService = {
         // Made for each use: it is not said to be safe to share.
         @Sendable func service() -> SMAppService { .daemon(plistName: TunnelProgram.service + ".plist") }
-        // Without it nobody could be told apart, so nothing is registered.
         let rule = CodeRule.sibling(CodeRule.tunnel)
         return TunnelService(
+            isSigned: rule != nil,
             state: {
-                guard rule != nil else { return .missing }
-                return switch service().status {
+                switch service().status {
                 case .enabled: .allowed
                 case .requiresApproval: .needsPermission
                 default: .missing
                 }
             },
             // It fails as long as the person has not allowed it. The state says so.
-            register: { if rule != nil { try? service().register() } },
-            unregister: { if rule != nil { try? service().unregister() } },
-            start: { socket, helper in rule.map { ask(socket, helper, rule: $0) } ?? false },
+            register: { try? service().register() },
+            unregister: { (try? service().unregister()) != nil },
+            start: { channel, helper in rule.flatMap { ask(channel, helper, rule: $0) } },
             openSettings: { SMAppService.openSystemSettingsLoginItems() })
     }()
 
     /// Not on the main thread: it waits for the answer.
-    private static func ask(_ socket: String, _ helper: String, rule: String) -> Bool {
+    private static func ask(_ channel: FileHandle?, _ helper: String, rule: String) -> TunnelAnswer? {
         let connection = NSXPCConnection(machServiceName: TunnelProgram.service, options: .privileged)
         connection.remoteObjectInterface = NSXPCInterface(with: TunnelServing.self)
         connection.setCodeSigningRequirement(rule)
         connection.resume()
         defer { connection.invalidate() }
         let done = DispatchSemaphore(value: 0)
-        let started = OSAllocatedUnfairLock(initialState: false)
+        let answer = OSAllocatedUnfairLock<TunnelAnswer?>(initialState: nil)
         guard let service = connection.remoteObjectProxyWithErrorHandler({ _ in done.signal() }) as? TunnelServing
-        else { return false }
-        service.connect(to: socket, helper: helper) { answer in
-            started.withLock { $0 = answer }
+        else { return nil }
+        service.connect(over: channel, helper: helper) { number in
+            answer.withLock { $0 = TunnelAnswer(rawValue: number) }
             done.signal()
         }
         // One whose program is gone never answers.
         _ = done.wait(timeout: .now() + 10)
-        return started.withLock { $0 }
+        return answer.withLock { $0 }
     }
 }

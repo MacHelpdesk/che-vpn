@@ -34,7 +34,10 @@ struct LoginApp {
         }
         if args == ["--add"] { AddDialog.run() }
         if args.first == "--service" {
-            guard let text = TunnelService.system.answer(Array(args.dropFirst())) else { exit(1) }
+            guard let text = TunnelService.system.answer(Array(args.dropFirst())) else {
+                FileHandle.standardError.write(Data("沒有取消登記。這台 Mac 的另一個帳號可能正在連線，請稍後再試。\n".utf8))
+                exit(1)
+            }
             print(text)
             return
         }
