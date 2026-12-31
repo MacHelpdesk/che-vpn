@@ -244,13 +244,7 @@ enum SecureFill {
     }
 
     static func readFromLoginKeychain(_ entry: Endpoint, fields: LoginFields) throws -> [String: String] {
-        switch KeychainBroker.verifiedPair(entry) {
-        case .available: break
-        case .missing: throw FillError.missing
-        default: throw FillError.unavailable
-        }
-        var values: [String: String] = [:]
-        for account in fields == .both ? ["username", "password"] : [fields.rawValue] {
+        try values(of: KeychainBroker.verifiedPair(entry), fields: fields) { account in
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: KeychainBroker.service(entry),
@@ -261,8 +255,26 @@ enum SecureFill {
             ]
             var ref: CFTypeRef?
             let code = SecItemCopyMatching(query as CFDictionary, &ref)
+            return (code, ref as? Data)
+        }
+    }
+
+    /// `inaccessible` is also what che-keychain says once the person chose 永遠允許 for this program: the item is then
+    /// not its own alone any more. The keychain decides who may read it, so it is asked.
+    static func values(
+        of state: CredentialState, fields: LoginFields, copy: (String) -> (OSStatus, Data?)
+    ) throws -> [String: String] {
+        switch state {
+        case .available, .inaccessible: break
+        case .missing: throw FillError.missing
+        case .incomplete, .unavailable, .cancelled: throw FillError.unavailable
+        }
+        var values: [String: String] = [:]
+        for account in fields == .both ? ["username", "password"] : [fields.rawValue] {
+            let (code, data) = copy(account)
             if code == errSecUserCanceled { throw FillError.cancelled }
-            guard code == errSecSuccess, let bytes = ref as? Data,
+            if code == errSecItemNotFound { throw FillError.missing }
+            guard code == errSecSuccess, let bytes = data,
                 !bytes.isEmpty, let value = String(data: bytes, encoding: .utf8)
             else { throw FillError.unavailable }
             values[account] = value

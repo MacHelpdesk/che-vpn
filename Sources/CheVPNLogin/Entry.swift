@@ -312,7 +312,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                             "VPN 入口　" + gateway + "\n登入網站　" + site.origin
                             + "\n\n" + warning
                             + (site.statesDestination ? "" : "這一頁沒有寫明這些欄位會送到哪裡，由網頁自己的程式送出。\n\n")
-                            + "網站可以讀取填入的欄位。這一次 Che VPN 不會送出表單，由你按登入；驗證碼也由你填。若 macOS 詢問鑰匙圈權限，可選擇單次允許。"
+                            + "網站可以讀取填入的欄位。這一次 Che VPN 不會送出表單，由你按登入；驗證碼也由你填。若 macOS 詢問鑰匙圈權限，可以只允許這一次。"
                         prompt.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
                         prompt.addButton(withTitle: "確認填入")
                         let was = self.worker.autoLoginSites.contains(site.origin)

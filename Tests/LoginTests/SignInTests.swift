@@ -271,6 +271,32 @@ struct SignInTests {
         #expect(!taken.isOn && !taken.asks)
     }
 
+    // spectra-scenario: keychain-fill / The keychain is asked for the login / what it says
+    @Test func aLoginThatThisProgramMayAlwaysReadIsRead() throws {
+        let good: (String) -> (OSStatus, Data?) = { (errSecSuccess, Data("\($0)-value".utf8)) }
+        let both = ["username": "username-value", "password": "password-value"]
+        // The person chose 永遠允許: che-keychain does not hold the item alone any more.
+        for state in [CredentialState.available, .inaccessible] {
+            #expect(try SecureFill.values(of: state, fields: .both, copy: good) == both)
+            #expect(try SecureFill.values(of: state, fields: .username, copy: good) == ["username": "username-value"])
+            for (code, error) in [
+                (errSecUserCanceled, FillError.cancelled), (errSecItemNotFound, .missing), (errSecAuthFailed, .unavailable),
+                (errSecInteractionNotAllowed, .unavailable),
+            ] { #expect(throws: error) { try SecureFill.values(of: state, fields: .both) { _ in (code, nil) } } }
+            #expect(throws: FillError.unavailable) { try SecureFill.values(of: state, fields: .both) { _ in (errSecSuccess, Data()) } }
+        }
+        for (state, error) in [
+            (CredentialState.missing, FillError.missing), (.incomplete, .unavailable), (.unavailable, .unavailable),
+        ] {
+            #expect(throws: error) {
+                try SecureFill.values(of: state, fields: .both) { _ in
+                    Issue.record("The keychain must not be read")
+                    return (errSecSuccess, nil)
+                }
+            }
+        }
+    }
+
     // spectra-scenario: auto-login / The person allows it
     @Test func thePersonIsToldWhatTheyAllow() {
         _ = NSApplication.shared
@@ -279,7 +305,7 @@ struct SignInTests {
             SignInChoice.add(to: prompt, on: on, statesDestination: states)
             #expect(prompt.showsSuppressionButton && prompt.suppressionButton?.title == SignInChoice.title)
             #expect(prompt.suppressionButton?.state == (on ? .on : .off))
-            for word in ["自動填入並按下登入", "驗證碼仍由你填", "暫停", "允許這次連線"] { #expect(prompt.informativeText.contains(word), "\(word)") }
+            for word in ["自動填入並按下登入", "按「永遠允許」", "驗證碼仍由你填", "暫停", "允許這次連線"] { #expect(prompt.informativeText.contains(word), "\(word)") }
             #expect(prompt.informativeText.contains("沒有寫明帳密會送到哪裡") == !states)
         }
     }
