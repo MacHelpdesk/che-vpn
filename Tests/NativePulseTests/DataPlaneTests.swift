@@ -180,6 +180,57 @@ private actor ClosingStream: PulseStream {
     nonisolated func cancel() {}
 }
 
+/// A stream on which nothing that is sent gets through until it is given up.
+private actor StuckStream: PulseStream {
+    private var chunks: [Data]
+    private var stuck = false
+    private let over = OSAllocatedUnfairLock(initialState: false)
+    init(_ inputs: [Data]) { chunks = inputs }
+    func read() async throws -> Data {
+        if chunks.isEmpty { throw PulseError.disconnected }
+        return chunks.removeFirst()
+    }
+    func stick() { stuck = true }
+    func send(_ data: Data) async throws {
+        while stuck && !over.withLock({ $0 }) && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+        if stuck { throw PulseError.transport }
+    }
+    nonisolated func cancel() { over.withLock { $0 = true } }
+}
+
+// spectra-scenario: session-termination / The gateway does not take the last message
+@Test func theLastMessageIsSentOnceAndHoldsNothingUp() async throws {
+    let answers = [upgradeReply, versionReply, authIntro, initialInfo, issued, authSuccess]
+    let stream = FixtureStream(answers)
+    let session = PulseSession(gateway: try fixtureGateway(), stream: stream)
+    _ = try await session.negotiate()
+    try await session.startAuthentication()
+    // No session yet.
+    await session.leave()
+    let before = await stream.sent.count
+    try await session.finishAuthentication(browserGrant: loginFixture)
+    let signedIn = await stream.sent.count
+    #expect(signedIn == before + 2)
+    await session.leave()
+    await session.leave()
+    let sent = await stream.sent
+    try #require(sent.count == signedIn + 1)
+    // Vendor, type and length: a header and nothing after it.
+    #expect(Array(try #require(sent.last).prefix(12)) == [0, 0, 0x0a, 0x4c, 0, 0, 0, 0x89, 0, 0, 0, 16])
+    // The connection is stuck: the time is over soon.
+    let jam = StuckStream(answers)
+    let slow = PulseSession(gateway: try fixtureGateway(), stream: jam)
+    _ = try await slow.negotiate()
+    try await slow.startAuthentication()
+    try await slow.finishAuthentication(browserGrant: loginFixture)
+    await jam.stick()
+    let start = ContinuousClock.now
+    await slow.leave(within: .milliseconds(200))
+    let took = start.duration(to: .now)
+    #expect(took >= .milliseconds(200) && took < .seconds(10), "\(took)")
+    #expect(PulseSession.farewell == .seconds(1))
+}
+
 /// Set by relay when it starts to wait for the reader, so that a test knows the wait is on before it lets
 /// anything arrive: the order of events is then not left to scheduling.
 private final class WaitSignal: Sendable {

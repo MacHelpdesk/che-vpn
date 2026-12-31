@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import LocalChannel
 import NativePulse
+import os
 import VPNCore
 
 enum TunnelEvent: Equatable, Sendable {
@@ -73,6 +74,8 @@ protocol Carrier: Sendable {
     /// `plan` is what the gateway gave last. It has to give the same again, but for the address of this computer
     /// and its own. What holds now is returned with the session.
     func resumed(matching plan: TunnelPlan) async throws -> (session: Self, plan: TunnelPlan)
+    /// Tells the gateway that this Mac ends the session. It takes a moment at most, and cannot fail.
+    func leave() async
 }
 
 extension PulseSession: Carrier {
@@ -82,6 +85,7 @@ extension PulseSession: Carrier {
     func resumed(matching plan: TunnelPlan) async throws -> (session: PulseSession, plan: TunnelPlan) {
         try await resume(matching: plan)
     }
+    func leave() async { await leave(within: Self.farewell) }
 }
 
 enum Tunnel {
@@ -151,8 +155,10 @@ enum Tunnel {
         }
     }
 
+    /// `leaving` runs when the person wants it to end, before `action` is cancelled: that closes the connection.
     static func whileActive<T: Sendable>(
-        _ worker: Worker, seconds: Int, _ action: @escaping @Sendable () async throws -> T
+        _ worker: Worker, seconds: Int, leaving: @escaping @Sendable () async -> Void = {},
+        _ action: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         guard try !worker.shouldStop() else { throw CancellationError() }
         return try await withThrowingTaskGroup(of: T.self) { group in
@@ -161,7 +167,10 @@ enum Tunnel {
                 let start = ContinuousClock.now
                 while !Task.isCancelled {
                     try await Task.sleep(for: .milliseconds(350))
-                    if try worker.shouldStop() { throw CancellationError() }
+                    if try worker.shouldStop() {
+                        await leaving()
+                        throw CancellationError()
+                    }
                     if seconds > 0 && start.duration(to: .now) >= .seconds(seconds) { throw PulseError.timeout }
                 }
                 throw CancellationError()
@@ -349,31 +358,40 @@ enum Tunnel {
         _ worker: Worker, initial: some Carrier, plan: TunnelPlan, scope: [ClosedRange<UInt32>]?, device: Int32,
         channel: Int32, online: @escaping @Sendable () async throws -> Void, began: () -> Void
     ) async throws {
-        // A session and the settings it came with stay together: a resumed one can have another address.
-        try await keep(
-            (session: initial, plan: plan), channel: channel,
-            change: { state in
-                let changed = try worker.change(state)
-                if changed && state == .connected { began() }
-                return changed
-            },
-            relay: { link in
-                try await whileActive(worker, seconds: 0) {
-                    try await link.session.carry(device: device, channel: channel, plan: link.plan)
-                }
-            },
-            pause: { delay in
-                try await whileActive(worker, seconds: 0) {
-                    try await online()
-                    try await Task.sleep(for: .seconds(delay))
-                    // It can be gone again.
-                    try await online()
-                }
-            },
-            resume: { link in
-                try await attempt(worker) { try await link.session.resumed(matching: link.plan) }
-            },
-            restore: { link in NetworkControl.restore(channel, try link.plan.applied(to: scope)) })
+        let latest = OSAllocatedUnfairLock(initialState: initial)
+        do {
+            // A session and the settings it came with stay together: a resumed one can have another address.
+            try await keep(
+                (session: initial, plan: plan), channel: channel,
+                change: { state in
+                    let changed = try worker.change(state)
+                    if changed && state == .connected { began() }
+                    return changed
+                },
+                relay: { link in
+                    try await whileActive(worker, seconds: 0, leaving: { await link.session.leave() }) {
+                        try await link.session.carry(device: device, channel: channel, plan: link.plan)
+                    }
+                },
+                pause: { delay in
+                    try await whileActive(worker, seconds: 0) {
+                        try await online()
+                        try await Task.sleep(for: .seconds(delay))
+                        // It can be gone again.
+                        try await online()
+                    }
+                },
+                resume: { link in
+                    let next = try await attempt(worker) { try await link.session.resumed(matching: link.plan) }
+                    latest.withLock { $0 = next.session }
+                    return next
+                },
+                restore: { link in NetworkControl.restore(channel, try link.plan.applied(to: scope)) })
+        } catch {
+            // A resumed session that is not used after all is still there. One whose connection is gone hears nothing.
+            await latest.withLock { $0 }.leave()
+            throw error
+        }
     }
 
     /// Transfers until the session ends, and resumes it when only its transport was lost.
@@ -508,8 +526,20 @@ enum Tunnel {
         do {
             let session = try await signedIn(worker, session: waiting, grant: grant, reopen: reopen)
             defer { session.close() }
+            let event = await signedIn(worker, session: session)
+            // Whatever it ended with: when the connection is still there, the gateway hears that nobody uses the session.
+            await session.leave()
+            return event
+        } catch { return abandon(setupError: error) }
+    }
+
+    /// From the sign-in the gateway took to the end.
+    private static func signedIn(_ worker: Worker, session: PulseSession) async -> TunnelEvent {
+        do {
             guard try worker.change(.connecting, phase: .tunnelSetup) else { throw CancellationError() }
-            let plan = try await whileActive(worker, seconds: 30) { try await session.receivePlan() }
+            let plan = try await whileActive(worker, seconds: 30, leaving: { await session.leave() }) {
+                try await session.receivePlan()
+            }
             return await run(worker, session: session, plan: plan, authorize: connectHelper)
         } catch { return abandon(setupError: error) }
     }

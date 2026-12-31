@@ -94,7 +94,7 @@ extension PulseSession {
     private func outgoing(_ fd: Int32, channel: Int32, address: UInt32) async throws {
         while !Task.isCancelled {
             guard let packet = try await readDevice(device: fd, channel: channel),
-                let payload = TunnelPacket.outgoing(packet, address: address)
+                let payload = TunnelPacket.outgoing(packet, address: address), !left
             else { continue }
             try await sendFrame(Frame.juniper, 4, payload)
         }

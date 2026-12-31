@@ -40,6 +40,8 @@ extension Data {
 struct Frame: Equatable, Sendable {
     static let tcg: UInt32 = 0x5597
     static let juniper: UInt32 = 0xa4c
+    /// The client is done with its session (Juniper frame without a payload). Other clients of the protocol send the same.
+    static let farewell: UInt32 = 0x89
     static let limit = 1 << 20
 
     let vendor: UInt32
