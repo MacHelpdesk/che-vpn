@@ -54,7 +54,7 @@ final class SignIn {
         guard !held, !web.isLoading, let url = web.url, let site = try? FillSite(url).origin else { return false }
         if !stopped, worker.autoLoginSites.contains(site), mayBeSent(on: site) { return false }
         guard isStored() else { return false }
-        return await SecureFill.hasLogin(web)
+        return await SecureFill.hasLogin(web, sent: done.contains(site))
     }
 
     private func mayBeSent(on site: String) -> Bool {

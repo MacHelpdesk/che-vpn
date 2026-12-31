@@ -445,6 +445,19 @@ struct SignInTests {
         }
     }
 
+    // spectra-scenario: auto-login / A page asks for the login in parts
+    @Test func aStepAfterALoginThatThePersonSentIsNotAFailedLogin() async throws {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let signIn = SignIn(try next(store, try allowed(store)), read: { _ in secret }, isStored: { true })
+        let web = try await page(
+            "<label>帳號 <input name='account' id='who'></label><span id='rest'><input name='password' id='pw' type='password'><input name='picture'></span><input type='button' value='登入'>")
+        #expect(await signIn.look(web) == .filled)
+        _ = try await web.evaluateJavaScript("document.getElementById('rest').style.display='none';true")
+        #expect(await signIn.look(web) == .nothing)
+        #expect(!(await signIn.needsThePerson(web)))
+    }
+
     // spectra-scenario: auto-login / The login cannot be filled in
     @Test func aConfirmedSiteThatCannotBeFilledInSaysWhyOnce() async throws {
         let (store, folder) = scratch()

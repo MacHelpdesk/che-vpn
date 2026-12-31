@@ -183,21 +183,23 @@ enum SecureFill {
         const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
         if (chosen.user) set.call(chosen.user,values.username);
         if (chosen.pass) set.call(chosen.pass,values.password);
+        // Then the person sends it.
+        if (chosen.pass) globalThis.cheVPNSent = true;
         if (!send) return 'done';
-        globalThis.cheVPNSent = true;
         // After the answer: the press can end the page, and the answer with it.
         setTimeout(()=>send.click(),0);
         return 'sent';
         """#
 
     /// Whether the page has a login, or one that cannot be filled in: then the person is told why when they ask for it.
-    static func hasLogin(_ web: WKWebView) async -> Bool {
+    /// `sent`: it had a login already. Then what follows it, as a code, is none, also when the account is still there.
+    static func hasLogin(_ web: WKWebView, sent: Bool = false) async -> Bool {
         var past = false
         do {
             _ = try await send(
                 web,
                 confirm: { site, _ in
-                    past = site.isPastAccount
+                    past = sent && site.isPastAccount
                     return false
                 }, read: { _ in throw FillError.cancelled })
             return false

@@ -175,13 +175,17 @@ struct WebLoginTests {
         for (html, needed) in [
             (example, true), (example + example, true), (example.replacingOccurrences(of: "\"post\"", with: "\"get\""), true),
             ("<form method='post'><label>帳號 <input name='account'></label></form>", true),
-            ("<form method='post'><label>帳號 <input name='account'></label><input name='otp'></form>", false), ("<p>QR</p>", false), ("<form method='post'><input name='otp' autocomplete='one-time-code'></form>", false),
+            ("<p>QR</p>", false), ("<form method='post'><input name='otp' autocomplete='one-time-code'></form>", false),
         ] {
             let web = try await page(html)
             #expect(await SecureFill.hasLogin(web) == needed, "\(html)")
             let typed = try await web.evaluateJavaScript("Array.from(document.querySelectorAll('input')).some(x=>x.value)")
             #expect(typed as? Bool == false)
         }
+        // An account beside a field for a code is a login, and after the login it is not.
+        let code = try await page("<form method='post'><label>帳號 <input name='account'></label><input name='otp'></form>")
+        #expect(await SecureFill.hasLogin(code))
+        #expect(!(await SecureFill.hasLogin(code, sent: true)))
     }
 
     // spectra-scenario: keychain-fill / The person asks for the login to be filled in / other forms beside the login
