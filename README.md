@@ -208,7 +208,7 @@ che-vpn scope ID 192.0.2.10 198.51.100.0/24
 | 那一次的紀錄裡 | 表示 |
 | --- | --- |
 | 有 `sign-in program: the tunnel program took the request` | 通道程式接下了連線，`timeout` 來自別的步驟 |
-| 有 `sign-in program: the tunnel program serves another connection` | 這台 Mac 的另一個帳號正在連線。等它中斷之後再連 |
+| 有 `sign-in program: the tunnel program serves another connection` | 這台 Mac 的另一個帳號正在連線，或上一條連線的網路設定還在還原。等它結束之後再連 |
 | 有 `tunnel program: refused a request` | 執行中的背景服務是別的版本，或是另一個帳號安裝的，拒絕了要求。再連線一次；仍然一樣時，用自己的帳號安裝一份 |
 | 有 `tunnel program: started` | 背景服務啟動了，但沒有接下要求；接著若有 `ended, it could not turn off core files`，是自己的檢查沒過 |
 | 只有 `sign-in program: the tunnel program did not take the request` | 背景服務沒有回應。用 `che-vpn service` 確認是已允許，再連線一次 |
