@@ -227,12 +227,13 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         keyButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         keyButton.toolTip = "先確認網站，再由你決定是否填入。這一次由你按登入。"
         permitButton.bezelStyle = .rounded
+        permitButton.bezelColor = .controlAccentColor
         permitButton.target = self
         permitButton.action = #selector(permit)
         permitButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         permitButton.isHidden = !signIn.asks
         if !permitButton.isHidden {
-            hint.stringValue = "這次連線不是你在終端機要求的，可能是 AI 工具。要連線請按「允許這次連線」，之後才會自動登入。"
+            hint.stringValue = LoginWindow.allowFirst
         }
         let head = NSStackView(views: [icon, location, spinner, permitButton, keyButton])
         head.spacing = 9
@@ -365,7 +366,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 elapsed: loginStart.duration(to: .now),
                 isActive: NSApp.isActive && window?.isKeyWindow == true)
         {
-            hint.stringValue = "登入仍在等待確認。請在網站完成驗證，或取消這次連線。"
+            hint.stringValue = LoginWindow.reminder(asks: signIn.asks)
             NSApp.requestUserAttention(.informationalRequest)
         }
         if state == .authenticationRequired { signInByItself() }

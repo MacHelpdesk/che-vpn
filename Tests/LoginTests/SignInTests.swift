@@ -271,6 +271,11 @@ struct SignInTests {
         #expect(!taken.isOn && !taken.asks)
     }
 
+    @Test func theReminderNamesTheButtonThatIsWaitedFor() {
+        #expect(LoginWindow.reminder(asks: true).contains("按右上方的「允許這次連線」"))
+        #expect(!LoginWindow.reminder(asks: false).contains("允許這次連線"))
+    }
+
     // spectra-scenario: keychain-fill / The keychain is asked for the login / what it says
     @Test func aLoginThatThisProgramMayAlwaysReadIsRead() throws {
         let good: (String) -> (OSStatus, Data?) = { (errSecSuccess, Data("\($0)-value".utf8)) }
