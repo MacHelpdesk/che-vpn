@@ -173,6 +173,7 @@ extension PulseSession {
     ) async throws -> (session: PulseSession, plan: TunnelPlan) {
         guard let grant = resumedGrant, case .complete = authentication else { throw PulseError.loginRequired }
         let replacement = PulseSession(gateway: gateway, stream: transport, replacing: true)
+        successor = replacement
         do {
             _ = try await replacement.negotiate()
             try await replacement.startAuthentication()
@@ -188,6 +189,7 @@ extension PulseSession {
             replacement.close()
             throw PulseError.sessionEnded(errorType: nil)
         } catch {
+            if (error as? PulseError)?.givesUp == true { await replacement.leave() }
             replacement.close()
             throw error
         }

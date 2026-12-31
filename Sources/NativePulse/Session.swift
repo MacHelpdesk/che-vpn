@@ -73,6 +73,27 @@ package actor PulseSession {
 
     package nonisolated func close() { stream.cancel() }
 
+    /// How long the last message may take.
+    package static let farewell: Duration = .seconds(1)
+    private(set) var left = false
+    /// The session that is taking the place of this one.
+    var successor: PulseSession?
+
+    /// Tells the gateway that the person is done with the session. Without it the gateway keeps the session until it times
+    /// out, and warns about it at the next sign-in. Sent once, and only for a session there is. No answer is waited for,
+    /// and nothing depends on it: the connection may be gone.
+    package func leave(within limit: Duration = PulseSession.farewell) async {
+        if let successor { return await successor.leave(within: limit) }
+        guard case .complete = authentication, !left else { return }
+        left = true
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { try? await self.sendFrame(Frame.juniper, Frame.farewell) }
+            group.addTask { try? await Task.sleep(for: limit) }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+
     package func negotiate() async throws -> UInt8 {
         guard version == nil else { throw PulseError.invalidVersion }
         try await stream.send(gateway.request)

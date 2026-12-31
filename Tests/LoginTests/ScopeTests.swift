@@ -85,12 +85,15 @@ private final class Line: Carrier, @unchecked Sendable {
     private var renewals: [UInt32]
     /// What happens while the data is carried, and while the session is resumed.
     private let carried: @Sendable () async throws -> Void
-    private let resuming: @Sendable () -> Void
+    private let resuming: @Sendable () async throws -> Void
+    /// What the gateway hears of the end, and when the transfer is given up.
+    let heard: OSAllocatedUnfairLock<[String]>
     init(
-        _ helper: Helper, losses: Int = 0, renewals: [UInt32] = [], carried: @escaping @Sendable () async throws -> Void = {},
-        resuming: @escaping @Sendable () -> Void = {}
+        _ helper: Helper, heard: OSAllocatedUnfairLock<[String]> = .init(initialState: []), losses: Int = 0, renewals: [UInt32] = [], carried: @escaping @Sendable () async throws -> Void = {},
+        resuming: @escaping @Sendable () async throws -> Void = {}
     ) {
         self.helper = helper
+        self.heard = heard
         self.losses = losses
         self.renewals = renewals
         self.carried = carried
@@ -113,9 +116,10 @@ private final class Line: Carrier, @unchecked Sendable {
             compared.append(plan)
             if !renewals.isEmpty { next.address = renewals.removeFirst() }
         }
-        resuming()
+        try await resuming()
         return (self, next)
     }
+    func leave() async { heard.withLock { $0.append("leave") } }
 }
 
 private func gateway(_ include: [AddressRange] = [], _ exclude: [AddressRange] = []) -> TunnelPlan {
@@ -513,7 +517,8 @@ private actor Ending: PulseStream {
         self.answers += answers
         self.then = then
     }
-    func got(_ text: String) -> Bool { sent.range(of: Data(text.utf8)) != nil }
+    func got(_ text: String) -> Bool { got(Data(text.utf8)) }
+    func got(_ bytes: Data) -> Bool { sent.range(of: bytes) != nil }
     private var answers = [
         Data("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: IF-T/TLS 1.0\r\n\r\n".utf8),
         Data([0, 0, 0x55, 0x97, 0, 0, 0, 2, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 2]),
@@ -610,9 +615,149 @@ private actor Ending: PulseStream {
     #expect(asked.0 == nil && asked.1.state == .disconnected && asked.1.failure == nil)
 }
 
+/// A gateway that says nothing more after its answers. As with the real connection, giving up a read closes it, and nothing
+/// can be sent then.
+private final class Silent: PulseStream, @unchecked Sendable {
+    private let lock = NSLock()
+    private var answers: [Data]
+    private var sent = Data()
+    private var closed = false
+    private var quiet: (@Sendable () -> Void)?
+    init(_ answers: [Data]) {
+        self.answers = [
+            Data("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: IF-T/TLS 1.0\r\n\r\n".utf8),
+            Data([0, 0, 0x55, 0x97, 0, 0, 0, 2, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 2]),
+        ] + answers
+    }
+    /// Runs once, when the last answer has been read.
+    func whenQuiet(_ action: @escaping @Sendable () -> Void) { lock.withLock { quiet = action } }
+    func got(_ bytes: Data) -> Bool { lock.withLock { sent.range(of: bytes) != nil } }
+    func read() async throws -> Data {
+        if let next = lock.withLock({ answers.isEmpty ? nil : answers.removeFirst() }) { return next }
+        lock.withLock {
+            defer { quiet = nil }
+            return quiet
+        }?()
+        do { while true { try await Task.sleep(for: .seconds(60)) } } catch {
+            cancel()
+            throw PulseError.transport
+        }
+    }
+    func send(_ data: Data) async throws {
+        try lock.withLock {
+            if closed { throw PulseError.transport }
+            sent += data
+        }
+    }
+    func cancel() { lock.withLock { closed = true } }
+}
+
+/// The gateway takes the sign-in, and then says that it is done.
+private let signInAnswers = [
+    Frame(
+        vendor: 0x5597, type: 5, sequence: 3,
+        payload: Data([
+            0, 10, 76, 1, 1, 10, 0, 28, 254, 0, 10, 76, 0, 0, 0, 1,
+            0, 0, 13, 83, 192, 0, 0, 16, 0, 0, 5, 131, 65, 66, 67, 68,
+        ])
+    ).encoded, Frame(vendor: 0x5597, type: 7, sequence: 4, payload: Data([0, 10, 76, 1, 3, 10, 0, 4])).encoded,
+]
+
 extension PulseSession {
     /// The gateway has asked for the sign-in.
     fileprivate func asked() { authentication = .waiting(2) }
+}
+
+// spectra-scenario: session-termination / This Mac ends a session / who is told
+@Test func theGatewayIsToldWhenThisMacEndsTheSession() async throws {
+    let grant = Data("DSID=grant".utf8)
+    let gone = Frame(vendor: 0xa4c, type: 0x89, sequence: 0, payload: Data()).encoded.prefix(8)
+    // The person disconnects, or the last borrow is returned, while data is carried: both ask the worker to stop. The
+    // gateway hears of it before the transfer is given up.
+    let helper = Helper()
+    let (store, folder) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let worker = try attached(store, scope: nil)
+    let heard = OSAllocatedUnfairLock<[String]>(initialState: [])
+    let carrying = Line(helper, heard: heard, carried: {
+        _ = try store.request(.disconnect, id: worker.entry.id)
+        do { try await Task.sleep(for: .seconds(60)) } catch {
+            heard.withLock { $0.append("given up") }
+            throw error
+        }
+    })
+    let event = await Tunnel.run(worker, session: carrying, plan: gateway(), online: {}, authorize: helper.authorize)
+    #expect(FailureAlert.record(event, worker) == nil)
+    let steps = heard.withLock { $0 }
+    #expect(steps.prefix(2) == ["leave", "given up"], "\(steps)")
+    // The session was resumed, and the network settings are not taken again.
+    let refusing = Helper()
+    let (again, folder2) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder2) }
+    let resumed = Line(refusing, losses: 1, renewals: [0x7f00_0001])
+    _ = await Tunnel.run(try attached(again, scope: nil), session: resumed, plan: gateway(), online: {}, authorize: refusing.authorize)
+    #expect(resumed.heard.withLock { $0 } == ["leave"])
+    // The person disconnects while an attempt to resume the session waits for the gateway.
+    let (store3, folder3) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder3) }
+    let recovering = try attached(store3, scope: nil)
+    let (lost, waited) = (Helper(), OSAllocatedUnfairLock<[String]>(initialState: []))
+    let pending = Line(lost, heard: waited, losses: 1, resuming: {
+        _ = try store3.request(.disconnect, id: recovering.entry.id)
+        do { try await Task.sleep(for: .seconds(60)) } catch {
+            waited.withLock { $0.append("given up") }
+            throw error
+        }
+    })
+    _ = await Tunnel.run(recovering, session: pending, plan: gateway(), online: {}, authorize: lost.authorize)
+    #expect(waited.withLock { $0.prefix(2) } == ["leave", "given up"], "\(waited.withLock { $0 })")
+    // The time for an attempt is over: nothing is said, the next one needs the session.
+    let (store4, folder4) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder4) }
+    let told = OSAllocatedUnfairLock(initialState: false)
+    await #expect(throws: PulseError.timeout) {
+        try await Tunnel.attempt(try attached(store4, scope: nil), seconds: 1, leaving: { told.withLock { $0 = true } }) {
+            try await Task.sleep(for: .seconds(60))
+        }
+    }
+    #expect(!told.withLock { $0 })
+    // Signed in, and it goes no further: nobody allows the tunnel program, or the settings do not come.
+    let (other, place) = scratch()
+    defer { try? FileManager.default.removeItem(at: place) }
+    let second = try attached(other, scope: nil)
+    let stream = Ending(signInAnswers, then: .configuration)
+    let session = PulseSession(gateway: try Gateway(origin: "https://vpn.example.org/", path: "/"), stream: stream)
+    _ = try await session.negotiate()
+    await session.asked()
+    _ = await Tunnel.runSession(second, session: session, grant: grant) { throw PulseError.transport }
+    #expect(await stream.got(gone))
+    // The gateway took the sign-in, and nothing more comes: the time is over, or the person disconnects. Giving up closes
+    // the connection, as with the real one.
+    for asked in [false, true] {
+        let (store, folder) = scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let worker = try attached(store, scope: nil)
+        let silent = Silent(signInAnswers)
+        let session = PulseSession(gateway: try Gateway(origin: "https://vpn.example.org/", path: "/"), stream: silent)
+        _ = try await session.negotiate()
+        await session.asked()
+        if asked { silent.whenQuiet { _ = try? store.request(.disconnect, id: worker.entry.id) } }
+        let event = await Tunnel.runSession(worker, session: session, grant: grant, patience: asked ? 30 : 1) {
+            throw PulseError.transport
+        }
+        #expect(silent.got(gone), "\(asked)")
+        let report = FailureAlert.record(event, worker)
+        #expect(asked ? report == nil : report?.failure == .timeout)
+    }
+    // Before the gateway took the sign-in there is no session to end.
+    let (third, spot) = scratch()
+    defer { try? FileManager.default.removeItem(at: spot) }
+    let early = Ending(then: .denied)
+    let unsigned = PulseSession(gateway: try Gateway(origin: "https://vpn.example.org/", path: "/"), stream: early)
+    _ = try await unsigned.negotiate()
+    await unsigned.asked()
+    _ = await Tunnel.runSession(try attached(third, scope: nil), session: unsigned, grant: grant) { throw PulseError.transport }
+    #expect(await !early.got(gone))
 }
 
 /// The sign-in window looks at the state on its own: when that cannot be read, it has to know whether the connection had
@@ -666,15 +811,7 @@ extension PulseSession {
         await session.asked()
         return session
     }
-    // The gateway takes the sign-in, and then says that it is done.
-    let taken = Frame(
-        vendor: 0x5597, type: 5, sequence: 3,
-        payload: Data([
-            0, 10, 76, 1, 1, 10, 0, 28, 254, 0, 10, 76, 0, 0, 0, 1,
-            0, 0, 13, 83, 192, 0, 0, 16, 0, 0, 5, 131, 65, 66, 67, 68,
-        ])
-    ).encoded
-    let done = Frame(vendor: 0x5597, type: 7, sequence: 4, payload: Data([0, 10, 76, 1, 3, 10, 0, 4])).encoded
+    let (taken, done) = (signInAnswers[0], signInAnswers[1])
     // What the waiting session answers and then meets, the same for the next one, how often one is opened, and the
     // phase in which the connection fails after that.
     for (first, next, opened, phase, failure) in [
