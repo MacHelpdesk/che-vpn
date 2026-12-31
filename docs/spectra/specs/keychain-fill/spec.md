@@ -88,7 +88,7 @@ When nothing is filled in, the window SHALL say which of the reasons of the Exam
 ---
 ### Requirement: The keychain decides whether the login may be read
 
-Before the login is read the window SHALL ask che-keychain whether it is there. When it is missing, or when that tool cannot be used, nothing SHALL be read. When the tool cannot confirm that the item is its own alone, as after the person chose 永遠允許 for Che VPN, the window SHALL read the item and go by the answer of the keychain. The window SHALL NOT change who may read it.
+Before the login is read the window SHALL ask che-keychain whether it is there. When it is missing, or when that tool cannot be used, nothing SHALL be read. When the tool cannot confirm that the item is its own alone, as after the person chose 永遠允許 for Che VPN, the window SHALL read the item and go by the answer of the keychain. The window SHALL NOT change who may read it. When several keychains of the person hold the item, the one that the system finds first is taken.
 
 #### Scenario: The keychain is asked for the login
 
