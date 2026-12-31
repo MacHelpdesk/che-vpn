@@ -13,7 +13,7 @@ package enum PulseError: Error, Equatable, Sendable {
     case sessionEnded(errorType: UInt32?)
 
     /// This Mac gives the session up although the gateway may still have it. Not when the connection is lost, or the time
-    /// for an attempt is over: the session is resumed then.
+    /// for an attempt is over: the session can be resumed then. Not when the gateway refused or ended it either.
     var givesUp: Bool {
         switch self {
         case .disconnected, .transport, .timeout, .certificate, .denied, .sessionEnded: false

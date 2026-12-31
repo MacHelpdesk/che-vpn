@@ -85,12 +85,12 @@ private final class Line: Carrier, @unchecked Sendable {
     private var renewals: [UInt32]
     /// What happens while the data is carried, and while the session is resumed.
     private let carried: @Sendable () async throws -> Void
-    private let resuming: @Sendable () -> Void
+    private let resuming: @Sendable () async throws -> Void
     /// What the gateway hears of the end, and when the transfer is given up.
     let heard: OSAllocatedUnfairLock<[String]>
     init(
         _ helper: Helper, heard: OSAllocatedUnfairLock<[String]> = .init(initialState: []), losses: Int = 0, renewals: [UInt32] = [], carried: @escaping @Sendable () async throws -> Void = {},
-        resuming: @escaping @Sendable () -> Void = {}
+        resuming: @escaping @Sendable () async throws -> Void = {}
     ) {
         self.helper = helper
         self.heard = heard
@@ -116,7 +116,7 @@ private final class Line: Carrier, @unchecked Sendable {
             compared.append(plan)
             if !renewals.isEmpty { next.address = renewals.removeFirst() }
         }
-        resuming()
+        try await resuming()
         return (self, next)
     }
     func leave() async { heard.withLock { $0.append("leave") } }
@@ -697,6 +697,30 @@ extension PulseSession {
     let resumed = Line(refusing, losses: 1, renewals: [0x7f00_0001])
     _ = await Tunnel.run(try attached(again, scope: nil), session: resumed, plan: gateway(), online: {}, authorize: refusing.authorize)
     #expect(resumed.heard.withLock { $0 } == ["leave"])
+    // The person disconnects while an attempt to resume the session waits for the gateway.
+    let (store3, folder3) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder3) }
+    let recovering = try attached(store3, scope: nil)
+    let (lost, waited) = (Helper(), OSAllocatedUnfairLock<[String]>(initialState: []))
+    let pending = Line(lost, heard: waited, losses: 1, resuming: {
+        _ = try store3.request(.disconnect, id: recovering.entry.id)
+        do { try await Task.sleep(for: .seconds(60)) } catch {
+            waited.withLock { $0.append("given up") }
+            throw error
+        }
+    })
+    _ = await Tunnel.run(recovering, session: pending, plan: gateway(), online: {}, authorize: lost.authorize)
+    #expect(waited.withLock { $0.prefix(2) } == ["leave", "given up"], "\(waited.withLock { $0 })")
+    // The time for an attempt is over: nothing is said, the next one needs the session.
+    let (store4, folder4) = scratch()
+    defer { try? FileManager.default.removeItem(at: folder4) }
+    let told = OSAllocatedUnfairLock(initialState: false)
+    await #expect(throws: PulseError.timeout) {
+        try await Tunnel.attempt(try attached(store4, scope: nil), seconds: 1, leaving: { told.withLock { $0 = true } }) {
+            try await Task.sleep(for: .seconds(60))
+        }
+    }
+    #expect(!told.withLock { $0 })
     // Signed in, and it goes no further: nobody allows the tunnel program, or the settings do not come.
     let (other, place) = scratch()
     defer { try? FileManager.default.removeItem(at: place) }
