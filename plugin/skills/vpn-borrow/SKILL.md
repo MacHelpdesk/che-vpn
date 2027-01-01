@@ -12,7 +12,7 @@ description: 某個步驟需要機構的 VPN 時，用 che-vpn 借用那條連�
 只問「有沒有連、連的是哪個」時，用 `vpn_list` 與 `vpn_others` 回答就結束，不要借用。有步驟需要機構網路時才往下做。
 
 1. `vpn_list` 找出那個機構的連線。連線有名稱時看名稱；沒有名稱、或看不出是哪個機構時問本人。清單是空的就告訴本人，不要自己新增。
-2. 看狀態。已連上（`connected`）就直接借；已中斷（`disconnected`）時照下面的「先問」。狀態的 `scope` 是 `limited` 時照常借用；只有本人指定的位址走這條 VPN，連到別的主機時走原本的網路。`unreadable` 時這組連線不會連上。範圍只有本人能在終端機改。
+2. 看狀態。有 `direction: outward` 的連線是從機構的網路往外走的，不能用來連進機構，也借不到，不要選它。已連上（`connected`）就直接借；已中斷（`disconnected`）時照下面的「先問」。狀態的 `scope` 是 `limited` 時照常借用；只有本人指定的位址走這條 VPN，連到別的主機時走原本的網路。`unreadable` 時這組連線不會連上。範圍只有本人能在終端機改。
 3. `vpn_borrow`，記下回覆的 `borrow_id`。
    - `borrowed`：已經可以用。
    - `borrow_pending`：用 `vpn_wait` 帶 `borrow_id` 等 `connected`；狀態的 `next_action` 是 `finish_login`、`choose_preference` 或 `approve_network` 時，請本人在視窗完成。一次最多等 45 秒，可以再等，不要重複借。回 `borrow_gone` 表示那一次連線已經不在，這時的連線不是借到的，要用就重新借。
@@ -33,7 +33,7 @@ description: 某個步驟需要機構的 VPN 時，用 che-vpn 借用那條連�
 
 **直接做**
 
-1. 查狀態：`vpn_list`、`vpn_status`、`vpn_wait`、`vpn_others`。
+1. 查狀態：`vpn_list`、`vpn_status`、`vpn_wait`、`vpn_others`、`vpn_exit`。
 2. 借用已經連上、正在連線或正在恢復的連線：只加一筆借用，不會多開視窗。
 3. 歸還這個對話自己借的連線。
 
@@ -48,6 +48,10 @@ description: 某個步驟需要機構的 VPN 時，用 che-vpn 借用那條連�
 2. 用 `vpn_disconnect` 代替歸還。中斷只在本人要求時做；狀態有 `borrows` 時先說還有幾筆借用。
 3. 歸還不是這個對話借的連線。
 4. 開、關或切換其他 VPN 用戶端。另一組連線在用而借不到（`busy`）時告訴本人，由本人決定。
+
+## 步驟需要離開機構的網路時
+
+有些步驟相反，要從機構以外的網路做。用 `vpn_exit` 看對外的流量從哪裡出去：`outward_vpn` 表示已經在外面；`held` 表示流量停住，現在什麼都連不出去；`unmarked_network` 不代表不是機構的網路。需要向外的連線時告訴本人，由本人決定，因為整台 Mac 的流量都會改走那裡。本人要求時用 `vpn_connect`，用完由本人決定要不要中斷。新增這種連線只能由本人在終端機用 `che-vpn outward add` 做。
 
 ## 沒有歸還會怎樣
 

@@ -6,7 +6,7 @@
 
 ## 安裝與第一次使用
 
-需要 macOS 15 以上、Swift 6.2.3 以上、macOS 27 SDK 與 Xcode 命令列工具。首次建置會下載 Swift MCP SDK 與相依套件。沒有開發者憑證時，用 `make install` 也能建置與安裝，但不能建立 VPN 通道；要連線請改用[發布檔](https://github.com/MacHelpdesk/che-vpn/releases)或 Claude Code 的 plugin。
+需要 macOS 15 以上、Swift 6.2.3 以上、macOS 27 SDK、Xcode 命令列工具與 Go 1.23.1 以上（`brew install go`，建置向外連線的引擎用）。首次建置會下載 Swift MCP SDK、Go 的模組與相依套件。沒有開發者憑證時，用 `make install` 也能建置與安裝，但不能建立 VPN 通道；要連線請改用[發布檔](https://github.com/MacHelpdesk/che-vpn/releases)或 Claude Code 的 plugin。
 
 ```sh
 make install DEVELOPER_ID=<你的開發者憑證>
@@ -66,7 +66,7 @@ claude --plugin-dir ./plugin
 plugin 啟動時會看 `~/.local/bin/che-vpn` 的版本：
 
 - 與 plugin 相同或更新：直接使用，不下載任何東西。
-- 沒有安裝，或比 plugin 舊：從 GitHub 下載同一版的發布檔，確認 Developer ID 簽章、三個程式的身分與 Apple 公證，通過才安裝到 `/Applications` 並啟動。
+- 沒有安裝，或比 plugin 舊：從 GitHub 下載同一版的發布檔，確認 Developer ID 簽章、四個程式的身分與 Apple 公證，通過才安裝到 `/Applications` 並啟動。
 - 正在使用中而不能更新時，這次先用已安裝的舊版。這是唯一會用舊版的情況。
 - 任何一步失敗就停下並寫出原因，不會改用舊版，也不會覆寫不是 Che VPN 建立的檔案。原因可以在 Claude Code 的 `/mcp` 看到。
 - 家目錄、`~/.local` 裡相關的目錄或安裝的 App 若有其他帳號能改寫，也會停下，連已安裝的版本都不啟動；用 `chmod go-w ~/.local ~/.local/bin` 與 `chmod -R go-w "/Applications/Che VPN.app"` 修正。`/Applications` 本身可以由管理者帳號改寫，這是 macOS 的預設，不算。家目錄在外接磁碟上時，若那個磁碟設成忽略擁有者，也會停下；用 `sudo diskutil enableOwnership` 加上磁碟的位置修正。家目錄在 SMB、WebDAV、AFP、FAT、exFAT 或 FUSE 的磁碟上時不能使用（FUSE-T 這類由本機程式以 NFS 提供的也算）：那類磁碟的擁有者與權限是這台電腦或某個程式編出來的，看不出實際上誰能改寫。家目錄在別台伺服器的 NFS 上時可以使用，擁有者與權限以伺服器說的為準。
@@ -178,7 +178,7 @@ che-vpn scope ID 192.0.2.10 198.51.100.0/24
 
 ## MCP 指令
 
-伺服器使用標準輸入輸出（stdio）。`vpn_list`、`vpn_add` 與 `vpn_others` 不需引數，`vpn_return` 用 `borrow_id`，其餘工具都以 `profile_id` 選擇已設定的連線。AI 可以要求新增、移除連線，清除或記住網站登入，切換通道協定，以及依本人的話替連線取名稱。工具沒有網址、帳密、驗證碼或自訂執行檔的參數，回覆也不帶設定裡的網址與鑰匙圈的帳密：新增連線時，網址由本人在這台 Mac 的視窗裡貼上。唯一的自由文字是連線的名稱，它會出現在回覆裡，見下面的說明。
+伺服器使用標準輸入輸出（stdio）。`vpn_list`、`vpn_add`、`vpn_others` 與 `vpn_exit` 不需引數，`vpn_return` 用 `borrow_id`，其餘工具都以 `profile_id` 選擇已設定的連線。AI 可以要求新增、移除連線，清除或記住網站登入，切換通道協定，以及依本人的話替連線取名稱。工具沒有網址、帳密、驗證碼或自訂執行檔的參數，回覆也不帶設定裡的網址與鑰匙圈的帳密：新增連線時，網址由本人在這台 Mac 的視窗裡貼上。唯一的自由文字是連線的名稱，它會出現在回覆裡，見下面的說明。
 
 | 工具 | 終端機 | 行為 |
 | --- | --- | --- |
@@ -201,6 +201,7 @@ che-vpn scope ID 192.0.2.10 198.51.100.0/24
 | `vpn_borrow` | `che-vpn borrow ID` | 借用連線；沒連上時開啟登入視窗，由本人登入 |
 | `vpn_return` | `che-vpn return 借用識別碼` | 歸還借用；只中斷為借用而開的連線 |
 | `vpn_others` | `che-vpn others` | 查有沒有別的 VPN 用戶端連著，只讀取 |
+| `vpn_exit` | `che-vpn exit` | 查對外的流量現在從哪裡出去，只讀取。見[向外的連線](#向外的連線) |
 
 - `vpn_borrow` 與 `vpn_return` 給「某個步驟需要機構網路」的情況用，見下面的〈借用連線〉。
 - `vpn_wait` 可另指定 `target`（`connected` 或 `disconnected`）、`timeout_seconds`（1 至 45 秒，預設 15）和 `borrow_id`（只有 MCP 工具有，見〈借用連線〉）。逾時只停止等待，終端機回傳狀態碼 2。
@@ -306,6 +307,44 @@ che-vpn scope ID 192.0.2.10 198.51.100.0/24
 - 已實測（macOS 27.4）：沒有別的用戶端連著時，回覆沒有通道；Ivanti Secure Access 以全通道連著一組已設定的入口時，正確指出那一組，借用那一組回覆 `other_client_connected`，借用另一組被拒絕。
 - 只有自動測試：FortiClient、只有部分流量走別的用戶端、兩個用戶端同時連著、Che VPN 自己也連著。
 
+## 向外的連線
+
+前面的連線都是連進機構。這一種相反：人在機構的網路裡，讓這台 Mac 的流量從你向業者租的 VPN 出去。用的是 WireGuard，業者要能讓你登記自己的公鑰並下載設定檔（例如 Surfshark 的手動設定）。連線之前，請先確認機構的網路使用規範允許這樣做。
+
+1. `che-vpn outward key` 顯示這台 Mac 的公鑰。第一次執行時產生一對金鑰，私鑰留在登入鑰匙圈，不會顯示。
+2. 到業者的網站登記這個公鑰，選一台伺服器，下載 WireGuard 設定檔。
+3. `che-vpn outward add <檔案> [名稱]` 加入連線。同一台伺服器再加入一次，就更新那一組。
+4. 之後和其他連線一樣，用 `vpn_connect` 或 `che-vpn connect ID` 連線。沒有登入網頁。AI 工具要求時，視窗會寫出伺服器的名稱，並說明全部流量都會走它，按「允許這次連線」才開始。
+
+設定檔要剛好有一台伺服器、`AllowedIPs` 含 `0.0.0.0/0`、有 IPv4 的 DNS。含 `PostUp` 這類指令、`PresharedKey`，或別台電腦的私鑰時不接受。原因會寫在訊息裡，不會重複檔案的內容。
+
+- **全部流量都走通道。** IPv6 也導進通道，但引擎不傳送 IPv6，所以連線期間 IPv6 不通，程式會改用 IPv4。所在的區域網路照常直接連。任何一條路由加不上就不算連上。
+- **伺服器沒有回應時，流量停住，不會改走原本的網路。** 狀態是 `reconnecting`，選單列寫「VPN 沒有回應，網路暫停」。伺服器回應後自己接上；要恢復上網就中斷連線。
+- **擋不住的情況**：你中斷連線、登入程式或引擎自己結束、這台 Mac 重新開機，流量都會回到原本的網路。自己指定網路介面的程式也可以繞過通道。這不是防火牆。
+- 一次只能有一組連線，向外與連進機構的不能同時用。
+- 登入、帳密、協定與範圍的指令對向外的連線不適用，也不能借用。
+
+`vpn_list` 的狀態對向外的連線多一個 `direction: outward`。
+
+### 從哪裡出去
+
+`vpn_exit` 比對這台 Mac 的路由，回覆 `exit`，不送出任何東西，也不帶位址或介面的名稱：
+
+| `exit` | 意思 |
+| --- | --- |
+| `outward_vpn` | 經過向外的連線 |
+| `held` | 向外的連線沒有回應，流量停住 |
+| `institution_vpn` | 經過連進機構的連線 |
+| `other_vpn` | 經過別的 VPN 用戶端 |
+| `institution_network` | 直接從這個網路出去，你標記過它是機構的 |
+| `unmarked_network` | 直接從這個網路出去，沒有標記。不代表它不是機構的 |
+| `mixed` | 走不同的路 |
+| `unknown` | 看不出來，或連線正在變動 |
+
+程式看不出哪個網路是機構的，要由你標記：人在那裡時執行 `che-vpn network institution`，用 `che-vpn network clear` 取消。AI 工具不能標記。同一個機構的有線與無線可能是不同的網路，要各標記一次。
+
+向外的連線還沒有用真的伺服器測過，見[實測紀錄](docs/compatibility.md)。
+
 ## 測試與移除
 
 ```sh
@@ -321,9 +360,9 @@ CHE_VPN_PRODUCTS=".build/package/Che VPN.app/Contents/Helpers" swift test --filt
 
 ## 發版（維護者）
 
-發布檔是一個壓縮檔 `che-vpn-<版本>-macos.zip`，最上層只有 `Che VPN.app`，指令 `che-vpn` 在它裡面。三個程式都是 arm64 加 x86_64 的通用執行檔，各自以自己的識別名稱用 Developer ID 簽章並開啟強化執行環境，整包送 Apple 公證，公證票證附在 `Che VPN.app` 上，授權條款在 `Che VPN.app/Contents/Resources/LICENSE`，用到的套件的授權條款與聲明在旁邊的 `THIRD-PARTY-NOTICES.txt`。
+發布檔是一個壓縮檔 `che-vpn-<版本>-macos.zip`，最上層只有 `Che VPN.app`，指令 `che-vpn` 在它裡面。四個程式都是 arm64 加 x86_64 的通用執行檔，各自以自己的識別名稱用 Developer ID 簽章並開啟強化執行環境，整包送 Apple 公證，公證票證附在 `Che VPN.app` 上，授權條款在 `Che VPN.app/Contents/Resources/LICENSE`，用到的套件的授權條款與聲明在旁邊的 `THIRD-PARTY-NOTICES.txt`。
 
-第三方聲明每次打包時重新產生，內容取自 `Package.resolved` 鎖定的每一個套件；套件的原始碼不是鎖定的那一版、或最上層找不到授權條款時，打包會停下。打包不會檢查程式是不是用這些套件建置的，所以換過套件之後要先建置；上面的 `make` 指令都會先做。連進程式的套件裡若收了別人的程式卻沒有附授權（目前只有 Yams 裡的 libyaml），把那一份放在 `Resources/notices/<套件>/`；新增或升級套件時要自己看有沒有這種情況，程式看不出來。
+第三方聲明每次打包時重新產生，內容取自 `Package.resolved` 鎖定的每一個套件，以及 `wireguard/go.mod` 列出的 Go 模組；Go 自己的授權條款放在 `Resources/notices/go/`。套件的原始碼不是鎖定的那一版、或最上層找不到授權條款時，打包會停下。打包不會檢查程式是不是用這些套件建置的，所以換過套件之後要先建置；上面的 `make` 指令都會先做。連進程式的套件裡若收了別人的程式卻沒有附授權（目前只有 Yams 裡的 libyaml），把那一份放在 `Resources/notices/<套件>/`；新增或升級套件時要自己看有沒有這種情況，程式看不出來。
 
 plugin 的啟動程式檢查壓縮檔裡的檔名、版本、簽章與公證，有一項不符就不安裝。它不另外檢查的有：程式是不是兩種架構都有、有沒有開啟強化執行環境、有沒有附授權條款與第三方聲明，以及票證有沒有附在 App 上（它只問有沒有公證，而且一定會連到 Apple 查）。這些由下面的步驟負責：不是通用執行檔時第一步就停下；強化執行環境在第一步簽章時開啟，授權條款與第三方聲明也在第一步放入；票證附不上時第三步就停下。
 
