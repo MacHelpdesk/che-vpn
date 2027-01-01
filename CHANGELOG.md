@@ -2,7 +2,7 @@
 
 這份檔案記錄使用者看得到的行為變更。格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)。
 
-## 未發布
+## 0.9.0（2027-01-01）
 
 ### 變更
 
