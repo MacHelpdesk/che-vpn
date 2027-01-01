@@ -17,6 +17,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # For che-vpn-wireguard.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
       - name: Syntax under /bin/bash
         run: |
           for f in plugin/scripts/*.sh scripts/*.sh; do

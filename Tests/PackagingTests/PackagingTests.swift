@@ -33,7 +33,7 @@ private func project(_ scratch: Scratch) throws -> URL {
     let files = FileManager.default
     let project = try scratch.directory("project")
     for module in Set(Layout.programs.values.joined()) {
-        let source = try scratch.directory("project/Sources/" + module).appendingPathComponent("a.swift")
+        let source = try scratch.directory("project/" + module).appendingPathComponent("a.swift")
         try Data().write(to: source)
         try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: source.path)
     }
@@ -42,7 +42,21 @@ private func project(_ scratch: Scratch) throws -> URL {
         try files.copyItem(at: repository.appendingPathComponent(item), to: project.appendingPathComponent(item))
     }
     try pinned(project, ["Alpha": ["LICENSE": "The licence of Alpha"]])
+    try required(project, "require example.org/one v1.0.0\n", ["example.org/one@v1.0.0": ["LICENSE": "The licence of one"]])
     return project
+}
+
+/// Writes the list of the Go modules, and puts their sources where Go does.
+private func required(_ project: URL, _ list: String, _ modules: [String: [String: String]]) throws {
+    let files = FileManager.default
+    var texts = ["wireguard/go.mod": list, "Resources/notices/go/LICENSE": "The licence of Go"]
+    for (module, files) in modules { for (file, text) in files { texts[".build/go/pkg/mod/\(module)/\(file)"] = text } }
+    for (file, text) in texts {
+        let target = project.appendingPathComponent(file)
+        try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: target)
+        try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: target.path)
+    }
 }
 
 /// Pins packages with these files, and puts their sources where SwiftPM does.
@@ -64,7 +78,7 @@ private func pinned(_ project: URL, _ packages: [String: [String: String]]) thro
         .write(to: project.appendingPathComponent("Package.resolved"))
 }
 
-/// A layout whose three programs only leave the file `ran` behind when they are run. Signed like a release, but for this
+/// A layout whose four programs only leave the file `ran` behind when they are run. Signed like a release, but for this
 /// Mac only.
 private func markedLayout(_ scratch: Scratch, signing: Signing = .local) throws -> URL {
     let products = try markedPrograms(scratch)
@@ -112,7 +126,7 @@ private func signature(_ item: URL) throws -> String {
     #expect(artifact.lastPathComponent == "che-vpn-build-" + (try Layout.digest(artifact)))
     let build = project.appendingPathComponent(".build")
     #expect(try files.destinationOfSymbolicLink(atPath: build.path + "/package") == artifact.path)
-    #expect(Set(try files.contentsOfDirectory(atPath: build.path)) == ["checkouts", "package", artifact.lastPathComponent])
+    #expect(Set(try files.contentsOfDirectory(atPath: build.path)) == ["checkouts", "go", "package", artifact.lastPathComponent])
     let app = "Che VPN.app/Contents/"
     let parts = try files.subpathsOfDirectory(atPath: artifact.path).filter {
         var directory: ObjCBool = false
@@ -121,7 +135,7 @@ private func signature(_ item: URL) throws -> String {
     #expect(
         Set(parts) == [
             app + "Helpers/che-vpn", app + "Info.plist", app + "MacOS/che-vpn-login", app + "MacOS/che-vpn-tunnel",
-            app + "Resources/CheVPN.icns", app + "Resources/LICENSE", app + "Resources/THIRD-PARTY-NOTICES.txt",
+            app + "MacOS/che-vpn-wireguard", app + "Resources/CheVPN.icns", app + "Resources/LICENSE", app + "Resources/THIRD-PARTY-NOTICES.txt",
             app + "Library/LaunchDaemons/org.psychquant.che-vpn.service.plist", app + "_CodeSignature/CodeResources",
         ])
     #expect(
@@ -145,6 +159,7 @@ private func signature(_ item: URL) throws -> String {
     // Each under its own name, for this Mac only.
     for (item, name) in [
         (app + "Helpers/che-vpn", Identity.cli), ("Che VPN.app", Identity.login), (app + "MacOS/che-vpn-tunnel", Identity.tunnel),
+        (app + "MacOS/che-vpn-wireguard", Identity.engine),
     ] {
         let said = try signature(artifact.appendingPathComponent(item))
         #expect(said.contains("\nIdentifier=\(name)\n") && said.contains("Signature=adhoc"), "\(said)")
@@ -205,7 +220,7 @@ private func signature(_ item: URL) throws -> String {
     } throws: {
         ($0 as? Refusal)?.description.hasPrefix("版面檢查沒有通過：") == true
     }
-    #expect(try FileManager.default.contentsOfDirectory(atPath: project.path + "/.build") == ["checkouts"])
+    #expect(Set(try FileManager.default.contentsOfDirectory(atPath: project.path + "/.build")) == ["checkouts", "go"])
 }
 
 // spectra-scenario: packaging / A source is newer than its program
@@ -218,19 +233,27 @@ private func signature(_ item: URL) throws -> String {
     for module in ["VPNCore", "CheVPN", "CheVPNLogin", "CheVPNTunnel", "NativePulse", "LocalChannel", "Installing", "Version"] {
         try Data().write(to: try scratch.directory("Sources/" + module).appendingPathComponent("a.swift"))
     }
+    try Data().write(to: try scratch.directory("wireguard").appendingPathComponent("main.go"))
     let old = Date(timeIntervalSinceNow: -600)
+    try files.setAttributes([.modificationDate: old], ofItemAtPath: scratch.url.path + "/wireguard/main.go")
+    func refusal(_ program: String) -> Refusal { Refusal("請先用 make build 建置：\(program) 不在，或比原始碼舊。") }
     for source in files.enumerator(at: scratch.url.appendingPathComponent("Sources"), includingPropertiesForKeys: nil)! {
         try files.setAttributes([.modificationDate: old], ofItemAtPath: (source as! URL).path)
     }
-    #expect(throws: Refusal("請先完成 swift build -c release。")) { try Layout.fresh(project: scratch.url, products: products) }
-    for program in ["che-vpn", "che-vpn-login", "che-vpn-tunnel"] {
+    #expect(throws: refusal("che-vpn")) { try Layout.fresh(project: scratch.url, products: products) }
+    for program in ["che-vpn", "che-vpn-login", "che-vpn-tunnel", "che-vpn-wireguard"] {
         try Data().write(to: products.appendingPathComponent(program))
     }
     try Layout.fresh(project: scratch.url, products: products)
+    // One of the engine alone.
+    let engine = scratch.url.appendingPathComponent("wireguard/main.go")
+    try files.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 600)], ofItemAtPath: engine.path)
+    #expect(throws: refusal("che-vpn-wireguard")) { try Layout.fresh(project: scratch.url, products: products) }
+    try files.setAttributes([.modificationDate: old], ofItemAtPath: engine.path)
     // A source of the helper is changed after the build: none of the programs that contain it is packaged.
     let changed = scratch.url.appendingPathComponent("Sources/NativePulse/a.swift")
     try files.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 600)], ofItemAtPath: changed.path)
-    #expect(throws: Refusal("請先完成 swift build -c release。")) { try Layout.fresh(project: scratch.url, products: products) }
+    #expect(throws: refusal("che-vpn-login")) { try Layout.fresh(project: scratch.url, products: products) }
     // Without sources there is nothing to compare with.
     try files.removeItem(at: changed)
     #expect(throws: Refusal("找不到 Sources/NativePulse 的原始碼。")) { try Layout.fresh(project: scratch.url, products: products) }
@@ -252,7 +275,7 @@ private func signature(_ item: URL) throws -> String {
     for (signing, hardened) in [(Signing.local, false), (Signing.developerID("-"), true)] {
         let scratch = try Scratch()
         let root = try markedLayout(scratch, signing: signing)
-        for item in ["Che VPN.app/Contents/Helpers/che-vpn", "Che VPN.app", "Che VPN.app/Contents/MacOS/che-vpn-tunnel"] {
+        for item in ["Che VPN.app/Contents/Helpers/che-vpn", "Che VPN.app", "Che VPN.app/Contents/MacOS/che-vpn-tunnel", "Che VPN.app/Contents/MacOS/che-vpn-wireguard"] {
             let flags = try signature(root.appendingPathComponent(item)).firstMatch(of: /flags=0x[0-9a-f]+\(([a-z,]*)\)/)?.1
             #expect(flags.map { $0.split(separator: ",").contains("runtime") } == hardened, "\(item)")
         }
@@ -297,15 +320,15 @@ func onlyTheNamesTheLauncherAcceptsAreInARelease(names: [String], accepted: Bool
         try Tool.run("/bin/bash", ["-p", "-c", "source \"$1\"; " + script, "_", launcher]).text
     }
     #expect(try said("printf %s \"$TEAM\"") == Release.team)
-    for name in [Identity.cli, Identity.login, Identity.tunnel] {
+    for name in [Identity.cli, Identity.login, Identity.tunnel, Identity.engine] {
         #expect(try said("requirement \(name)") == Release.requirement(name))
     }
     #expect(try said("printf %s \"$REPO\"") == "MacHelpdesk/che-vpn")
     #expect(Release.name("0.4.0") == "che-vpn-0.4.0-macos.zip")
     #expect(try said("declare -f download").contains("/releases/download/v$1/che-vpn-$1-macos.zip"))
-    // The three names are the ones the launcher asks for, in its own check.
+    // The four names are the ones the launcher asks for, in its own check.
     let verify = try said("declare -f verify")
-    for name in [Identity.cli, Identity.login, Identity.tunnel] { #expect(verify.contains(name)) }
+    for name in [Identity.cli, Identity.login, Identity.tunnel, Identity.engine] { #expect(verify.contains(name)) }
 }
 
 // spectra-scenario: packaging / The sources are searched for the keychain / names that are searched for
@@ -341,7 +364,7 @@ func onlyTheNamesTheLauncherAcceptsAreInARelease(names: [String], accepted: Bool
     let files = FileManager.default
     // Programs for one kind of Mac only: refused before anything is signed.
     let products = try scratch.directory("products")
-    for program in ["che-vpn", "che-vpn-login", "che-vpn-tunnel"] {
+    for program in ["che-vpn", "che-vpn-login", "che-vpn-tunnel", "che-vpn-wireguard"] {
         // What the tests are built from is for this kind of Mac only.
         try files.copyItem(at: built.appendingPathComponent("che-vpn"), to: products.appendingPathComponent(program))
     }
@@ -553,6 +576,7 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
             "Alpha": ["Licence-MIT": "The licence of Alpha", "Sources/licenses.swift": "no", ".hidden/LICENSE": "no"],
             "Gamma": ["LICENSES/deps/z.txt": "of z", "LICENSES/MIT.txt": "The licence of Gamma"],
         ])
+    try required(project, "require example.org/one v1.0.0\n", ["example.org/one@v1.0.0": ["LICENSE": "The licence of one"]])
     let own = try scratch.directory("project/Resources/notices/beta")
     try Data("What Beta does not say".utf8).write(to: own.appendingPathComponent("part.txt"))
     let text = try Notices.text(project: project)
@@ -565,8 +589,60 @@ func anArchiveIsRefusedBeforeAnythingInItIsRun(flaw: String, refusal: String) th
             "\(line)\nbeta 1.2.3\nhttps://example.org/someone/Beta.git", "--- LICENSE.txt", "The licence of Beta",
             "--- NOTICE.txt", "Names of Beta", "--- Sources/C/LICENSE", "inner", "--- part.txt", "What Beta does not say",
             "\(line)\ngamma 1.2.3\nhttps://example.org/someone/Gamma.git", "--- LICENSES/MIT.txt", "The licence of Gamma",
-            "--- LICENSES/deps/z.txt", "of z\n",
+            "--- LICENSES/deps/z.txt", "of z", "\(line)\nexample.org/one v1.0.0\nhttps://example.org/one", "--- LICENSE",
+            "The licence of one", "\(line)\nGo\nhttps://go.dev", "--- LICENSE", "The licence of Go\n",
         ])
+}
+
+// spectra-scenario: packaging / The notices name the Go modules
+// spectra-scenario: packaging / The notices name the Go modules / what the notices say of Go modules
+@Test func theNoticesNameTheModulesOfTheEngine() throws {
+    let list = """
+        module example.org/engine
+
+        go 1.23.1
+
+        require example.org/one v1.0.0
+
+        require (
+        \texample.org/Two/sub v0.1.0-20260101000000-abcdef
+        \texample.org/three v2.0.0+incompatible // indirect
+        )
+
+        """
+    let modules = [
+        "example.org/one@v1.0.0": ["LICENSE": "The licence of one"],
+        "example.org/!two/sub@v0.1.0-20260101000000-abcdef": ["LICENSE": "The licence of two", "PATENTS": "no"],
+        "example.org/three@v2.0.0+incompatible": ["COPYING": "The licence of three"],
+    ]
+    func text(_ list: String?, _ modules: [String: [String: String]], go: Bool = true) throws -> String {
+        let scratch = try Scratch()
+        let project = try project(scratch)
+        let files = FileManager.default
+        try files.removeItem(at: project.appendingPathComponent(".build/go"))
+        let holder = project.appendingPathComponent("Resources/notices/go/example.org/one/holder.txt")
+        try files.createDirectory(at: holder.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("The holder of one".utf8).write(to: holder)
+        try required(project, list ?? "", modules)
+        if list == nil { try files.removeItem(at: project.appendingPathComponent("wireguard/go.mod")) }
+        if !go { try files.removeItem(at: project.appendingPathComponent("Resources/notices/go")) }
+        return try Notices.text(project: project)
+    }
+    let line = String(repeating: "=", count: 78)
+    #expect(
+        Array(try text(list, modules).components(separatedBy: "\n\n").dropFirst(5)) == [
+            "\(line)\nexample.org/Two/sub v0.1.0-20260101000000-abcdef\nhttps://example.org/Two/sub", "--- LICENSE",
+            "The licence of two", "\(line)\nexample.org/one v1.0.0\nhttps://example.org/one", "--- LICENSE",
+            "The licence of one", "--- holder.txt", "The holder of one", "\(line)\nexample.org/three v2.0.0+incompatible\nhttps://example.org/three",
+            "--- COPYING", "The licence of three", "\(line)\nGo\nhttps://go.dev", "--- LICENSE", "The licence of Go\n",
+        ])
+    #expect(throws: Refusal.self) { try text(nil, modules) }
+    #expect(throws: Refusal.self) { try text("module example.org/engine\n\ngo 1.23.1\n", modules) }
+    #expect(throws: Refusal.self) { try text(list, modules, go: false) }
+    for name in modules.keys {
+        #expect(throws: Refusal.self, "\(name)") { try text(list, modules.filter { $0.key != name }) }
+        #expect(throws: Refusal.self, "\(name)") { try text(list, modules.merging([name: ["README": "no"]]) { $1 }) }
+    }
 }
 
 // spectra-scenario: packaging / The notices cannot be written
@@ -611,10 +687,10 @@ func withoutTheNoticesNothingIsPackaged(flaw: String) throws {
 /// The packages this build has used: each is named, with the part of one that comes without its licence.
 @Test func theNoticesOfThisBuildAreComplete() throws {
     let text = try Notices.text(project: repository)
-    for name in ["che-mcp-kit-swift", "swift-sdk", "swift-log", "swift-system", "yams"] {
+    for name in ["che-mcp-kit-swift", "swift-sdk", "swift-log", "swift-system", "yams", "golang.zx2c4.com/wireguard", "golang.org/x/crypto"] {
         #expect(text.contains("\n\(name) "), "\(name)")
     }
-    for part in ["Copyright (c) 2016 JP Simard", "Kirill Simonov", "The SwiftLog Project", "Apache License"] {
+    for part in ["Copyright (c) 2016 JP Simard", "Kirill Simonov", "The SwiftLog Project", "Apache License", "WireGuard LLC", "The Go Authors"] {
         #expect(text.contains(part), "\(part)")
     }
 }
@@ -738,6 +814,7 @@ func theValuesOfTheMaintainerReachTheProgramAsTheyAre(value: String) throws {
         try Data(text.utf8).write(to: programs.appendingPathComponent(name))
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: place + "/" + name)
     }
+    try Data("echo \"$2 $3\" >engine\n".utf8).write(to: try scratch.directory("scripts").appendingPathComponent("build-engine.sh"))
     func make(_ target: String, _ name: String) throws -> Tool.Output {
         try Tool.result(
             "/usr/bin/make", ["-s", "-f", repository.appendingPathComponent("Makefile").path, target, name + "=" + value],

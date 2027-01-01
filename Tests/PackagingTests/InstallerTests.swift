@@ -71,11 +71,11 @@ private final class Place {
         return app
     }
 
-    /// A program that does nothing until it is ended.
+    /// A program that says that it runs, and then does nothing until it is ended.
     func program(_ mark: String = "") throws -> String {
         let made = url.path + "/made-program" + mark
         if !FileManager.default.fileExists(atPath: made) {
-            try Data("#include <unistd.h>\nconst char *mark = \"\(mark)\";\nint main(void) { for (;;) pause(); return mark[0]; }\n".utf8)
+            try Data("#include <unistd.h>\nconst char *mark = \"\(mark)\";\nint main(void) { write(1, \".\", 1); for (;;) pause(); return mark[0]; }\n".utf8)
                 .write(to: URL(fileURLWithPath: made + ".c"))
             try Tool.run("/usr/bin/cc", ["-o", made, made + ".c"])
         }
@@ -99,7 +99,11 @@ private final class Place {
 private func started(_ program: String) throws -> Process {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: program)
+    // Until it says so it is still being started, and the system ends it when its file is exchanged then.
+    let ready = Pipe()
+    process.standardOutput = ready
     try process.run()
+    #expect(try ready.fileHandleForReading.read(upToCount: 1)?.count == 1)
     return process
 }
 
@@ -322,7 +326,9 @@ private func started(_ program: String) throws -> Process {
             return exchange($0, $1, $2)
         }
         #expect(try installer.run() == .busy(test.app))
-        #expect(process?.isRunning == true && Installer.code(test.app) == code && test.leads() == nil)
+        #expect(process?.isRunning == true, "ended with \(process?.terminationStatus ?? -1)")
+        #expect(Installer.code(test.app) == code)
+        #expect(test.leads() == nil)
         #expect(try FileManager.default.contentsOfDirectory(atPath: test.shared) == ["Che VPN.app"])
     }
 

@@ -275,6 +275,7 @@ extension API {
     /// The five actions on a configured connection. Each keeps the order the terminal command has always used.
     func manage(_ op: Operation, id: String, mode: VPNProtocol?) throws -> Reply {
         guard let entry = try store.read().endpoints.first(where: { $0.id == id }) else { throw VPNError.notFound }
+        if op != .remove, op != .protocolMode || mode != nil { try entry.needsGateway() }
         switch op {
         case .preference:
             let value = entry.askOnFirstLogin ? "ask" : (entry.rememberLogin ? "remember" : "private")

@@ -25,6 +25,8 @@ package struct TunnelPlan: Codable, Equatable, Sendable {
     var peer: UInt32?
     /// Set in what is applied for a connection the person limited. Absent in what a gateway gives.
     var limited: Bool?
+    /// Set for an outward connection: everything goes into the tunnel, IPv6 as well, or nothing is set up.
+    var outward: Bool?
     /// A gateway counts its ranges in one byte. A scope of 32 entries can make a few more of them.
     private var most: Int { limited == true ? 512 : 255 }
     /// Search suffixes do not make a default-route VPN split DNS.
@@ -137,6 +139,11 @@ package struct TunnelPlan: Codable, Equatable, Sendable {
             include.count + exclude.count <= most,
             // No ranges would mean all traffic, and the DNS of the gateway is not for a limited connection.
             limited != true || (!include.isEmpty && dns.isEmpty && domains.isEmpty),
+            // Anything else would leave a way past the tunnel.
+            outward != true
+                || (include.isEmpty && exclude.isEmpty && limited != true && !dns.isEmpty && peer?.unicast == true
+                    // The server is reached past the tunnel: questions to it would be readable there.
+                    && !dns.contains { $0 == peer }),
             (include + exclude).allSatisfy({ $0.start <= $0.end }),
             domains.allSatisfy({ domain in
                 !domain.isEmpty && domain.utf8.count <= 253
@@ -202,6 +209,10 @@ package struct TunnelPlan: Codable, Equatable, Sendable {
         guard !result.isEmpty else { throw PulseError.configuration }
         return result
     }
+
+    /// Everything that is led into the tunnel. The engine of an outward connection drops IPv6. Two halves win over the
+    /// default route of another interface.
+    func allPrefixes() throws -> [String] { try routePrefixes() + (outward == true ? ["::/1", "8000::/1"] : []) }
 }
 
 /// What is applied to this computer. Its own type, because resuming a session compares what the gateway gives with
@@ -217,7 +228,7 @@ package struct AppliedPlan: Encodable, Sendable {
 /// version and its start: a program that knows another form finds no settings here that it could apply.
 package struct TunnelSettings: Codable, Sendable {
     /// Another number whenever a program that knows only the form before would apply the settings wrongly.
-    package static let form = 5
+    package static let form = 6
     /// What the tunnel program answers when it is asked for its version.
     package static let answer = "che-vpn/\(form)"
     let form: Int
@@ -232,6 +243,13 @@ package struct TunnelSettings: Codable, Sendable {
 }
 
 extension TunnelPlan {
+    /// The settings of an outward connection.
+    package init(outwardAddress address: UInt32, dns: [UInt32], mtu: Int, server: UInt32) throws {
+        self.init()
+        (self.address, self.dns, self.mtu, peer, outward) = (address, dns, mtu, server, true)
+        try validate()
+    }
+
     /// The part of these settings that is in the scope. Nil is the scope of a global connection.
     package func applied(to scope: [ClosedRange<UInt32>]?) throws -> AppliedPlan {
         try validate()

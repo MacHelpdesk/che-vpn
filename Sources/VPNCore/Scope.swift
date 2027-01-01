@@ -124,6 +124,7 @@ extension Store {
     func setScope(_ id: String, to texts: [String]?) throws -> String {
         try amend { value in
             guard let index = value.endpoints.firstIndex(where: { $0.id == id }) else { throw VPNError.notFound }
+            try value.endpoints[index].needsGateway()
             let state = try snapshot(value)[index].state
             guard state == .disconnected || state == .failed else { throw VPNError.busy }
             let scope = try texts.map { try Scope($0) }
@@ -139,6 +140,7 @@ extension Store {
     /// The scope as the terminal shows it.
     func scopeText(_ id: String) throws -> String {
         guard let entry = try read().endpoints.first(where: { $0.id == id }) else { throw VPNError.notFound }
+        try entry.needsGateway()
         return try Self.text(of: entry.scope)
     }
 

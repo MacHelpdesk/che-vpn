@@ -35,13 +35,16 @@ extension Endpoint {
 extension Store {
     /// What `che-vpn autologin` shows.
     func autoLoginText(_ id: String) throws -> String {
-        try status(id).autoLogin?.rawValue ?? "off"
+        let status = try status(id)
+        guard status.direction == nil else { throw VPNError.notApplicable }
+        return status.autoLogin?.rawValue ?? "off"
     }
 
     /// There is no way to switch it on here: that takes the person, in the sign-in window.
     func stopAutoLogin(_ id: String) throws {
         try update { value in
             guard let index = value.endpoints.firstIndex(where: { $0.id == id }) else { throw VPNError.notFound }
+            try value.endpoints[index].needsGateway()
             value.endpoints[index].autoLogin = nil
         }
     }

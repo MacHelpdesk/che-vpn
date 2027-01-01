@@ -14,6 +14,12 @@ package enum Failure: String, Error, Codable, Sendable {
     /// The gateway took the session back after a lost transport, but gave other routes, DNS or other settings than
     /// before.
     case settingsChanged
+    /// The server of an outward connection did not answer the first handshake.
+    case noHandshake
+    /// What is kept of the server of an outward connection is missing, or is not what this version writes.
+    case outwardUnreadable
+    /// The keychain does not give the private key of this Mac.
+    case keyUnavailable
     /// A code the state file holds that this version does not know: another version of Che VPN wrote it
     /// (a newer one while this process was still running, or the one installed before a downgrade).
     /// It is how such a code is reported, not what is stored: `Session.failureCode` keeps the text. Only a file that
@@ -53,7 +59,7 @@ enum NextAction: String, Codable, Sendable {
             case .hostCheckRequired, .httpForbidden, .gatewayDenied, .additionalAuthentication:
                 return .checkPolicy
             case .helperUnavailable, .launchFailed: return .checkInstallation
-            case .transportError, .workerStopped: return .checkNetwork
+            case .transportError, .workerStopped, .noHandshake: return .checkNetwork
             case .timeout, .loginExpired, .loginCancelled, .sessionTimedOut, .sessionEnded, .settingsChanged:
                 return .retry
             default: return .review
@@ -66,6 +72,8 @@ enum NextAction: String, Codable, Sendable {
         return state == .unknown ? .review : .wait
     }
 }
+
+enum Direction: String, Codable, Sendable { case outward }
 
 struct Status: Codable, Sendable {
     let id: String
@@ -89,6 +97,8 @@ struct Status: Codable, Sendable {
     var scope: ScopeState? = nil
     /// Whether the window may send the login by itself. Absent when not. Never on which sites.
     var autoLogin: AutoLoginState? = nil
+    /// Where the connection leads. Absent for one into an institution.
+    var direction: Direction? = nil
 
     /// Whether the connection had been there. The phase of a failure is the last one before it. An older record without
     /// a phase says nothing about it: then the text stays the one of an ended connection.
@@ -102,7 +112,7 @@ struct Status: Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, slot, state, failure, phase, transport, name, borrows, scope
+        case id, slot, state, failure, phase, transport, name, borrows, scope, direction
         case closesOnReturn = "closes_on_return"
         case autoLogin = "auto_login"
         case endedBy = "ended_by"
@@ -286,7 +296,8 @@ extension Store {
                     ? current?.gatewayErrorType : nil,
                 endedBy: endedBy, name: ProfileName.shown(entry.name),
                 borrows: loan?.ids.count, closesOnReturn: loan?.opened,
-                scope: entry.scope?.state, autoLogin: entry.autoLoginState(during: Self.inUse(state) ? current?.run : nil))
+                scope: entry.scope?.state, autoLogin: entry.autoLoginState(during: Self.inUse(state) ? current?.run : nil),
+                direction: entry.leadsOutward ? .outward : nil)
         }
     }
 
@@ -298,17 +309,17 @@ extension Store {
         return registry.endpoints.first { $0.id == active.id && active.transport == $0.transport }
     }
 
-    /// Ends a start whose scope cannot be read. Nothing is asked of the gateway or of the person for it. Returns the
+    /// Ends a start whose scope, or whose server, cannot be read. Nothing is asked of the gateway or of the person for it. Returns the
     /// status as this write left it: read later, it could be about another start, or the connection could be gone.
     /// Nil when this start was not ended here.
     func refuseUnreadable(_ run: UUID) throws -> Status? {
         try amend { value in
             guard let current = value.session, current.run == run, !current.attached, current.state == .connecting,
                 let index = value.endpoints.firstIndex(where: { $0.id == current.id }),
-                value.endpoints[index].scope?.state == .unreadable
+                let failure = value.endpoints[index].unreadable
             else { return (nil, false) }
             value.session?.state = .failed
-            value.session?.failure = .scopeUnavailable
+            value.session?.failure = failure
             return (try snapshot(value)[index], true)
         }
     }
@@ -486,8 +497,9 @@ extension Store {
                 (0..<30).contains(Date().timeIntervalSince(active.created))
             else { throw VPNError.busy }
             value.session?.attached = true
-            value.session?.state = .authenticationRequired
-            value.session?.phase = entry.askOnFirstLogin ? .consent : .webLogin
+            // An outward connection has no sign-in page.
+            value.session?.state = entry.leadsOutward ? .connecting : .authenticationRequired
+            value.session?.phase = entry.leadsOutward ? .tunnel : entry.askOnFirstLogin ? .consent : .webLogin
             return Worker(
                 store: self, run: run, entry: entry, lease: lease, byPerson: active.byPerson == true)
         }

@@ -139,7 +139,7 @@ code:
 ---
 ### Requirement: A release is installed only after every check
 
-Before it installs a release the launcher SHALL check that the archive contains only the application `Che VPN.app`, without links, with names made only of ASCII letters, digits, the space and the characters `.`, `_`, `+` and `-`, without a part `.` or `..`, and without a name that stands for two items, capital and small letters being the same; that the three programs are present; that each carries a Developer ID signature of the publisher's team `6W377FS7BS` under its own identifier; that the application is notarized, and so are `che-vpn` and `che-vpn-tunnel` in it; and that the application and all three programs, each asked with `--version`, are of the version that was asked for. The signature of the application says of the programs in it only who made them, so an older one of the publisher in it passes every check of signatures; one of them later runs with administrator rights. A program that does not answer SHALL count as one of another version. It SHALL do all this in a directory for temporary files that only the account can use, before anything of the release is run. Nobody but the owner SHALL be able to change an installed file, and the three programs SHALL be executable: the permissions in the archive are covered by no signature and SHALL NOT be kept. The download SHALL use HTTPS only. A check that cannot be done to its end counts as failed, also when it printed something that looks like a good result. When a check fails, the launcher SHALL end with exit status 1, SHALL start no program, an older installed one included, SHALL leave the installation as it was, SHALL remove what it downloaded and SHALL say what failed, where the manual installation is described, and that it needs a Swift toolchain. There SHALL be no setting of the launcher that skips a check, and neither personal settings of the tools the launcher uses nor functions and start files of the shell in the environment SHALL change what a check sees.
+Before it installs a release the launcher SHALL check that the archive contains only the application `Che VPN.app`, without links, with names made only of ASCII letters, digits, the space and the characters `.`, `_`, `+` and `-`, without a part `.` or `..`, and without a name that stands for two items, capital and small letters being the same; that the four programs are present; that each carries a Developer ID signature of the publisher's team `6W377FS7BS` under its own identifier; that the application is notarized, and so are `che-vpn`, `che-vpn-tunnel` and `che-vpn-wireguard` in it; and that the application and all four programs, each asked with `--version`, are of the version that was asked for. The signature of the application says of the programs in it only who made them, so an older one of the publisher in it passes every check of signatures; one of them later runs with administrator rights. A program that does not answer SHALL count as one of another version. It SHALL do all this in a directory for temporary files that only the account can use, before anything of the release is run. Nobody but the owner SHALL be able to change an installed file, and the four programs SHALL be executable: the permissions in the archive are covered by no signature and SHALL NOT be kept. The download SHALL use HTTPS only. A check that cannot be done to its end counts as failed, also when it printed something that looks like a good result. When a check fails, the launcher SHALL end with exit status 1, SHALL start no program, an older installed one included, SHALL leave the installation as it was, SHALL remove what it downloaded and SHALL say what failed, where the manual installation is described, and that it needs a Swift toolchain. There SHALL be no setting of the launcher that skips a check, and neither personal settings of the tools the launcher uses nor functions and start files of the shell in the environment SHALL change what a check sees.
 
 A signal SHALL end the launcher without a server. While it downloads or checks, that is at once, and nothing stays. While the release installs itself, the launcher SHALL wait until that is done and then end. After KILL the directory with the download MAY stay; it is where the system removes old files.
 
@@ -173,6 +173,7 @@ No executable check: that a release of the publisher passes these checks is not 
 | the application is of another version |
 | `che-vpn-tunnel` is of another version |
 | `che-vpn-login` is of another version |
+| `che-vpn-wireguard` is of another version |
 | `che-vpn-tunnel` does not say its version |
 | the version of the application is read, and then the check fails |
 | not signed |
@@ -191,6 +192,7 @@ No executable check: that a release of the publisher passes these checks is not 
 | `che-vpn` inside the application | `org.psychquant.che-vpn.cli` | `6W377FS7BS` | yes |
 | `Che VPN.app` | `org.psychquant.che-vpn.login` | `6W377FS7BS` | yes |
 | `che-vpn-tunnel` inside the application | `org.psychquant.che-vpn.tunnel` | `6W377FS7BS` | yes |
+| `che-vpn-wireguard` inside the application | `org.psychquant.che-vpn.wireguard` | `6W377FS7BS` | yes |
 
 #### Scenario: The archive carries permissions of its own
 
@@ -278,52 +280,15 @@ No executable check: that a release of the publisher passes these checks is not 
 
 
 <!-- @trace
-source: idd-108-applications
-updated: 2027-01-01
+source: idd-113-outward-connection
+updated: 2027-01-02
 code:
-  - Sources/Installing/Tool.swift
-  - Sources/VPNCore/Command.swift
-  - docs/security.md
-  - Sources/CheVPNPackage/main.swift
-  - Sources/Packaging/Release.swift
-  - README.md
-  - Tests/VPNCoreTests/PluginTests.swift
-  - Sources/Installing/Links.swift
-  - Sources/Packaging/Notices.swift
-  - Sources/VPNCore/PulseCheck.swift
-  - Sources/Packaging/BundleCheck.swift
-  - CHANGELOG.md
-  - Tests/PackagingTests/PackagingTests.swift
-  - Sources/Packaging/Layout.swift
-  - Package.swift
-  - plugin/scripts/serve.sh
-  - Makefile
--->
-
-
-<!-- @trace
-source: idd-108-fix1
-updated: 2027-01-01
-code:
-  - Sources/CheVPNTunnel/main.swift
-  - Sources/Packaging/Release.swift
-  - scripts/check-version.sh
-  - Sources/VPNCore/Command.swift
-  - Package.swift
-  - CHANGELOG.md
-  - Sources/CheVPNLogin/Entry.swift
-  - Sources/Packaging/Layout.swift
-  - Tests/PackagingTests/InstallerTests.swift
-  - Sources/Version/Version.swift
-  - docs/security.md
-  - Tests/VPNCoreTests/ProgramsTests.swift
-  - Tests/PackagingTests/PackagingTests.swift
-  - plugin/scripts/serve.sh
-  - Tests/NativePulseTests/ChannelTests.swift
-  - Tests/VPNCoreTests/PluginTests.swift
-  - README.md
-  - Sources/Installing/Installer.swift
-  - Sources/Packaging/BundleCheck.swift
+  - wireguard/engine.go
+  - wireguard/go.mod
+  - wireguard/go.sum
+  - wireguard/main.go
+tests:
+  - wireguard/engine_test.go
 -->
 
 ---

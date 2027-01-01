@@ -22,7 +22,7 @@ private final class RecordedLink: LinkBackend, @unchecked Sendable {
     }
     func address(_ plan: TunnelPlan) throws { try action("address " + plan.address.ipv4) }
     /// The prefix another interface holds.
-    func add(_ prefix: String) throws -> Bool {
+    func add(_ prefix: String) throws -> Bool? {
         if lock.withLock({ prefix == held }) { return false }
         try action("add " + prefix)
         return true

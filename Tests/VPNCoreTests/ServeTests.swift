@@ -13,7 +13,7 @@ private let program = products.appendingPathComponent("che-vpn")
     let tools = try #require(try server.request("tools/list", id: 2)["tools"] as? [[String: Any]])
     let one: Set = ["profile_id"]
     let arguments: [String: Set<String>] = [
-        "vpn_list": [], "vpn_others": [], "vpn_add": [], "vpn_protocol": ["profile_id", "mode"],
+        "vpn_list": [], "vpn_others": [], "vpn_exit": [], "vpn_add": [], "vpn_protocol": ["profile_id", "mode"],
         "vpn_rename": ["profile_id", "name"], "vpn_return": ["borrow_id"],
         "vpn_wait": ["profile_id", "target", "timeout_seconds", "borrow_id"], "vpn_keychain_status": one,
         "vpn_keychain_setup": one, "vpn_check": one, "vpn_connect": one, "vpn_reconnect": one, "vpn_status": one,
@@ -22,8 +22,9 @@ private let program = products.appendingPathComponent("che-vpn")
     ]
     let reading: Set = [
         "vpn_status", "vpn_list", "vpn_wait", "vpn_keychain_status", "vpn_preference", "vpn_others",
+        "vpn_exit",
     ]
-    #expect(tools.count == 19 && Set(tools.compactMap { $0["name"] as? String }) == Set(arguments.keys))
+    #expect(tools.count == 20 && Set(tools.compactMap { $0["name"] as? String }) == Set(arguments.keys))
     for tool in tools {
         let name = try #require(tool["name"] as? String)
         let schema = try #require(tool["inputSchema"] as? [String: Any])
@@ -79,7 +80,7 @@ private let program = products.appendingPathComponent("che-vpn")
     let versions = try #require(found["supportedVersions"] as? [String])
     #expect(versions.contains(version), "\(versions)")
     let tools = try #require(try server.request("tools/list", ["_meta": about], id: 2)["tools"] as? [[String: Any]])
-    #expect(tools.count == 19)
+    #expect(tools.count == 20)
     let list = try server.request("tools/call", ["name": "vpn_list", "arguments": [String: Any](), "_meta": about], id: 3)
     let fields = try #require(list["structuredContent"] as? [String: Any])
     #expect((fields["profiles"] as? [[String: Any]])?.compactMap { $0["id"] as? String } == [profile])

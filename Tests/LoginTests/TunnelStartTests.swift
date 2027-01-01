@@ -105,7 +105,7 @@ final class FakeService: @unchecked Sendable {
 
 /// The names are written in the signatures by the packaging, and asked for by the programs.
 @Test func theProgramsAskForTheNamesTheyAreSignedWith() {
-    #expect(CodeRule.login == Identity.login && CodeRule.tunnel == Identity.tunnel && TunnelProgram.service == Identity.service)
+    #expect(CodeRule.login == Identity.login && CodeRule.tunnel == Identity.tunnel && CodeRule.engine == Identity.engine && TunnelProgram.service == Identity.service)
 }
 
 // spectra-scenario: tunnel-start / The person looks at the service or removes it

@@ -372,7 +372,12 @@ package struct Installer {
             let said = try? Tool.run("/usr/bin/codesign", ["--display", "--verbose=4", app + item]).messages
             return said?.split(separator: "\n").first { $0.hasPrefix("CDHash=") }.map(String.init)
         }
-        return codes.count == items.count ? codes : nil
+        guard codes.count == items.count else { return nil }
+        // A version before the outward connections has no such program.
+        let engine = app + "/Contents/MacOS/che-vpn-wireguard"
+        guard FileManager.default.fileExists(atPath: engine) else { return codes }
+        let said = try? Tool.run("/usr/bin/codesign", ["--display", "--verbose=4", engine]).messages
+        return said?.split(separator: "\n").first { $0.hasPrefix("CDHash=") }.map { codes + [String($0)] }
     }
 
     /// Those of other accounts do not count: the background service works only for the account that owns the

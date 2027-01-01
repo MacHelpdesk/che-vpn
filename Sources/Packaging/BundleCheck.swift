@@ -13,7 +13,8 @@ package enum BundleCheck {
         let app = Layout.application(root)
         let login = app.appendingPathComponent("Contents/MacOS/che-vpn-login")
         let tunnel = app.appendingPathComponent("Contents/MacOS/che-vpn-tunnel")
-        for program in [cli, login, tunnel] {
+        let engine = app.appendingPathComponent("Contents/MacOS").appendingPathComponent(Layout.engine)
+        for program in [cli, login, tunnel, engine] {
             // The file itself, no link to one: its permissions are read below, and those of a link say nothing.
             try need(
                 (try? files.attributesOfItem(atPath: program.path)[.type]) as? FileAttributeType == .typeRegular
@@ -35,16 +36,18 @@ package enum BundleCheck {
         try Tool.run("/usr/bin/codesign", ["--verify", "--strict", cli.path])
 
         let check = try Tool.result(tunnel.path, ["--check"], limit: 8)
-        try need(check.status == 0 && check.text.trimmingCharacters(in: .whitespacesAndNewlines) == "che-vpn/5", "通道程式的版本")
+        try need(check.status == 0 && check.text.trimmingCharacters(in: .whitespacesAndNewlines) == "che-vpn/6", "通道程式的版本")
         let refused = try Tool.result(tunnel.path, ["--prepare-pulse"], limit: 5)
         try need(refused.status == 64 && refused.out.isEmpty && refused.error.isEmpty, "通道程式沒有拒絕空的輸入")
         try need(try Tool.result(tunnel.path, ["--service"], limit: 5).status == 64, "背景服務沒有拒絕一般使用者")
+        let silent = try Tool.result(engine.path, [], limit: 5)
+        try need(silent.status == 64 && silent.out.isEmpty && silent.error.isEmpty, "向外連線的程式沒有拒絕空的輸入")
         let ready = try Tool.result(login.path, ["--check"], limit: 10)
         try need(
             ready.status == 0 && ready.text.trimmingCharacters(in: .whitespacesAndNewlines) == "Che VPN login ready",
             "登入程式無法啟動")
         let version = info["CFBundleShortVersionString"] as? String ?? ""
-        for program in [cli, login, tunnel] {
+        for program in [cli, login, tunnel, engine] {
             let (name, reported) = (program.lastPathComponent, try Tool.result(program.path, ["--version"], limit: 8))
             try need(
                 reported.status == 0 && reported.text.trimmingCharacters(in: .whitespacesAndNewlines) == name + " " + version,
@@ -52,12 +55,12 @@ package enum BundleCheck {
         }
         try need(try Tool.result(login.path, ["--session", "invalid"], limit: 8).status != 0, "登入程式接受了無效的工作階段")
 
-        for program in [cli, login, tunnel] {
+        for program in [cli, login, tunnel, engine] {
             let name = program.lastPathComponent
             let linked = try Tool.run("/usr/bin/otool", ["-L", program.path]).text.lowercased()
             let foreign = ["ivanti", "pulse secure", "openconnect", "gnutls", "/opt/homebrew/", "/usr/local/"]
             try need(!foreign.contains { linked.contains($0) }, "\(name) 連結了外部的函式庫")
-            if program != cli {
+            if program == login || program == tunnel {
                 try need(linked.contains("network.framework") && linked.contains("security.framework"), "\(name) 的系統框架")
             }
             // Not for che-vpn: the MCP library in it can store OAuth tokens in the keychain, although che-vpn never asks

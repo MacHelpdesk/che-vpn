@@ -1,4 +1,5 @@
 import Foundation
+import LightweightCodeRequirements
 import Security
 
 /// What the sign-in program asks the background service for, over XPC. There is nothing else to ask for.
@@ -21,6 +22,22 @@ package enum TunnelAnswer: Int, Sendable {
 package enum CodeRule {
     package static let login = "org.psychquant.che-vpn.login"
     package static let tunnel = "org.psychquant.che-vpn.tunnel"
+    package static let engine = "org.psychquant.che-vpn.wireguard"
+
+    /// What the system asks of another program of Che VPN before it runs it. Nil in the same cases as `sibling`. Not a
+    /// look at the program after its start: what ran before could have left a process with the same open files.
+    package static func launch(_ identifier: String) throws -> LaunchCodeRequirement? {
+        try launch(identifier, team: ownTeam())
+    }
+
+    package static func launch(_ identifier: String, team: String?) throws -> LaunchCodeRequirement? {
+        guard let team, sibling(identifier, team: team) != nil else { return nil }
+        return try .allOf {
+            SigningIdentifier(identifier)
+            TeamIdentifier(team)
+            ValidationCategory.in(.developerID, .development)
+        }
+    }
 
     static func rule(team: String, identifier: String) -> String {
         "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\" and identifier \"\(identifier)\""

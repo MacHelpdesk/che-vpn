@@ -62,7 +62,10 @@ struct Network: Sendable {
     /// The IPv4 addresses of these hosts. Nil when they are not all known in time.
     var addresses: @Sendable ([String]) async -> [String: Set<String>]?
 
-    static let system = Network(read: readSystem, addresses: { await resolve($0) })
+    /// What the network of an interface is known by, or of the one that is used first. Nil when it cannot be told.
+    var identity: @Sendable (String?) -> String? = { _ in nil }
+
+    static let system = Network(read: readSystem, addresses: { await resolve($0) }, identity: readIdentity)
 
     private static func readSystem() -> Surroundings? {
         guard let services = readServices(), let routes = readRoutes() else { return nil }
@@ -175,7 +178,7 @@ struct Network: Sendable {
     }
 
     /// Asking for names can take much longer than a caller waits. A late answer is dropped.
-    private static func resolve(_ hosts: [String]) async -> [String: Set<String>]? {
+    static func resolve(_ hosts: [String], seconds: Int = 5) async -> [String: Set<String>]? {
         await withCheckedContinuation { continuation in
             let answer = Once(continuation)
             DispatchQueue.global().async {
@@ -203,7 +206,7 @@ struct Network: Sendable {
                 }
                 answer.give(all)
             }
-            DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(5)) { answer.give(nil) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(seconds)) { answer.give(nil) }
         }
     }
 }

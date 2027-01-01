@@ -1019,9 +1019,9 @@ The guidance the MCP server sends when a client connects SHALL say what the Exam
 | that a client returns only its own borrows |
 
 ---
-### Requirement: The MCP server lists nineteen tools with a closed set of arguments
+### Requirement: The MCP server lists twenty tools with a closed set of arguments
 
-The MCP server SHALL list exactly the nineteen tools of the Example. Every tool SHALL refuse arguments that are not in its row (`additionalProperties` is false), and a call with any other argument, with a `profile_id` that does not have the form `vpn_` followed by sixteen hexadecimal digits, or with a `borrow_id` that does not have the form `bor_` followed by sixteen hexadecimal digits, SHALL be answered with the error code `invalidArguments`. No tool SHALL have an argument for an address, an account name, a password, a verification code or a program path.
+The MCP server SHALL list exactly the twenty tools of the Example. Every tool SHALL refuse arguments that are not in its row (`additionalProperties` is false), and a call with any other argument, with a `profile_id` that does not have the form `vpn_` followed by sixteen hexadecimal digits, or with a `borrow_id` that does not have the form `bor_` followed by sixteen hexadecimal digits, SHALL be answered with the error code `invalidArguments`. No tool SHALL have an argument for an address, an account name, a password, a verification code or a program path.
 
 #### Scenario: A client lists the tools
 
@@ -1051,6 +1051,7 @@ The MCP server SHALL list exactly the nineteen tools of the Example. Every tool 
 | `vpn_borrow` | `profile_id` | `profile_id` |
 | `vpn_return` | `borrow_id` | `borrow_id` |
 | `vpn_others` | none | none |
+| `vpn_exit` | none | none |
 
 #### Scenario: A call carries an argument the tool does not have
 
@@ -1073,6 +1074,33 @@ The MCP server SHALL list exactly the nineteen tools of the Example. Every tool 
 | `vpn_return` with `borrow_id` = `1` | `invalidArguments` |
 | `vpn_wait` with `profile_id` and `borrow_id` = `1` | `invalidArguments` |
 | `vpn_others` with `profile_id` | `invalidArguments` |
+| `vpn_exit` with `profile_id` | `invalidArguments` |
+
+
+<!-- @trace
+source: idd-113-outward-connection
+updated: 2027-01-02
+code:
+  - wireguard/engine.go
+  - wireguard/go.mod
+  - wireguard/go.sum
+  - wireguard/main.go
+tests:
+  - wireguard/engine_test.go
+-->
+
+
+<!-- @trace
+source: idd-113-outward-connection
+updated: 2027-01-02
+code:
+  - wireguard/engine.go
+  - wireguard/go.mod
+  - wireguard/go.sum
+  - wireguard/main.go
+tests:
+  - wireguard/engine_test.go
+-->
 
 ---
 ### Requirement: The tunnels of other clients can be seen

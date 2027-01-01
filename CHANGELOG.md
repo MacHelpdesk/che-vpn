@@ -2,6 +2,17 @@
 
 這份檔案記錄使用者看得到的行為變更。格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)。
 
+## 未發布
+
+### 新增
+
+- 向外的連線：人在機構的網路裡時，讓這台 Mac 的全部流量從你租的 WireGuard VPN 出去。`che-vpn outward key` 顯示要登記的公鑰，`che-vpn outward add <檔案>` 加入業者給的設定檔，之後照常連線。伺服器沒有回應時流量停住，不會改走原本的網路。還沒有用真的業者測過。(#113)
+- `vpn_exit`（`che-vpn exit`）查對外的流量現在從哪裡出去。`che-vpn network institution` 標記目前的網路是機構的。(#113)
+
+### 變更
+
+- 從原始碼建置需要 Go。發布檔裡多一個程式 `che-vpn-wireguard`。(#113)
+
 ## 0.9.0（2027-01-01）
 
 ### 變更
