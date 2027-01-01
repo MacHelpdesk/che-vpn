@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import LightweightCodeRequirements
 import LocalChannel
 import NativePulse
 import Security
@@ -116,18 +117,21 @@ enum Engine {
         guard let program = Tunnel.helper?.deletingLastPathComponent().appendingPathComponent(name) else {
             throw Failure.helperUnavailable
         }
-        return try start(program, settings, device, rule: CodeRule.sibling(CodeRule.engine))
+        // As with the background service: a build without the signature of a developer does not connect.
+        guard let requirement = try? CodeRule.launch(CodeRule.engine) else { throw Failure.helperUnavailable }
+        return try start(program, settings, device, requirement: requirement)
     }
 
-    /// Starts the program and gives it the settings and the interface. With a rule, only when the program that runs is the
-    /// one of the rule: the private key is among the settings.
-    static func start(_ program: URL, _ settings: EngineSettings, _ device: Int32, rule: String?) throws -> EngineLink {
+    /// Starts the program and gives it the settings and the interface. The private key is among the settings, so the system
+    /// ends a program that does not meet the requirement before it runs. Only a test has none.
+    static func start(_ program: URL, _ settings: EngineSettings, _ device: Int32, requirement: LaunchCodeRequirement?) throws -> EngineLink {
         var ends: [Int32] = [-1, -1]
         guard cv_pair(&ends) == 0 else { throw Failure.helperUnavailable }
         let (channel, theirs) = (ends[0], FileHandle(fileDescriptor: ends[1], closeOnDealloc: true))
         let process = Process()
         process.executableURL = program
         process.arguments = []
+        process.launchRequirement = requirement
         process.environment = [:]
         process.currentDirectoryURL = URL(fileURLWithPath: "/", isDirectory: true)
         process.standardInput = theirs
@@ -137,9 +141,6 @@ enum Engine {
             try process.run()
             // Kept open here, the end of the program would not be noticed.
             try theirs.close()
-            guard rule.map({ CodeRule.isRunning(process.processIdentifier, $0) }) ?? true else {
-                throw Failure.helperUnavailable
-            }
             let text = try JSONEncoder().encode(settings)
             guard text.withUnsafeBytes({ cv_send_frame(channel, $0.baseAddress, $0.count) }) == 0,
                 cv_pass_interface(channel, device) == 0

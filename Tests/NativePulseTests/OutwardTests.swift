@@ -100,7 +100,10 @@ private func cover(_ prefixes: [String], _ address: UInt32) -> Bool {
     silent.dns = []
     var lost = plan
     lost.peer = nil
-    for wrong in [part, hole, silent, lost] { #expect(throws: PulseError.configuration) { try wrong.validate() } }
+    // The server is reached past the tunnel, and so would be every question to it.
+    var open = plan
+    open.dns = [0xc633_6435, 0xc000_0207]
+    for wrong in [part, hole, silent, lost, open] { #expect(throws: PulseError.configuration) { try wrong.validate() } }
     #expect(throws: PulseError.configuration) {
         try TunnelPlan(outwardAddress: 0x7f00_0001, dns: [0xc633_6435], mtu: 1420, server: 0xc000_0207)
     }

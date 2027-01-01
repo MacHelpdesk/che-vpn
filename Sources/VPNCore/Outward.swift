@@ -18,7 +18,7 @@ package enum OutwardFlaw: Error, CaseIterable {
         case .presharedKey: "檔案用了預先共用的金鑰（PresharedKey），這個版本不支援。"
         case .otherKey: "檔案裡的私鑰不是這台 Mac 的。請用 che-vpn outward key 顯示的公鑰向業者登記，再下載設定檔。"
         case .address: "[Interface] 要有一個 IPv4 的 Address。"
-        case .dns: "DNS 要有一到八個 IPv4 位址，而且不能是主機名稱。沒有 DNS 的話，查詢會從原本的網路出去。"
+        case .dns: "DNS 要有一到八個 IPv4 位址，而且不能是主機名稱，也不能是伺服器自己的位址。否則查詢會從原本的網路出去。"
         case .mtu: "MTU 要是 576 到 9000 的整數。"
         case .publicKey: "[Peer] 的 PublicKey 不是 WireGuard 的公鑰。"
         case .allowedIPs: "AllowedIPs 要包含 0.0.0.0/0。只涵蓋部分位址的設定檔，其餘流量仍會從原本的網路出去。"
@@ -137,6 +137,9 @@ package struct Outward: Codable, Equatable, Sendable {
         guard let server = found["endpoint"], server.wholeMatch(of: /[A-Za-z0-9.-]+:[0-9]{1,5}/) != nil else {
             throw OutwardFlaw.server
         }
+        // The server is reached past the tunnel. One with a name is looked at again when it connects.
+        let host = number(String(server.prefix { $0 != ":" }))
+        guard host == nil || !servers.contains(where: { number($0) == host }) else { throw OutwardFlaw.dns }
         return (server, Outward(publicKey: publicKey, address: addresses[0], dns: servers, mtu: mtu))
     }
 }

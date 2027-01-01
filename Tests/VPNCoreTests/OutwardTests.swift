@@ -108,6 +108,7 @@ private func with(_ old: String, _ new: String) -> Data {
         (wireGuardFile { $0 + "PresharedKey = \(server.open)\n" }, .presharedKey),
         (with("DNS = 198.51.100.53", ""), .dns), (with("198.51.100.53", "2001:db8::53"), .dns),
         (with("198.51.100.53", "198.51.100.53, dns.example.org"), .dns), (with("198.51.100.53", "127.0.0.1"), .dns),
+        (wireGuardFile { $0.replacingOccurrences(of: "vpn.example.org", with: "192.0.2.7").replacingOccurrences(of: "198.51.100.53", with: "198.51.100.53, 192.0.2.7") }, .dns),
         (with("= 0.0.0.0/0", "= 198.51.100.0/24"), .allowedIPs), (with("AllowedIPs = 0.0.0.0/0", ""), .allowedIPs),
         (with("vpn.example.org", "[2001:db8::1]"), .server), (with("vpn.example.org:51820", "vpn.example.org"), .server),
         (with("51820", "0"), .server), (with("Endpoint = vpn.example.org:51820", ""), .server),

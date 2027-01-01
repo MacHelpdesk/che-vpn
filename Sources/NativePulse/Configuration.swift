@@ -141,7 +141,9 @@ package struct TunnelPlan: Codable, Equatable, Sendable {
             limited != true || (!include.isEmpty && dns.isEmpty && domains.isEmpty),
             // Anything else would leave a way past the tunnel.
             outward != true
-                || (include.isEmpty && exclude.isEmpty && limited != true && !dns.isEmpty && peer?.unicast == true),
+                || (include.isEmpty && exclude.isEmpty && limited != true && !dns.isEmpty && peer?.unicast == true
+                    // The server is reached past the tunnel: questions to it would be readable there.
+                    && !dns.contains { $0 == peer }),
             (include + exclude).allSatisfy({ $0.start <= $0.end }),
             domains.allSatisfy({ domain in
                 !domain.isEmpty && domain.utf8.count <= 253

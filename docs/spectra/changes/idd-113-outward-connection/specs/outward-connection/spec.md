@@ -42,6 +42,7 @@ The **server** is the one peer of the WireGuard file. The **engine** is the prog
 | a pre-shared key |
 | no DNS server, or only one with IPv6 |
 | a DNS entry that is a name |
+| a DNS entry that is the address of the server |
 | `AllowedIPs` without `0.0.0.0/0` |
 | a server with an IPv6 address, or without a port |
 | a public key that is not 32 bytes in base64 |
@@ -53,7 +54,7 @@ The **server** is the one peer of the WireGuard file. The **engine** is the prog
 ---
 ### Requirement: The private key stays in the keychain of this Mac
 
-`che-vpn outward key` SHALL print the public key of this Mac, for the person to register with a provider, and nothing else. The sign-in program SHALL make the pair when there is none, SHALL keep the private key in the login keychain under the service `org.psychquant.che-vpn.outward`, and SHALL use the same pair for every outward connection. The private key SHALL be given to the engine only, over the channel made for that connection, and never in an argument, the environment, a file or a log. When the keychain does not give the key, no new pair SHALL be made.
+`che-vpn outward key` SHALL print the public key of this Mac, for the person to register with a provider, and nothing else. The sign-in program SHALL make the pair when there is none, SHALL keep the private key in the login keychain under the service `org.psychquant.che-vpn.outward`, and SHALL use the same pair for every outward connection. The private key SHALL be given to the engine only, over the channel made for that connection, and never in an argument, the environment, a file or a log. The system SHALL be told at the start of the engine to run only the program that is signed under the name of the engine by the same developer as the sign-in program; a build without the signature of a developer SHALL start none. When the keychain does not give the key, no new pair SHALL be made.
 
 #### Scenario: The public key is asked for
 

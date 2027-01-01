@@ -2,6 +2,7 @@ import AppKit
 import CryptoKit
 import Darwin
 import Foundation
+import LightweightCodeRequirements
 import LocalChannel
 import Testing
 import os
@@ -319,20 +320,44 @@ private let engineProgram = Bundle(for: ThisBuild.self).bundleURL.deletingLastPa
     .appendingPathComponent("che-vpn-wireguard")
 
 /// The settings arrive at the real program, which refuses what is no interface, and its end is noticed.
-@Test(.enabled(if: FileManager.default.isExecutableFile(atPath: engineProgram.path), "make builds it"))
+@Test(.enabled(if: FileManager.default.isExecutableFile(atPath: engineProgram.path), "make test builds it"))
 func theEngineIsStartedOverItsChannel() async throws {
     let settings = EngineSettings(
         privateKey: Data(repeating: 1, count: 32).base64EncodedString(), publicKey: try open(2), server: "192.0.2.7:51820")
     let device = socket(AF_UNIX, SOCK_DGRAM, 0)
     defer { close(device) }
-    let link = try Engine.start(engineProgram, settings, device, rule: nil)
+    let link = try Engine.start(engineProgram, settings, device, requirement: nil)
     for await report in link.reports { Issue.record("\(report)") }
     link.stop()
-    // It is not the program the rule asks for, so it gets nothing.
+    // This build has no signature of a developer, so nothing could tell the engine from another program.
+    #expect(throws: Failure.helperUnavailable) { try Engine.start(settings, device) }
     #expect(throws: Failure.helperUnavailable) {
-        try Engine.start(engineProgram, settings, device, rule: "identifier \"org.example.other\"")
+        try Engine.start(URL(fileURLWithPath: "/nowhere/che-vpn-wireguard"), settings, device, requirement: nil)
     }
-    #expect(throws: Failure.helperUnavailable) {
-        try Engine.start(URL(fileURLWithPath: "/nowhere/che-vpn-wireguard"), settings, device, rule: nil)
-    }
+}
+
+/// A program in the place of the engine is stopped by the system before it does anything. One that started first and
+/// became the engine later could have left a process behind that reads the private key.
+@Test(arguments: [("com.apple.sh", true), ("com.apple.other", false)])
+func onlyTheProgramOfTheRequirementIsStarted(identifier: String, starts: Bool) async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("che-vpn-engine-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let mark = folder.appendingPathComponent("ran")
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = ["-c", ": > \"$0\"", mark.path]
+    process.launchRequirement = try .allOf { SigningIdentifier(identifier); ValidationCategory(.platform) }
+    try? process.run()
+    process.waitUntilExit()
+    #expect(FileManager.default.fileExists(atPath: mark.path) == starts)
+}
+
+/// The engine is the one of the same developer. Without a developer there is no requirement, and nothing is started.
+@Test func theEngineIsTheOneOfTheSameDeveloper() throws {
+    #expect(try CodeRule.launch(CodeRule.engine, team: nil) == nil)
+    #expect(try CodeRule.launch(CodeRule.engine, team: "no team") == nil)
+    let asked = try #require(try CodeRule.launch(CodeRule.engine, team: "ABCDE12345"))
+    let text = String(decoding: try PropertyListEncoder().encode(asked), as: UTF8.self)
+    #expect(text.contains(CodeRule.engine) && text.contains("ABCDE12345"), "\(text)")
 }

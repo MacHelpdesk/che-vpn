@@ -1,4 +1,5 @@
 import Foundation
+import LightweightCodeRequirements
 import Security
 
 /// What the sign-in program asks the background service for, over XPC. There is nothing else to ask for.
@@ -23,15 +24,19 @@ package enum CodeRule {
     package static let tunnel = "org.psychquant.che-vpn.tunnel"
     package static let engine = "org.psychquant.che-vpn.wireguard"
 
-    /// Whether the program that runs under this number satisfies the rule. Not the file: another one can be put there.
-    package static func isRunning(_ process: pid_t, _ rule: String) -> Bool {
-        var code: SecCode?
-        var requirement: SecRequirement?
-        guard
-            SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: process] as CFDictionary, [], &code) == errSecSuccess,
-            let code, SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess, let requirement
-        else { return false }
-        return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
+    /// What the system asks of another program of Che VPN before it runs it. Nil in the same cases as `sibling`. Not a
+    /// look at the program after its start: what ran before could have left a process with the same open files.
+    package static func launch(_ identifier: String) throws -> LaunchCodeRequirement? {
+        try launch(identifier, team: ownTeam())
+    }
+
+    package static func launch(_ identifier: String, team: String?) throws -> LaunchCodeRequirement? {
+        guard let team, sibling(identifier, team: team) != nil else { return nil }
+        return try .allOf {
+            SigningIdentifier(identifier)
+            TeamIdentifier(team)
+            ValidationCategory.in(.developerID, .development)
+        }
     }
 
     static func rule(team: String, identifier: String) -> String {
