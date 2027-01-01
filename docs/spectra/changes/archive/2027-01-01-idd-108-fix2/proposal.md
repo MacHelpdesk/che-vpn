@@ -12,11 +12,11 @@ The check in the installation was written as a smaller copy of the one in the la
 
 ## Non-Goals
 
-- A check of the way to the folder, which the launcher makes.
+- A check of the way to the folder, and of whether its disk keeps owners. The launcher makes both before each start.
 
 ## Success Criteria
 
-- `make install` refuses each folder that the launcher refuses.
+- `make install` refuses a folder for the same owner, permissions and access rules as the launcher.
 
 ## Impact
 
