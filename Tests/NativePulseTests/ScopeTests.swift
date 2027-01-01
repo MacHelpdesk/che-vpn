@@ -102,7 +102,7 @@ private final class ScopedLink: LinkBackend {
     var routes = [String]()
     var servers = 0
     func address(_ plan: TunnelPlan) throws {}
-    func add(_ prefix: String) throws -> Bool {
+    func add(_ prefix: String) throws -> Bool? {
         routes.append(prefix)
         return true
     }
@@ -140,7 +140,7 @@ private final class Shared: LinkBackend {
     var added = [String]()
     init(held: Set<String>) { self.held = held }
     func address(_ plan: TunnelPlan) throws {}
-    func add(_ prefix: String) throws -> Bool {
+    func add(_ prefix: String) throws -> Bool? {
         if held.contains(prefix) { return false }
         added.append(prefix)
         return true

@@ -149,15 +149,20 @@ int cv_owns_ipv4(const char *name, uint32_t address) {
     return found;
 }
 
-// The bytes of an IPv4 address in the table. A mask is cut short after its last byte that is not zero.
-static uint32_t table_address(const unsigned char *at) {
-    uint32_t value = 0;
-    for (int i = 0; i < 4; i++) value = value << 8 | (4 + i < at[0] ? at[4 + i] : 0);
-    return value;
+// Whether an address or a mask in the table has these bytes. Both are cut short after the last byte that is not zero.
+static int table_has(const unsigned char *at, int family, const unsigned char *wanted) {
+    const int start = family == AF_INET ? 4 : 8, width = family == AF_INET ? 4 : 16;
+    for (int i = 0; i < width; i++) {
+        if ((at && start + i < at[0] ? at[start + i] : 0) != wanted[i]) return 0;
+    }
+    return 1;
 }
 
-static int find_route(const char *table, size_t size, uint32_t network, int prefix, unsigned index) {
-    const uint32_t wanted = prefix ? ~(uint32_t)0 << (32 - prefix) : 0;
+static int find_route(const char *table, size_t size, int family, const unsigned char *network, int prefix,
+                      unsigned index) {
+    const int bits = family == AF_INET ? 32 : 128;
+    unsigned char mask[16] = {0};
+    for (int i = 0; i < prefix; i++) mask[i / 8] |= 0x80 >> i % 8;
     for (size_t at = 0; at < size;) {
         struct rt_msghdr head;
         if (size - at < sizeof head) return -1;
@@ -174,17 +179,17 @@ static int find_route(const char *table, size_t size, uint32_t network, int pref
             parts[kind] = next;
             next += *next ? (*next + 3) & ~3 : 4;
         }
-        if (parts[0][0] < 2 || parts[0][1] != AF_INET || table_address(parts[0]) != network) continue;
-        uint32_t mask = head.rtm_flags & RTF_HOST ? ~(uint32_t)0 : parts[2] ? table_address(parts[2]) : 0;
-        if (mask == wanted) return 1;
+        if (parts[0][0] < 2 || parts[0][1] != family || !table_has(parts[0], family, network)) continue;
+        if (head.rtm_flags & RTF_HOST ? prefix == bits : table_has(parts[2], family, mask)) return 1;
     }
     return 0;
 }
 
-int cv_has_route(uint32_t network, int prefix, const char *name) {
+int cv_has_route(int family, const unsigned char *network, int prefix, const char *name) {
     unsigned index = name ? if_nametoindex(name) : 0;
-    if (!index || prefix < 0 || prefix > 32) return -1;
-    int query[] = {CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_DUMP, 0};
+    if (!index || (family != AF_INET && family != AF_INET6)) return -1;
+    if (!network || prefix < 0 || prefix > (family == AF_INET ? 32 : 128)) return -1;
+    int query[] = {CTL_NET, PF_ROUTE, 0, family, NET_RT_DUMP, 0};
     // The table can grow between the two calls.
     for (int attempt = 0; attempt < 4; attempt++) {
         size_t size = 0;
@@ -194,7 +199,7 @@ int cv_has_route(uint32_t network, int prefix, const char *name) {
         if (!table) return -1;
         int failed = sysctl(query, 6, table, &size, NULL, 0);
         int reason = errno;
-        int found = failed ? -1 : find_route(table, size, network, prefix, index);
+        int found = failed ? -1 : find_route(table, size, family, network, prefix, index);
         free(table);
         if (!failed) return found;
         if (reason != ENOMEM) return -1;

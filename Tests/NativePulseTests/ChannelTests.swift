@@ -80,7 +80,7 @@ private final class ThisBuild {}
             try String(contentsOf: files[2], encoding: .utf8)
         )
     }
-    #expect(try run(tunnel.path, ["--check"]) == (0, "che-vpn/5\n", ""))
+    #expect(try run(tunnel.path, ["--check"]) == (0, "che-vpn/6\n", ""))
     #expect(try run(tunnel.path, ["--version"]).1.wholeMatch(of: /che-vpn-tunnel [0-9]+\.[0-9]+\.[0-9]+\n/) != nil)
     let invalid = try run(tunnel.path, ["0", "0", "/tmp/no"])
     #expect(invalid.0 != 0 && invalid.1.isEmpty)

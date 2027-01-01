@@ -41,7 +41,7 @@ private final class Helper: @unchecked Sendable {
         let helper: Helper
         init(_ helper: Helper) { self.helper = helper }
         func address(_ plan: TunnelPlan) throws { helper.set(plan.address) }
-        func add(_ prefix: String) throws -> Bool {
+        func add(_ prefix: String) throws -> Bool? {
             if helper.held.contains(prefix) { return false }
             helper.note("add " + prefix)
             return true
@@ -316,11 +316,11 @@ private func connect(_ plan: TunnelPlan, scope: [String]?, losses: Int = 0, held
 @Test func onlySettingsOfTheSameFormAreApplied() async throws {
     let applied = try gateway().applied(to: [0xc000_020a...0xc000_020a])
     let given = String(decoding: try JSONEncoder().encode(applied), as: UTF8.self)
-    #expect(given.contains("\"form\":5"))
+    #expect(given.contains("\"form\":6"))
     let whole = try #require(JSONSerialization.jsonObject(with: Data(given.utf8)) as? [String: Any])
     let plan = String(decoding: try JSONSerialization.data(withJSONObject: try #require(whole["plan"])), as: UTF8.self)
     for (settings, taken) in [
-        (given, true), (given.replacingOccurrences(of: "\"form\":5", with: "\"form\":4"), false), (plan, false),
+        (given, true), (given.replacingOccurrences(of: "\"form\":6", with: "\"form\":5"), false), (plan, false),
     ] {
         let helper = Helper()
         let channel = try helper.authorize()
@@ -454,9 +454,9 @@ private final class ThisBuild {}
     // The last four are not in the Example: more than a pipe holds, and programs that do not end, with an answer and
     // without, also when they are asked to.
     for (script, used) in [
-        ("echo che-vpn/5", true), ("echo che-vpn/4", false), ("echo", false), ("yes che-vpn/5", false),
+        ("echo che-vpn/6", true), ("echo che-vpn/5", false), ("echo", false), ("yes che-vpn/6", false),
         ("exec sleep 60", false), ("trap '' TERM; while :; do :; done", false),
-        ("trap '' TERM; echo che-vpn/5; exec >&-; while :; do :; done", false),
+        ("trap '' TERM; echo che-vpn/6; exec >&-; while :; do :; done", false),
     ] {
         try Data("#!/bin/sh\n\(script)\n".utf8).write(to: program)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: program.path)

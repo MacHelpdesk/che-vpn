@@ -205,10 +205,10 @@ What this does not cover: when the sign-in program is ended by force, the tunnel
 
 `che-vpn-wireguard` SHALL take its settings and the interface from the channel that is its standard input, and SHALL end when that channel is closed. It SHALL refuse to run as root, with arguments it does not know, and with settings that are not complete. It SHALL report a change only: that the server answers, or that it does not. The server counts as silent when nothing was received for 20 seconds although more than 400 bytes were sent in that time, or when nothing was received for 180 seconds. It SHALL send a keepalive every 25 seconds. `--version` SHALL print its name and the version of Che VPN.
 
-#### Scenario: Two engines carry traffic between them
+#### Scenario: The engine carries traffic to a server and back
 
-- **WHEN** two engines with stand-ins for the interface are connected on this Mac and a packet is given to one
-- **THEN** the other one gets the packet, and both have reported that the server answers
+- **WHEN** the engine gets its settings and a stand-in for the interface over the channel, the server is one on this Mac, and a packet is given to each side
+- **THEN** each side gets the packet of the other, the engine has reported once that the server answers, and it ends when the channel is closed
 
 #### Scenario: The server falls silent
 

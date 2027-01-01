@@ -187,10 +187,8 @@ enum Tunnel {
 
     /// What keeps a connection from starting. Looked at before anything is asked or shown.
     static func obstacle(_ entry: Endpoint, installed: () -> Bool) -> Failure? {
-        // A connection whose scope cannot be read has nothing to connect to, whatever else is wrong.
-        // Not `try?`: it would give the same nil for a global connection.
-        do { _ = try entry.reach() } catch { return .scopeUnavailable }
-        return installed() ? nil : .helperUnavailable
+        // A connection whose scope or server cannot be read has nothing to connect to, whatever else is wrong.
+        entry.unreadable ?? (installed() ? nil : .helperUnavailable)
     }
 
     static func begin(
@@ -277,7 +275,7 @@ enum Tunnel {
         return process.terminationReason == .exit ? process.terminationStatus : -1
     }
 
-    private static func configure(_ channel: Int32, plan: AppliedPlan) throws -> Int32 {
+    static func configure(_ channel: Int32, plan: AppliedPlan) throws -> Int32 {
         var timeout = timeval(tv_sec: Int(NetworkControl.patience.components.seconds), tv_usec: 0)
         guard setsockopt(channel, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0
         else {
@@ -292,7 +290,7 @@ enum Tunnel {
         return device
     }
 
-    private static func shutdownLink(_ channel: Int32, device: Int32) -> Bool {
+    static func shutdownLink(_ channel: Int32, device: Int32) -> Bool {
         close(device)
         return NetworkControl.finish(channel)
     }

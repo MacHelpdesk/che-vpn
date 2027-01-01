@@ -14,6 +14,9 @@ extension VPNError {
         case .invalidName: "這個名稱無法使用。" + ProfileName.rules
         case .invalidScope: "這個範圍無法使用，設定沒有變動。" + Scope.rules
         case .unreadableScope: "這組連線的範圍設定讀不出來，因此不會連線。請重新設定範圍，或設回 global。"
+        case .notApplicable: "這組是向外的連線，沒有登入頁、閘道或範圍，這個操作不適用。設定沒有變動。"
+        case .unreadableFile: "無法打開這個檔案。請確認路徑與權限。"
+        case .noNetwork: "目前沒有可以辨認的網路：可能沒有連上網路、正由別的 VPN 用戶端帶走，或網路沒有可以辨認的路由器。"
         case .borrowLimit: "這次連線已有 \(Loan.limit) 筆沒有歸還的借用，不再增加。沒有新增借用，連線不變。"
         }
     }
@@ -105,6 +108,9 @@ extension Failure {
         case .sessionEnded: "閘道結束了這次連線。請重新連線並登入。"
         case .scopeUnavailable: "這組連線只讓本人指定的位址走 VPN，但其中沒有任何位址能走這條 VPN（閘道沒有提供、排除了，或就是閘道自己的位址），或範圍設定讀不出來。所以沒有連線。請本人在終端機用 che-vpn scope <識別碼> 查看或修改。"
         case .settingsChanged: "恢復連線時，閘道給的網路設定（路由、DNS 等）和原本不同，所以沒有套用，連線已結束。請重新連線並登入。"
+        case .noHandshake: "伺服器在 20 秒內沒有回應，所以沒有連上，網路設定已還原。請確認這個網路允許向外的 UDP 連線、che-vpn outward key 顯示的公鑰已向業者登記，而且設定檔仍然有效。"
+        case .outwardUnreadable: "這組向外連線的伺服器設定讀不出來，所以沒有連線。請本人在終端機用 che-vpn outward add 再加入一次同一個設定檔。"
+        case .keyUnavailable: "讀不到這台 Mac 在鑰匙圈裡的 WireGuard 私鑰，所以沒有連線。請確認登入鑰匙圈已解鎖，再用 che-vpn outward key 檢查。"
         case .unrecognized: "這次失敗的原因是另一個版本的 Che VPN 記錄的，目前執行的版本認不得。如果剛升級，請重新啟動 AI 用戶端，讓它改用已安裝的版本；否則請重新連線。"
         }
     }
@@ -138,9 +144,11 @@ struct Reply: Codable, Sendable {
     let others: Others?
     /// What a connection was called before vpn_rename gave it another name or none.
     let previousName: String?
+    /// Which way traffic leaves this Mac, as vpn_exit found it.
+    let exit: Exit?
 
     private enum CodingKeys: String, CodingKey {
-        case code, message, profiles, error, check, preference, others
+        case code, message, profiles, error, check, preference, others, exit
         case borrow = "borrow_id"
         case protocolMode = "protocol"
         case previousName = "previous_name"
@@ -149,7 +157,7 @@ struct Reply: Codable, Sendable {
     init(
         _ code: String, _ message: String, _ profiles: [Status] = [], error: Bool = false,
         check: CheckReport? = nil, preference: String? = nil, protocolMode: String? = nil,
-        borrow: String? = nil, others: Others? = nil, previousName: String? = nil
+        borrow: String? = nil, others: Others? = nil, previousName: String? = nil, exit: Exit? = nil
     ) {
         self.code = code
         self.message = message
@@ -161,6 +169,7 @@ struct Reply: Codable, Sendable {
         self.borrow = borrow
         self.others = others
         self.previousName = previousName
+        self.exit = exit
     }
 
     func result() -> CallTool.Result {
@@ -195,12 +204,13 @@ enum Operation: String, CaseIterable {
     case borrow = "vpn_borrow"
     case giveBack = "vpn_return"
     case others = "vpn_others"
+    case exit = "vpn_exit"
 
     var summary: String {
         switch self {
         case .keychainStatus: "只確認指定連線在 che-keychain 的帳密是否已儲存。工具不會取得內容。"
         case .keychainSetup: "僅在本人要求儲存帳密時呼叫。由已簽章的 che-keychain 開啟本機視窗。請勿把帳密或驗證碼傳給 AI。已儲存時不覆寫。"
-        case .list: "列出本機已設定的 VPN 識別碼、順序和狀態；本人替連線取了名稱時一併列出。只管理 che-vpn 的連線。"
+        case .list: "列出本機已設定的 VPN 識別碼、順序和狀態；本人替連線取了名稱時一併列出。direction 是 outward 的是向外的連線：把這台 Mac 的所有流量帶到本人的 VPN 業者，不是連進機構；沒有這個欄位的是連進機構的。只管理 che-vpn 的連線。"
         case .check: "僅依本人要求，對已設定為 Pulse 的連線檢查一次協定版本交握。不開啟登入、不建立通道。通過只代表能進入下一階段。"
         case .status: "查詢指定 VPN 的最新狀態。登入中請提醒本人在 che-vpn 視窗完成驗證。"
         case .connect: "依使用者要求啟動指定的 VPN。已連線時不會重複登入。AI 工具要求的連線，會先請本人在這台 Mac 按「允許這次連線」。"
@@ -217,6 +227,7 @@ enum Operation: String, CaseIterable {
         case .borrow: "某個步驟需要指定的 VPN 時借用它，回覆的 borrow_id 用完要交給 vpn_return。已連上時只記一筆借用；沒連上時會開啟登入視窗，由本人登入。不等登入就回覆：borrow_pending 時用 vpn_wait 帶 borrow_id 等 connected。回覆沒有 borrow_id 就是沒有借到。"
         case .giveBack: "歸還一筆借用。只歸還自己借的，借用之後的步驟成功或失敗都要歸還。這是最後一筆、而且這次連線是為借用而開的，才會中斷；本人自己開的連線不會因此中斷。"
         case .others: "查這台 Mac 上有沒有別的 VPN 用戶端的通道（present）、是不是所有流量都走它（full_tunnel），以及它連的是哪幾組已設定的入口（leads_to；沒有這個欄位表示不知道）。只讀取，不開、不關任何用戶端。network_unknown 表示量不到，不代表沒有。"
+        case .exit: "查這台 Mac 連到公開網站的流量現在從哪裡出去，結果在 exit：outward_vpn（向外的連線）、held（向外的連線的伺服器沒有回應，流量停住）、institution_vpn（機構的 VPN）、other_vpn（別的用戶端）、institution_network（本人標記為機構的網路）、unmarked_network（沒有標記的網路，不代表不是機構的）、mixed（走不同的路）或 unknown（看不出來）。只看路由與連線狀態，不送出任何資料。要避免從機構的網路大量存取網站時，先用它確認。"
         }
     }
 
@@ -227,7 +238,7 @@ enum Operation: String, CaseIterable {
                 "type": "string", "pattern": "^bor_[a-f0-9]{16}$",
                 "description": "vpn_borrow 回覆的 borrow_id。",
             ]
-        } else if ![.list, .add, .others].contains(self) {
+        } else if !takesNothing {
             props["profile_id"] = [
                 "type": "string", "pattern": "^vpn_[a-f0-9]{16}$",
                 "description": "vpn_list 回傳的 id，不接受網址、帳密或編號。",
@@ -236,7 +247,7 @@ enum Operation: String, CaseIterable {
         if self == .protocolMode {
             props["mode"] = [
                 "type": "string", "enum": ["auto", "pulse"],
-                "description": "要改用的通道協定。省略時只查詢，不變更。",
+                "description": "要改用的通道協定。省略時只查詢，不變更。向外的連線固定是 wireguard，不能改。",
             ]
         }
         if self == .rename {
@@ -270,9 +281,11 @@ enum Operation: String, CaseIterable {
                 idempotentHint: hints.idempotent, openWorldHint: hints.openWorld))
     }
 
+    var takesNothing: Bool { [.list, .add, .others, .exit].contains(self) }
+
     private var required: [String] {
         switch self {
-        case .list, .add, .others: []
+        case _ where takesNothing: []
         case .rename: ["profile_id", "name"]
         case .giveBack: ["borrow_id"]
         default: ["profile_id"]
@@ -282,7 +295,7 @@ enum Operation: String, CaseIterable {
     /// What each tool tells a client about itself. Written out per tool: no rule fits all of them.
     var hints: (readOnly: Bool, destructive: Bool, idempotent: Bool, openWorld: Bool) {
         switch self {
-        case .list, .status, .wait, .keychainStatus, .preference: (true, false, true, false)
+        case .list, .status, .wait, .keychainStatus, .preference, .exit: (true, false, true, false)
         // It can ask for the address of an entry.
         case .others: (true, false, true, true)
         // Also those that replace what the person chose: only what adds something is not destructive.
@@ -365,6 +378,10 @@ struct API: Sendable {
             let message = others.present ? "有別的 VPN 用戶端的通道，\(amount)；\(place)。" : "沒有看到別的 VPN 用戶端的通道。"
             return Reply("others", message, others: others)
         }
+        if op == .exit {
+            guard args.isEmpty else { throw VPNError.invalidArguments }
+            return try exit()
+        }
         if op == .giveBack {
             guard args.count == 1, case .string(let borrow)? = args["borrow_id"], Loan.isIdentifier(borrow) else {
                 return Reply(VPNError.invalidArguments.rawValue, "請給 vpn_borrow 回覆的 borrow_id，不要帶其他參數。", error: true)
@@ -424,7 +441,7 @@ struct API: Sendable {
         if op == .protocolMode {
             guard Set(args.keys).isSubset(of: ["profile_id", "mode"]) else { throw VPNError.invalidArguments }
             guard let raw = args["mode"] else { return try manage(op, id: id, mode: nil) }
-            guard case .string(let name) = raw, let mode = VPNProtocol(rawValue: name) else {
+            guard case .string(let name) = raw, let mode = VPNProtocol(rawValue: name), mode != .wireguard else {
                 throw VPNError.invalidArguments
             }
             return try manage(op, id: id, mode: mode)
@@ -467,6 +484,9 @@ struct API: Sendable {
             }
             let latest = try store.status(id)
             if latest.state == .failed { return report(latest, asError: true) }
+            if latest.direction == .outward {
+                return Reply("requested", "已要求連線。不是本人在終端機要求的，要本人先在 Che VPN 視窗按「允許這次連線」。再用 vpn_status 確認。", [latest])
+            }
             return Reply("requested", "已要求開啟登入視窗。請在本機完成網站要求的驗證，再用 vpn_status 確認。", [latest])
         }
         let status = receipt.status
@@ -605,7 +625,10 @@ struct API: Sendable {
                 ? report(status, asError: true) : Reply("cancelled", "這次連線已經取消，沒有借到。", [status])
         }
         return Reply(
-            "borrow_pending", "已借用，並要求開啟登入視窗。請本人在本機完成登入，再用 vpn_wait 帶這個 borrow_id 等 connected。不管有沒有連上，用完都要用 vpn_return 歸還。",
+            "borrow_pending",
+            (status.direction == .outward
+                ? "已借用，並要求連線。請本人在 Che VPN 視窗按「允許這次連線」，再用" : "已借用，並要求開啟登入視窗。請本人在本機完成登入，再用")
+                + " vpn_wait 帶這個 borrow_id 等 connected。不管有沒有連上，用完都要用 vpn_return 歸還。",
             [status], borrow: borrow)
     }
 
@@ -613,6 +636,7 @@ struct API: Sendable {
         let records = try store.read()
         guard let slot = records.endpoints.firstIndex(where: { $0.id == id }) else { throw VPNError.notFound }
         let entry = records.endpoints[slot]
+        try entry.needsGateway()
         let lock = try Lease(store.directory.appendingPathComponent("keychain.lock"), wait: false)
         defer { lock.release() }
         let state = await Task.detached {
@@ -637,7 +661,7 @@ struct API: Sendable {
         let (entry, lease) = try store.reserveCheck(id)
         defer { lease.release() }
         guard entry.transport == .pulse else {
-            return Reply("not_applicable", "這組設定使用自動模式，未發出 Pulse 檢查。")
+            return Reply("not_applicable", entry.leadsOutward ? "這組是向外的連線，沒有 Pulse 閘道，未發出檢查。" : "這組設定使用自動模式，未發出 Pulse 檢查。")
         }
         var failure: Failure?
         do {
@@ -678,6 +702,10 @@ struct API: Sendable {
             case .connecting where item.phase == .systemApproval: "請本人在這台 Mac 的 Che VPN 視窗允許這次連線；第一次使用時，還要在系統設定允許 Che VPN 一次。"
             case .connecting where item.phase == .tunnel: "正在建立 VPN 通道，尚未確認連線。"
             case .authenticationRequired where item.phase == .consent: "請本人在 Che VPN 選擇是否記住這組連線的登入狀態。"
+            case .connected where item.direction == .outward: "VPN 通道已建立，這台 Mac 的所有流量都經過它。"
+            case .reconnecting where item.direction == .outward:
+                "VPN 的伺服器沒有回應。流量停在這台 Mac，沒有改走原本的網路；伺服器回應之後會自己恢復。不想等的話，由本人決定要不要中斷。"
+            case .connecting where item.direction == .outward: "正在啟動向外的連線。"
             case .connected: "VPN 通道已建立。"
             case .disconnected: "VPN 已中斷。"
             case .authenticationRequired: "請本人在 che-vpn 視窗完成登入及第二步驗證。請勿在對話中提供帳密或驗證碼。"

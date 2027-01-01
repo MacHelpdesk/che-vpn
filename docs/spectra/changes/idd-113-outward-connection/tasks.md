@@ -1,6 +1,6 @@
 ## 1. The engine
 
-- [ ] 1.1 The engine takes settings and interface over its channel, carries packets between two of its kind, reports `up` and `down`, and refuses wrong starts. Tests in `wireguard/engine_test.go`, run with `go test ./...`: Scenario "Two engines carry traffic between them", Examples "when a server counts as silent" and "starts that are refused". Requirement: The engine carries the traffic with the rights of the person.
+- [x] 1.1 The engine takes settings and interface over its channel, carries packets to a server and back, reports `up` and `down`, and refuses wrong starts. Tests in `wireguard/engine_test.go`, run with `go test ./...`: Scenario "The engine carries traffic to a server and back", Examples "when a server counts as silent" and "starts that are refused". Requirement: The engine carries the traffic with the rights of the person.
 
 ## 2. Settings and identity
 

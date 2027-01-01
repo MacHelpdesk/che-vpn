@@ -5,8 +5,9 @@ import SystemConfiguration
 
 protocol LinkBackend: AnyObject {
     func address(_ plan: TunnelPlan) throws
-    /// False when another interface holds this prefix. That route stays, and is never ours to remove.
-    func add(_ prefix: String) throws -> Bool
+    /// False when another interface holds this prefix. That route stays, and is never ours to remove. Nil when that cannot
+    /// be told.
+    func add(_ prefix: String) throws -> Bool?
     func remove(_ prefix: String)
     func setDNS(_ plan: TunnelPlan) throws
     func removeDNS()
@@ -21,7 +22,7 @@ final class NetworkLease {
 
     func install(_ plan: TunnelPlan) throws {
         guard self.plan == nil else { throw PulseError.configuration }
-        let prefixes = try plan.routePrefixes()
+        let prefixes = try plan.allPrefixes()
         try backend.address(plan)
         try apply(plan, prefixes)
         self.plan = plan
@@ -44,7 +45,7 @@ final class NetworkLease {
         guard let plan, installed.isEmpty, !hasDNS, next.differsOnlyInAddresses(from: plan) else {
             throw PulseError.configuration
         }
-        let prefixes = try next.routePrefixes()
+        let prefixes = try next.allPrefixes()
         if next.address != plan.address { try backend.address(next) }
         self.plan = next
         try apply(next, prefixes)
@@ -53,7 +54,10 @@ final class NetworkLease {
     private func apply(_ plan: TunnelPlan, _ prefixes: [String]) throws {
         do {
             for prefix in prefixes {
-                if try backend.add(prefix) { installed.append(prefix) }
+                let isThere = try backend.add(prefix)
+                if isThere != false { installed.append(prefix) }
+                // What is not led into the tunnel would leave past it, and the person would not know.
+                if plan.outward == true, isThere != true { throw PulseError.configuration }
             }
             // Other interfaces hold every address the person asked for: nothing would go through the tunnel, and the
             // connection would still look like one.
@@ -79,13 +83,15 @@ final class NetworkLease {
 /// `route` ends with success also when the kernel refused, and the kernel deletes a route by its prefix, whatever
 /// interface was named. So the table is asked: a route that another program or the Wi-Fi holds is not taken for ours.
 enum RouteTable {
+    static func isIPv6(_ prefix: String) -> Bool { prefix.contains(":") }
     /// Nil when the table could not be read, or the interface is gone.
     static func has(_ prefix: String, on interface: String) -> Bool? {
         let parts = prefix.split(separator: "/")
-        var network = in_addr()
-        guard parts.count == 2, let length = Int32(parts[1]), inet_pton(AF_INET, String(parts[0]), &network) == 1
-        else { return nil }
-        let found = cv_has_route(UInt32(bigEndian: network.s_addr), length, interface)
+        var network = [UInt8](repeating: 0, count: 16)
+        guard parts.count == 2, let length = Int32(parts[1]) else { return nil }
+        let family = isIPv6(prefix) ? AF_INET6 : AF_INET
+        guard inet_pton(family, String(parts[0]), &network) == 1 else { return nil }
+        let found = cv_has_route(family, network, length, interface)
         return found < 0 ? nil : found == 1
     }
 }
@@ -131,14 +137,16 @@ private final class MacLink: LinkBackend {
         guard cv_owns_ipv4(name, plan.address) == 1 else { throw PulseError.configuration }
     }
 
-    func add(_ prefix: String) throws -> Bool {
-        try invoke("/sbin/route", ["-n", "add", "-net", prefix, "-interface", name])
-        return RouteTable.has(prefix, on: name) != false
+    private func kind(_ prefix: String) -> String { RouteTable.isIPv6(prefix) ? "-inet6" : "-net" }
+
+    func add(_ prefix: String) throws -> Bool? {
+        try invoke("/sbin/route", ["-n", "add", kind(prefix), prefix, "-interface", name])
+        return RouteTable.has(prefix, on: name)
     }
 
     func remove(_ prefix: String) {
         guard RouteTable.has(prefix, on: name) != false else { return }
-        try? invoke("/sbin/route", ["-n", "delete", "-net", prefix, "-interface", name])
+        try? invoke("/sbin/route", ["-n", "delete", kind(prefix), prefix, "-interface", name])
     }
 
     func setDNS(_ plan: TunnelPlan) throws {

@@ -35,7 +35,7 @@ package enum BundleCheck {
         try Tool.run("/usr/bin/codesign", ["--verify", "--strict", cli.path])
 
         let check = try Tool.result(tunnel.path, ["--check"], limit: 8)
-        try need(check.status == 0 && check.text.trimmingCharacters(in: .whitespacesAndNewlines) == "che-vpn/5", "通道程式的版本")
+        try need(check.status == 0 && check.text.trimmingCharacters(in: .whitespacesAndNewlines) == "che-vpn/6", "通道程式的版本")
         let refused = try Tool.result(tunnel.path, ["--prepare-pulse"], limit: 5)
         try need(refused.status == 64 && refused.out.isEmpty && refused.error.isEmpty, "通道程式沒有拒絕空的輸入")
         try need(try Tool.result(tunnel.path, ["--service"], limit: 5).status == 64, "背景服務沒有拒絕一般使用者")

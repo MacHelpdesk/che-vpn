@@ -38,6 +38,7 @@ struct LoginApp {
             exit(1)
         }
         if args == ["--add"] { AddDialog.run() }
+        if args.first == "--outward" { exit(OutwardCommand.run(Array(args.dropFirst()))) }
         if args.first == "--service" {
             guard let text = TunnelService.system.answer(Array(args.dropFirst())) else {
                 FileHandle.standardError.write(Data("沒有取消登記。可能有另一個帳號正在連線，或上一條連線還在結束，請稍後再試。\n".utf8))
@@ -101,6 +102,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private let show: (NSAlert) -> NSApplication.ModalResponse
     private let withdraw: () -> Void
     private let quit: () -> Void
+    private let outward: Tunnel.OutwardParts
 
     init(
         _ worker: Worker, service: TunnelService, installed: @escaping () -> Bool = { Tunnel.check() },
@@ -117,7 +119,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 context: nil, subtype: 0, data1: 0, data2: 0)
             if let wake { NSApp.postEvent(wake, atStart: true) }
         },
-        quit: @escaping () -> Void = { NSApp.terminate(nil) }
+        quit: @escaping () -> Void = { NSApp.terminate(nil) }, outward: Tunnel.OutwardParts = .init()
     ) {
         self.worker = worker
         signIn = SignIn(worker)
@@ -127,6 +129,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         self.show = show
         self.withdraw = withdraw
         self.quit = quit
+        self.outward = outward
         gate = LoginGate(endpoint: worker.entry)
     }
 
@@ -155,6 +158,10 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
                 self?.refresh()
                 try? await Task.sleep(for: .milliseconds(700))
             }
+        }
+        if worker.entry.leadsOutward {
+            if isPermitted(), isServiceAllowed() { beginOutward() }
+            return
         }
         var remember = worker.entry.rememberLogin
         if worker.entry.askOnFirstLogin {
@@ -210,8 +217,11 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         if worker.byPerson { return true }
         let question = NSAlert()
         question.messageText = "要允許這次 VPN 連線嗎？"
+        let (host, port) = worker.entry.server
         question.informativeText =
-            "VPN 入口　\(worker.entry.origin.absoluteString)\n\n這次連線不是你在終端機要求的，可能是 AI 工具。允許之後才會開啟登入頁；網站還記得你，或開了自動登入時，會直接登入並連線。"
+            worker.entry.leadsOutward
+            ? "伺服器　\(host):\(port)\n\n這次連線不是你在終端機要求的，可能是 AI 工具。允許之後，這台 Mac 的所有流量都會經過這個 VPN，直到中斷為止。伺服器沒有回應時網路會暫停，不會改走原本的網路。"
+            : "VPN 入口　\(worker.entry.origin.absoluteString)\n\n這次連線不是你在終端機要求的，可能是 AI 工具。允許之後才會開啟登入頁；網站還記得你，或開了自動登入時，會直接登入並連線。"
         let allow = question.addButton(withTitle: "允許這次連線")
         // It comes up while the person may be typing: a Return meant for something else must not allow it.
         allow.keyEquivalent = ""
@@ -246,6 +256,18 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         service.openSettings()
     }
 
+    /// There is no page and no window: the menu bar shows the connection.
+    private func beginOutward() {
+        signInFinished()
+        NSApp.setActivationPolicy(.accessory)
+        refresh()
+        let (worker, outward) = (worker, outward)
+        Task.detached { [self] in
+            let outcome = await Tunnel.runOutward(worker, outward)
+            await finish(outcome)
+        }
+    }
+
     private func begin(remember: Bool) {
         setup = Task { [weak self] in
             guard let self else { return }
@@ -267,7 +289,7 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private func configureMenu() {
         NSApp.mainMenu = MainMenu.make()
 
-        let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
         menu.addItem(menuStatus)
         menu.addItem(.separator())
@@ -424,17 +446,11 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         if state == .authenticationRequired { signInByItself() }
         guard state != lastState else { return }
         lastState = state
-        let title: String
-        switch state {
-        case .authenticationRequired: title = "等待登入"
-        case .connected:
-            title = "已連線"
+        let title = Self.title(state, outward: worker.entry.leadsOutward)
+        if state == .connected {
             hint.stringValue = "VPN 已連線。你可以從選單列管理連線。"
             window?.orderOut(nil)
             NSApp.setActivationPolicy(.accessory)
-        case .reconnecting: title = "正在重新連線"
-        case .disconnecting: title = "正在中斷連線"
-        default: title = "正在建立連線"
         }
         if connecting {
             location.stringValue = "Che VPN · " + title
@@ -443,9 +459,23 @@ final class LoginController: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
         menuStatus.title = "Che VPN · " + title
         item?.button?.toolTip = menuStatus.title
+        // Nothing gets out, and no program says why: this has to be seen without opening the menu.
+        let held = state == .reconnecting && worker.entry.leadsOutward
+        item?.button?.title = held ? "VPN 沒有回應，網路暫停" : ""
+        item?.button?.imagePosition = held ? .imageLeading : .imageOnly
         item?.button?.image = NSImage(
             systemSymbolName: state == .connected ? "lock.shield.fill" : "lock.shield",
             accessibilityDescription: menuStatus.title)
+    }
+
+    static func title(_ state: VPNState, outward: Bool) -> String {
+        switch state {
+        case .authenticationRequired: "等待登入"
+        case .connected: outward ? "已連線，所有流量經過 VPN" : "已連線"
+        case .reconnecting: outward ? "伺服器沒有回應，網路暫停" : "正在重新連線"
+        case .disconnecting: "正在中斷連線"
+        default: "正在建立連線"
+        }
     }
 
     @objc func stopRequest() {

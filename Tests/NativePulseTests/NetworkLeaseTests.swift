@@ -11,7 +11,7 @@ private final class LocalLink: LinkBackend {
         events.append(value)
     }
     func address(_ plan: TunnelPlan) throws { try action("address " + plan.address.ipv4) }
-    func add(_ prefix: String) throws -> Bool {
+    func add(_ prefix: String) throws -> Bool? {
         try action("add " + prefix)
         return true
     }

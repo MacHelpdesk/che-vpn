@@ -5,6 +5,11 @@ import os
 enum VPNError: String, Error, Sendable {
     case invalidURL, unsafeStorage, invalidStorage, notFound, busy, invalidArguments, unavailable, invalidName
     case invalidScope, unreadableScope
+    /// What was asked for needs a sign-in page or a gateway, and an outward connection has neither.
+    case notApplicable
+    /// There is no network that could be told from others.
+    case noNetwork
+    case unreadableFile
     case borrowLimit = "borrow_limit"
 }
 
@@ -176,6 +181,8 @@ package enum ProfileName {
 
 package enum VPNProtocol: String, Codable, Sendable {
     case auto, pulse
+    /// Of an outward connection, and of no other.
+    case wireguard
 }
 
 package struct Endpoint: Codable, Sendable {
@@ -198,7 +205,9 @@ package struct Endpoint: Codable, Sendable {
     package var scope: Scope?
     /// Where the sign-in window may send the login by itself. Absent when nowhere.
     package var autoLogin: AutoLogin?
-    package var transport: VPNProtocol { selectedProtocol ?? .auto }
+    /// What is kept of the server of an outward connection. Absent for every other one, and when it cannot be read.
+    package var outward: Outward?
+    package var transport: VPNProtocol { leadsOutward ? .wireguard : selectedProtocol ?? .auto }
     package var rememberLogin: Bool { loginPreference == true }
     package var askOnFirstLogin: Bool { loginPreference == nil }
     package let url: URL
@@ -206,7 +215,7 @@ package struct Endpoint: Codable, Sendable {
     package var origin: URL { URL(string: "https://" + url.host! + (url.port.map { ":\($0)" } ?? "") + "/")! }
 
     private enum CodingKeys: String, CodingKey {
-        case key, loginPreference, name, scope, url, autoLogin
+        case key, loginPreference, name, scope, url, autoLogin, outward
         case protocolCode = "selectedProtocol"
     }
 
@@ -220,6 +229,9 @@ package struct Endpoint: Codable, Sendable {
         url = try values.decode(URL.self, forKey: .url)
         name = (try? values.decodeIfPresent(String.self, forKey: .name)) ?? nil
         autoLogin = ((try? values.decodeIfPresent(AutoLogin.self, forKey: .autoLogin)) ?? nil)?.legible()
+        outward = (try? values.decodeIfPresent(Outward.self, forKey: .outward)) ?? nil
+        // With a path it is not what this version writes, and the file could get too large.
+        if url.path != "/" { outward = nil }
         // Any value counts, `null` as well: only a file without the key means global.
         scope = values.contains(.scope) ? try Scope(from: values.superDecoder(forKey: .scope)) : nil
     }
@@ -361,17 +373,24 @@ package struct Store: Sendable {
         else { throw VPNError.unsafeStorage }
     }
 
-    private func load() throws -> Registry {
+    /// Nil when the file is not there. Only a file that nobody else can read, and that is not too large, is read.
+    func contents(of file: URL) throws -> Data? {
         let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-        if fd < 0 && errno == ENOENT { return Registry() }
+        if fd < 0 && errno == ENOENT { return nil }
         guard fd >= 0 else { throw VPNError.unsafeStorage }
         defer { close(fd) }
         var info = stat()
         guard fstat(fd, &info) == 0, Self.isPrivateFile(info) else { throw VPNError.unsafeStorage }
         guard (1...off_t(Self.largest)).contains(info.st_size),
             let data = try? FileHandle(fileDescriptor: fd, closeOnDealloc: false).read(upToCount: Self.largest + 1),
-            data.count == info.st_size,
-            let value = try? JSONDecoder().decode(Registry.self, from: data),
+            data.count == info.st_size
+        else { throw VPNError.invalidStorage }
+        return data
+    }
+
+    private func load() throws -> Registry {
+        guard let data = try contents(of: file) else { return Registry() }
+        guard let value = try? JSONDecoder().decode(Registry.self, from: data),
             value.endpoints.count <= 64, Set(value.endpoints.map(\.id)).count == value.endpoints.count,
             Set(value.endpoints.map(\.url)).count == value.endpoints.count,
             value.session.map({ active in value.endpoints.contains { $0.id == active.id } }) ?? true,
@@ -395,8 +414,10 @@ package struct Store: Sendable {
         return short.count <= largest ? short : try encoder.encode(value.legible())
     }
 
-    private func save(_ value: Registry) throws {
-        let data = try Self.encoded(value)
+    private func save(_ value: Registry) throws { try replace(file, with: Self.encoded(value)) }
+
+    /// The new file takes the place of the old one in one step.
+    func replace(_ file: URL, with data: Data) throws {
         let tmp = directory.appendingPathComponent("state-\(UUID().uuidString).tmp")
         let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw VPNError.unsafeStorage }
@@ -410,11 +431,14 @@ package struct Store: Sendable {
         guard rename(tmp.path, file.path) == 0 else { throw VPNError.unsafeStorage }
     }
 
-    func read() throws -> Registry {
+    /// Runs something while no other process reads or changes the files.
+    func locked<T>(_ operation: () throws -> T) throws -> T {
         try prepare()
         let lock = try Lease(directory.appendingPathComponent("control.lock"))
-        return try withExtendedLifetime(lock) { try load() }
+        return try withExtendedLifetime(lock) { try operation() }
     }
+
+    func read() throws -> Registry { try locked { try load() } }
 
     func update<T>(_ operation: (inout Registry) throws -> T) throws -> T {
         try amend { (try operation(&$0), true) }
@@ -422,9 +446,7 @@ package struct Store: Sendable {
 
     /// `operation` also says whether it changed anything. When it did not, the file is not touched.
     func amend<T>(_ operation: (inout Registry) throws -> (T, Bool)) throws -> T {
-        try prepare()
-        let lock = try Lease(directory.appendingPathComponent("control.lock"))
-        return try withExtendedLifetime(lock) {
+        try locked {
             var value = try load()
             let (result, changed) = try operation(&value)
             if changed { try save(value) }
@@ -474,6 +496,7 @@ package struct Store: Sendable {
             guard let index = value.endpoints.firstIndex(where: { $0.id == id }) else {
                 throw VPNError.notFound
             }
+            try value.endpoints[index].needsGateway()
             let state = try snapshot(value)[index].state
             guard state == .disconnected || state == .failed else { throw VPNError.busy }
             if value.endpoints[index].transport != mode && value.session?.id == id {
@@ -488,6 +511,7 @@ package struct Store: Sendable {
             guard let index = value.endpoints.firstIndex(where: { $0.id == id }) else {
                 throw VPNError.notFound
             }
+            try value.endpoints[index].needsGateway()
             let state = try snapshot(value)[index].state
             guard state == .disconnected || state == .failed else { throw VPNError.busy }
             value.endpoints[index].loginPreference = enabled

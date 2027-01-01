@@ -262,16 +262,29 @@ func TestWrongStartsAreRefused(t *testing.T) {
 		defer end.Close()
 		return run(end)
 	}
-	for _, row := range [][2]string{
-		// Complete, but the interface is none.
-		{"", ""},
-		{"private_key", ""}, {"private_key", "AAAA"}, {"public_key", ""},
-		{"private_key", strings.Repeat("A", 43) + "="},
-		{"server", "vpn.example.org:51820"}, {"server", "192.0.2.7"}, {"server", "[2001:db8::1]:51820"},
-		{"server", "192.0.2.7:51820\nlisten_port=1"},
+	// Complete, but the interface is none.
+	if code, out := given("", ""); code != 1 || out != "" {
+		t.Errorf("no interface: %d %q", code, out)
+	}
+	if code, out := given("private_key", ""); code != 1 || out != "" {
+		t.Errorf("no private key: %d %q", code, out)
+	}
+	good := settings{whole["private_key"], whole["public_key"], whole["server"]}
+	if _, err := good.words(); err != nil {
+		t.Errorf("complete settings are refused: %v", err)
+	}
+	for _, change := range []func(*settings){
+		func(s *settings) { s.PrivateKey = "" }, func(s *settings) { s.PrivateKey = "AAAA" },
+		func(s *settings) { s.PrivateKey = strings.Repeat("A", 43) + "=" }, func(s *settings) { s.PublicKey = "" },
+		func(s *settings) { s.PublicKey += "\nlisten_port=1" }, func(s *settings) { s.Server = "" },
+		func(s *settings) { s.Server = "vpn.example.org:51820" }, func(s *settings) { s.Server = "192.0.2.7" },
+		func(s *settings) { s.Server = "192.0.2.7:0" }, func(s *settings) { s.Server = "[2001:db8::1]:51820" },
+		func(s *settings) { s.Server += "\nlisten_port=1" },
 	} {
-		if code, out := given(row[0], row[1]); code != 1 || out != "" {
-			t.Errorf("%q: %d %q", row, code, out)
+		wrong := good
+		change(&wrong)
+		if words, err := wrong.words(); err == nil {
+			t.Errorf("taken: %q", words)
 		}
 	}
 }

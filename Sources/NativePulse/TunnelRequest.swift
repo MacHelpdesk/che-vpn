@@ -21,6 +21,18 @@ package enum TunnelAnswer: Int, Sendable {
 package enum CodeRule {
     package static let login = "org.psychquant.che-vpn.login"
     package static let tunnel = "org.psychquant.che-vpn.tunnel"
+    package static let engine = "org.psychquant.che-vpn.wireguard"
+
+    /// Whether the program that runs under this number satisfies the rule. Not the file: another one can be put there.
+    package static func isRunning(_ process: pid_t, _ rule: String) -> Bool {
+        var code: SecCode?
+        var requirement: SecRequirement?
+        guard
+            SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: process] as CFDictionary, [], &code) == errSecSuccess,
+            let code, SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess, let requirement
+        else { return false }
+        return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
+    }
 
     static func rule(team: String, identifier: String) -> String {
         "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\" and identifier \"\(identifier)\""
