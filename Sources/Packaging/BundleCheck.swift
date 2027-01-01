@@ -1,4 +1,5 @@
 import Foundation
+import Installing
 
 /// Checks a staged or installed layout without opening the login page.
 package enum BundleCheck {
@@ -8,7 +9,7 @@ package enum BundleCheck {
 
     package static func run(_ root: URL) throws {
         let files = FileManager.default
-        let cli = root.appendingPathComponent("che-vpn")
+        let cli = Layout.command(root)
         let app = Layout.application(root)
         let login = app.appendingPathComponent("Contents/MacOS/che-vpn-login")
         let tunnel = app.appendingPathComponent("Contents/MacOS/che-vpn-tunnel")
@@ -43,10 +44,12 @@ package enum BundleCheck {
             ready.status == 0 && ready.text.trimmingCharacters(in: .whitespacesAndNewlines) == "Che VPN login ready",
             "登入程式無法啟動")
         let version = info["CFBundleShortVersionString"] as? String ?? ""
-        let reported = try Tool.result(cli.path, ["--version"], limit: 8)
-        try need(
-            reported.status == 0 && reported.text.trimmingCharacters(in: .whitespacesAndNewlines) == "che-vpn " + version,
-            "che-vpn 的版本與應用程式不同")
+        for program in [cli, login, tunnel] {
+            let (name, reported) = (program.lastPathComponent, try Tool.result(program.path, ["--version"], limit: 8))
+            try need(
+                reported.status == 0 && reported.text.trimmingCharacters(in: .whitespacesAndNewlines) == name + " " + version,
+                "\(name) 的版本與應用程式不同")
+        }
         try need(try Tool.result(login.path, ["--session", "invalid"], limit: 8).status != 0, "登入程式接受了無效的工作階段")
 
         for program in [cli, login, tunnel] {

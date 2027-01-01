@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import NativePulse
 import VPNCore
+import Version
 import WebKit
 
 @main
@@ -10,6 +11,10 @@ struct LoginApp {
     static func main() {
         guard getuid() != 0, geteuid() == getuid() else { exit(1) }
         let args = Array(CommandLine.arguments.dropFirst())
+        if args == ["--version"] {
+            print("che-vpn-login \(cheVPNVersion)")
+            return
+        }
         if args == ["--check"] {
             guard Tunnel.check() else { exit(1) }
             print("Che VPN login ready")

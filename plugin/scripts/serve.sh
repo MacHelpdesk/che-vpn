@@ -1,10 +1,12 @@
 #!/bin/bash -p
-# Starts Che VPN as an MCP server for Claude Code. Installs the release that belongs to this plugin first when
-# the installed version is missing or older.
+# Starts Che VPN as an MCP server for Claude Code. When the installed version is missing or older, it downloads and
+# checks the release that belongs to this plugin first, and lets that install itself: into /Applications, or where it is
+# already in ~/Applications.
 #
 # Standard input and output belong to the MCP protocol: every message goes to standard error, and no tool reads.
 # What is installed here is later run with administrator rights, so nothing that fails a check is kept or
-# started, and an older installed version is never used instead.
+# started, and an older installed version is not used instead. The one exception is an update that waits because
+# Che VPN is in use: then the installed version serves until the next start.
 # There is no switch to skip a check. The tests load this file and replace single functions.
 #
 # Runs with -p: bash then takes no functions and no start file from the environment. Either could stand in for
@@ -32,21 +34,23 @@ home_path() { # path
     printf '%sx' "${out:-/}"
 }
 PERSON="$(home_path "${HOME:-}")" && PERSON="${PERSON%x}" || PERSON=/
+CLI="$PERSON/.local/bin/che-vpn"
+# Where the application can be, and the program in it. The folder of all accounts comes first.
+SHARED="/Applications"
+APPLICATION="Che VPN.app"
+COMMAND="Contents/Helpers/che-vpn"
+# Where versions before 0.9.0 are: a directory for each, and a link to the one in use.
 BASE="$PERSON/.local/libexec"
 ACTIVE="$BASE/che-vpn"
-CLI="$PERSON/.local/bin/che-vpn"
 DIGITS='[0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
 # The number of the person's account. Asked for once, so that one place can see whether the answer is one.
 ME="$(id -u)" && [[ "$ME" =~ ^[0-9]+$ ]] || ME=""
 WORK=""
 DOWNLOAD=""
-HOLDER=""
 SEEN=()
 REAL=""
 TARGET=""
-MOVED=""
-MADE=""
-WANTED=""
+INSTALLED=""
 
 say() { printf 'che-vpn: %s\n' "$1" >&2; }
 # From here on nothing but the end: whoever stops a program often sends two signals, and one that comes while bash ends
@@ -58,41 +62,12 @@ fail() {
     say "沒有啟動任何版本。也可以手動安裝，但要先有 Swift 工具鏈與 Xcode 命令列工具，見 https://github.com/$REPO#安裝與第一次使用"
     exit 1
 }
-# True when the version that this launcher wanted is in its place and the active one. Asked of the disk, not of a note
-# that the launcher makes for itself: a signal can come between a change and the note about it.
-in_use() { [ -n "$WANTED" ] && [ -d "$WANTED" ] && linked "$ACTIVE" && [ "$TARGET" = "$WANTED" ]; }
 cleanup() {
     # A signal can come before the number of the download is known. It is then the only job there is.
     [ "$DOWNLOAD" != unknown ] || DOWNLOAD="$(jobs -p)"
     [ -z "$DOWNLOAD" ] || kill "$DOWNLOAD" 2>/dev/null
-    if ! in_use; then
-        # Put in place by this launcher and not in use: the link after that failed. Before the lock is given up.
-        # Out of its place in one step: a part of it that stayed would stop the next start.
-        [ -z "$MOVED" ] || mv "$MOVED" "$WORK/failed" 2>/dev/null || rm -rf "$MOVED"
-        # The link of the command that this launcher made, for a version that did not become active.
-        # With mv as well: the lock waits for it, should this launcher be killed meanwhile.
-        if [ -n "$MADE" ] && linked "$CLI" && [ "$TARGET" = "$ACTIVE/che-vpn" ]; then
-            mv "$CLI" "$WORK/command" 2>/dev/null || rm -f "$CLI"
-        fi
-    fi
-    [ "$HOLDER" != unknown ] || HOLDER="$(jobs -p)"
-    if [ -n "$HOLDER" ]; then
-        kill "$HOLDER" 2>/dev/null
-        wait "$HOLDER" 2>/dev/null
-    fi
-    # Also ends what holds the lock for the case that it is not gone yet.
     [ -z "$WORK" ] || rm -rf "$WORK"
-    DOWNLOAD="" MOVED="" MADE="" WANTED="" HOLDER="" WORK=""
-}
-# Left by a launcher that was killed and could not clean up. Its process number is in the name.
-remove_leftovers() {
-    local directory owner
-    for directory in "$BASE"/.che-vpn-download.*; do
-        owner="${directory##*/.che-vpn-download.}"
-        owner="${owner%%.*}"
-        [[ "$owner" =~ ^[0-9]+$ ]] && [ -d "$directory" ] && [ ! -L "$directory" ] || continue
-        kill -0 "$owner" 2>/dev/null || rm -rf "$directory"
-    done
+    DOWNLOAD="" WORK=""
 }
 
 system_version() { sw_vers -productVersion; }
@@ -101,11 +76,11 @@ user_id() { printf '%s' "$ME"; }
 wanted_version() { plutil -extract version raw -o - "$PLUGIN/.claude-plugin/plugin.json" 2>/dev/null; }
 
 # The version of the program at the path, or nothing when it cannot be read.
-program_version() {
-    local out
+program_version() { # path [name]
+    local out name="${2:-che-vpn}"
     [ -x "$1" ] && [ ! -d "$1" ] || return 0
     out="$("$1" --version 2>/dev/null </dev/null 3>&- 5<&-)" || return 0
-    if [[ "$out" =~ ^che-vpn\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
+    if [[ "$out" =~ ^"$name"\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
 }
 
 # True when the first version is lower than the second.
@@ -143,23 +118,23 @@ no_name() { # grep options pattern names
     [ "$count" = 0 ] && [ "$status" -eq 1 ]
 }
 
-# Only the two expected items, and nothing that points elsewhere. The permissions are set here: those in the archive
+# Only the application, and nothing that points elsewhere. The permissions are set here: those in the archive
 # are not covered by any signature, and one of these programs is later run with administrator rights.
 unpack() { # file directory
     local names others programs twice
-    programs="$2/Che VPN.app/Contents/MacOS"
+    programs="$2/$APPLICATION/Contents/MacOS"
     names="$(zipinfo -1 "$1" 2>/dev/null)" || return 1
     no_name -cE '^/|(^|/)\.\.?(/|$)' "$names" || return 1
     # Only the letters of the names of the release: two names that differ elsewhere could be one name on the disk.
-    no_name -cvE '^(che-vpn|Che VPN\.app(/[A-Za-z0-9._+-][A-Za-z0-9 ._+-]*)*/?)$' "$names" || return 1
+    no_name -cvE '^Che VPN\.app(/[A-Za-z0-9._+-][A-Za-z0-9 ._+-]*)*/?$' "$names" || return 1
     # One name for two items: unzip would ask which to keep. The disk may not tell capital letters from small ones.
     twice="$(LC_ALL=C sed 's#/$##' <<<"$names" | LC_ALL=C sort -f | LC_ALL=C uniq -di)" && [ -z "$twice" ] || return 1
     # -N: no access rules either, which a new file can take over from the directory above it.
     unzip -q "$1" -d "$2" >&2 && chmod -R u+rwX "$2" && chmod -R -N "$2" || return 1
     others="$(find "$2" ! -type f ! -type d)" && [ -z "$others" ] || return 1
-    [ -f "$2/che-vpn" ] && [ -f "$programs/che-vpn-login" ] && [ -f "$programs/che-vpn-tunnel" ] || return 1
+    [ -f "$2/$APPLICATION/$COMMAND" ] && [ -f "$programs/che-vpn-login" ] && [ -f "$programs/che-vpn-tunnel" ] || return 1
     find "$2" -type d -exec chmod 755 {} + && find "$2" -type f -exec chmod 644 {} + &&
-        chmod 755 "$2/che-vpn" "$programs/che-vpn-login" "$programs/che-vpn-tunnel"
+        chmod 755 "$2/$APPLICATION/$COMMAND" "$programs/che-vpn-login" "$programs/che-vpn-tunnel"
 }
 
 requirement() { # identifier
@@ -174,15 +149,14 @@ signed_as() { # path identifier
 notarized() { codesign --verify --strict --check-notarization -R '=notarized' "$1" >&2; }
 
 # The three programs carry the Developer ID signature of the publisher, each under its own name, and are notarized.
-verify() { # directory
-    local app="$1/Che VPN.app"
-    signed_as "$1/che-vpn" org.psychquant.che-vpn.cli && signed_as "$app" org.psychquant.che-vpn.login &&
-        signed_as "$app/Contents/MacOS/che-vpn-tunnel" org.psychquant.che-vpn.tunnel &&
-        notarized "$1/che-vpn" && notarized "$app"
+verify() { # application
+    signed_as "$1/$COMMAND" org.psychquant.che-vpn.cli && signed_as "$1" org.psychquant.che-vpn.login &&
+        signed_as "$1/Contents/MacOS/che-vpn-tunnel" org.psychquant.che-vpn.tunnel && notarized "$1" &&
+        notarized "$1/$COMMAND" && notarized "$1/Contents/MacOS/che-vpn-tunnel"
 }
 
-application_version() { # directory
-    plutil -extract CFBundleShortVersionString raw -o - "$1/Che VPN.app/Contents/Info.plist" 2>/dev/null
+application_version() { # application
+    plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null
 }
 
 # True when no access rule (ACL) of the item, or of anything in it, lets someone else change it. Rules that deny are
@@ -233,8 +207,12 @@ private_to_person() { # path [find option...]
 # cannot write it or, as in /tmp, only their own items.
 holds_its_items() { # directory
     local found seen
+    local others=(-perm +022)
     for seen in ${SEEN[@]+"${SEEN[@]}"}; do [ "$seen" != "$1" ] || return 0; done
-    found="$(find "$1" -maxdepth 0 \( \( ! -user "$ME" ! -user 0 \) -o \( -perm +022 ! -perm -1000 \) \))" &&
+    # Administrators can write the Applications folder of all accounts, as macOS sets it up. They can become the system
+    # anyway. Everyone else must not, there as well: 80 is the number of their group.
+    [ "$1" != "$SHARED" ] || others=(-perm +002 -o -perm +020 ! -group 80)
+    found="$(find "$1" -maxdepth 0 \( \( ! -user "$ME" ! -user 0 \) -o \( \( "${others[@]}" \) ! -perm -1000 \) \))" &&
         [ -z "$found" ] && keeps_owners "$1" && no_rule_lets_others_write "$1" -maxdepth 0 && SEEN+=("$1")
 }
 # Walks the path from the root as the system does, through every link on it, and checks each directory that is passed:
@@ -269,32 +247,49 @@ walk() { # absolute path
     REAL="${here:-/}"
 }
 
-# Everything a directory has to pass before it is used. Nothing in it is run before it is known that nobody else can
+# Everything an application has to pass before it is used. Nothing in it is run before it is known that nobody else can
 # change it and that the publisher signed it. Both parts have to be the version asked for: an older part can carry a
 # good signature too.
-accept() { # directory version
+accept() { # application version
     local application
     SEEN=()
-    [ -d "$1" ] && [ ! -L "$1" ] || { say "安裝目錄是連結，或不是目錄。"; return 1; }
+    [ -d "$1" ] && [ ! -L "$1" ] || { say "應用程式是連結，或不是目錄。"; return 1; }
     walk "$1" && private_to_person "$REAL" || { say "裡面有連結，或其他帳號可以改寫。"; return 1; }
     verify "$1" || { say "沒有通過簽章或公證檢查。"; return 1; }
-    [ "$(program_version "$1/che-vpn")" = "$2" ] && application="$(application_version "$1")" &&
-        [ "$application" = "$2" ] || {
+    # All three programs are asked: the signature of the application says who made them, not which version they are, and
+    # one of them later runs with administrator rights. An older one does not know the question and ends.
+    [ "$(program_version "$1/$COMMAND")" = "$2" ] && application="$(application_version "$1")" &&
+        [ "$application" = "$2" ] &&
+        [ "$(program_version "$1/Contents/MacOS/che-vpn-login" che-vpn-login)" = "$2" ] &&
+        [ "$(program_version "$1/Contents/MacOS/che-vpn-tunnel" che-vpn-tunnel)" = "$2" ] || {
         say "內容不是 $2 版。"
         return 1
     }
 }
 
-# The two links of an installation. Each may be missing; anything else in its place belongs to someone else.
-links_are_ours() {
-    if [ -L "$ACTIVE" ]; then
-        # shellcheck disable=SC2053
-        linked "$ACTIVE" && [[ "$TARGET" == "$BASE"/che-vpn-build-$DIGITS$DIGITS$DIGITS$DIGITS ]]
-    else
-        [ ! -e "$ACTIVE" ]
-    fi || fail "$ACTIVE 不是 Che VPN 建立的連結，沒有執行，也沒有覆寫。"
-    if [ -L "$CLI" ]; then linked "$CLI" && [ "$TARGET" = "$ACTIVE/che-vpn" ]; else [ ! -e "$CLI" ]; fi ||
-        fail "$CLI 不是 Che VPN 建立的連結，沒有執行，也沒有覆寫。"
+# The application that the link of the command leads to, in INSTALLED: in one of the two folders, or a version before
+# 0.9.0. Empty when there is no link. Anything else in its place belongs to someone else.
+link_is_ours() {
+    local folder
+    INSTALLED=""
+    if [ ! -L "$CLI" ]; then
+        [ ! -e "$CLI" ] || fail "$CLI 不是 Che VPN 建立的連結，沒有執行，也沒有覆寫。"
+        return 0
+    fi
+    linked "$CLI" || fail "無法讀取 ${CLI}。"
+    for folder in "$SHARED" "$PERSON/Applications"; do
+        if [ "$TARGET" = "$folder/$APPLICATION/$COMMAND" ]; then
+            INSTALLED="$folder/$APPLICATION"
+            return 0
+        fi
+    done
+    [ "$TARGET" = "$ACTIVE/che-vpn" ] || fail "$CLI 不是 Che VPN 建立的連結，沒有執行，也沒有覆寫。"
+    # shellcheck disable=SC2053
+    if [ -L "$ACTIVE" ] && linked "$ACTIVE" && [[ "$TARGET" == "$BASE"/che-vpn-build-$DIGITS$DIGITS$DIGITS$DIGITS ]]; then
+        INSTALLED="$TARGET"
+    elif [ -L "$ACTIVE" ] || [ -e "$ACTIVE" ]; then
+        fail "$ACTIVE 不是 Che VPN 建立的連結，沒有執行，也沒有覆寫。"
+    fi
 }
 # As read_link, with one slash at the start: make install keeps two when the home directory was given with two.
 linked() { # link
@@ -309,14 +304,26 @@ installation_is_private() {
     # The home directory first: the others may not exist yet, and are then made in it. So it is not enough that
     # others cannot exchange what is there, as in /tmp: they could make what is missing.
     walk "$PERSON" && private_to_person "$REAL" -maxdepth 0 || others_can_write "$PERSON"
-    for item in "$PERSON/.local" "$BASE" "$(dirname "$CLI")"; do
+    for item in "$PERSON/.local" "$(dirname "$CLI")"; do
         { [ ! -e "$item" ] && [ ! -L "$item" ]; } || { walk "$item" && private_to_person "$REAL" -maxdepth 0; } ||
             others_can_write "$item"
     done
-    [ -L "$ACTIVE" ] && [ -e "$ACTIVE" ] || return 0
-    read_link "$ACTIVE" || fail "無法讀取 ${ACTIVE}。"
-    item="$TARGET"
-    [ ! -L "$item" ] && walk "$item" && private_to_person "$REAL" || others_can_write "$item"
+    # A link that leads nowhere is as good as none: the release makes it anew.
+    [ -n "$INSTALLED" ] && [ -e "$INSTALLED" ] || return 0
+    item="$(dirname "$INSTALLED")"
+    # The folder of all accounts belongs to the system; what is on the way to it is asked below.
+    [ "$item" = "$SHARED" ] || { walk "$item" && private_to_person "$REAL" -maxdepth 0; } || others_can_write "$item"
+    [ ! -L "$INSTALLED" ] && walk "$INSTALLED" && private_to_person "$REAL" || others_can_write "$INSTALLED"
+}
+# The same for the folder that the release will go into, before anything is downloaded: ~/Applications when Che VPN is
+# there, or that of all accounts.
+destination_is_private() {
+    SEEN=()
+    if [ -e "$PERSON/Applications/$APPLICATION" ]; then
+        walk "$PERSON/Applications" && private_to_person "$REAL" -maxdepth 0 || others_can_write "$PERSON/Applications"
+    else
+        walk "$SHARED" && holds_its_items "$REAL" || others_can_write "$SHARED"
+    fi
 }
 others_can_write() { # path
     if [ -L "$1" ] && [ ! -e "$1" ]; then fail "$1 是指向不存在位置的連結。請移除或修正它。"; fi
@@ -324,123 +331,41 @@ others_can_write() { # path
     say "磁碟忽略擁有者時，請用 sudo diskutil enableOwnership 加上磁碟的位置；SMB、WebDAV、AFP、FAT、exFAT 與 FUSE 的磁碟（包括 FUSE-T 這類由本機程式以 NFS 提供的）不能使用。"
     fail "請用 chmod go-w（安裝的版本用 chmod -R go-w）拿掉群組與其他人的寫入權限，並移除 ls -le 列出的、允許別人寫入的規則。裡面有連結時請重新安裝。"
 }
-link() { # target link
-    rm -f "$WORK/link"
-    ln -s "$1" "$WORK/link" && mv -fh "$WORK/link" "$2"
+# A directory that only this account can use, on this Mac, and that the system empties by itself.
+own_directory() {
+    local place
+    place="$(getconf DARWIN_USER_TEMP_DIR)" && [ -n "$place" ] && mktemp -d "${place%/}/che-vpn-download.XXXXXX"
 }
 
-# One launcher at a time changes the installation. The lock is held by a process that watches this launcher: it ends
-# soon after the launcher does, however that ends, but not while an mv or ln of this account that was started with a
-# name in the working directory runs: these two put things into place. Any other program cannot keep the lock, also when
-# it hangs, belongs to someone else or only names that directory.
-# It also ends when the working directory is gone, as the server keeps the process number of this launcher.
-# bash -p: a function in the environment could stand in for kill or the test.
-lock() {
-    local tries status pattern
-    pattern="$(printf '%s/' "$WORK" | LC_ALL=C sed 's/[][\.*^$()+?{}|]/\\&/g')" && [ -n "$pattern" ] || return 2
-    # In a group of its own (-m): a signal for all programs in the group of this launcher, such as Ctrl-C, would else free
-    # the lock before the launcher has put things back.
-    HOLDER=unknown
-    set -m
-    lockf -s -k -t 60 "$BASE/.che-vpn-install.lock" /bin/bash -p -c \
-        ': >"$0/held"
-        while [ -e "$0/held" ] && kill -0 "$1"; do sleep 0.2; done 2>/dev/null
-        # What the launcher started last may not have its name yet.
-        sleep 1
-        while pgrep -u "$3" -f -- "^(mv|ln) .*$2" >/dev/null; do sleep 0.2; done' \
-        "$WORK" "$$" "$pattern" "$ME" 3>&- 5<&- &
-    HOLDER=$!
-    set +m
-    for ((tries = 0; tries < 700; tries++)); do
-        [ ! -e "$WORK/held" ] || return 0
-        kill -0 "$HOLDER" 2>/dev/null || break
-        sleep 0.1
-    done
-    # lockf ends with 75 when the time is up. Anything else: the lock could not be taken at all.
-    wait "$HOLDER" 2>/dev/null
-    status=$?
-    HOLDER=""
-    [ "$status" -eq 75 ] && return 1
-    return 2
-}
-
-# The link of the command, when it is missing. It leads through the link of the version, so it changes nothing by
-# itself, and is made before the version can be reached at all. Noted before it is made: a signal right after it would
-# else leave it behind. cleanup looks at the link itself.
-make_command() {
-    [ ! -L "$CLI" ] || return 0
-    MADE=yes
-    link "$ACTIVE/che-vpn" "$CLI"
-}
-# Makes the directory the active version: replacing this one link is the moment at which everything changes.
-# Links left over can lead to it already.
-switch_to() { # directory
-    { linked "$ACTIVE" && [ "$TARGET" = "$1" ]; } || link "$1" "$ACTIVE"
-}
-
+# The release that passed puts itself in its place (Sources/Installing). It exchanges the application in one step, and
+# only one that is Che VPN. Returns 75 when Che VPN is in use, and nothing was changed.
 install_release() { # version
-    local archive digest destination="" present status=0
+    local archive status=0
     umask 022
-    mkdir -p "$BASE" "$(dirname "$CLI")" || fail "無法建立安裝目錄。"
     trap 'no_signals; cleanup' EXIT
     trap 'no_signals; exit 1' HUP INT TERM PIPE
-    WORK="$(mktemp -d "$BASE/.che-vpn-download.$$.XXXXXX")" || fail "無法建立暫存目錄。"
-    present="$(program_version "$ACTIVE/che-vpn")"
-    if [ -z "$present" ] || older "$present" "$1"; then
-        archive="$WORK/release.zip"
-        say "正在下載 Che VPN $1…"
-        # In the background, so that a signal ends the wait at once and not when the download is over.
-        # It does not keep the output for the server open, should this launcher be killed.
-        DOWNLOAD=unknown
-        download "$1" "$archive" 3>&- 5<&- &
-        DOWNLOAD=$!
-        wait "$DOWNLOAD"
-        status=$?
-        DOWNLOAD=""
-        [ "$status" -eq 0 ] || fail "下載 Che VPN $1 失敗。請確認網路，以及這個版本已經發布。"
-        mkdir "$WORK/package" && unpack "$archive" "$WORK/package" || fail "下載的檔案內容不符，已刪除。"
-        accept "$WORK/package" "$1" || fail "下載的檔案不能使用，已刪除。"
-        # From standard input: with a line break in the name, shasum would write the name differently, and the sum too.
-        digest="$(shasum -a 256 <"$archive" | cut -c1-16)" && [[ "$digest" =~ ^[0-9a-f]{16}$ ]] ||
-            fail "無法計算檔案的摘要。"
-        destination="$BASE/che-vpn-build-$digest"
-    fi
-
-    lock || status=$?
-    case "$status" in
-        0) ;;
-        1) fail "另一個啟動程式正在安裝，等不到它完成。" ;;
-        *) fail "無法鎖定安裝目錄：無法建立 ${BASE}/.che-vpn-install.lock，或所在的磁碟不支援鎖定。" ;;
-    esac
-    links_are_ours
-    installation_is_private
-    # Not before the lock is held: an mv of the killed launcher could still need what is in there.
-    remove_leftovers
-    # Another launcher may have installed this version or a newer one meanwhile. That one stays.
-    present="$(program_version "$ACTIVE/che-vpn")"
-    if [ -n "$present" ] && ! older "$present" "$1"; then
-        if linked "$ACTIVE"; then WANTED="$TARGET"; fi
-        make_command || fail "無法更新連結。"
-        MADE=""
-        return
-    fi
-    [ -n "$destination" ] || fail "安裝的版本在這段時間改變了。請再試一次。"
-    make_command || fail "無法建立 ${CLI}，沒有改變使用中的版本。"
-    if [ ! -e "$destination" ] && [ ! -L "$destination" ]; then
-        # It passed every check where it was. Moving it in the same directory changes nothing in it.
-        MOVED="$destination" WANTED="$destination"
-        mv "$WORK/package" "$destination" || fail "無法放到安裝目錄。"
-    else
-        accept "$destination" "$1" || fail "$destination 已存在，而且不能使用。請移除後再試。"
-        WANTED="$destination"
-    fi
-    switch_to "$destination" || fail "無法更新連結，沒有改變使用中的版本。"
-    MOVED="" MADE=""
-    say "已安裝 Che VPN $1。使用中的連線不受影響，下次連線才使用新版。"
+    WORK="$(own_directory)" || fail "無法建立暫存目錄。"
+    archive="$WORK/release.zip"
+    say "正在下載 Che VPN $1…"
+    # In the background, so that a signal ends the wait at once and not when the download is over.
+    # It does not keep the output for the server open, should this launcher be killed.
+    DOWNLOAD=unknown
+    download "$1" "$archive" 3>&- 5<&- &
+    DOWNLOAD=$!
+    wait "$DOWNLOAD"
+    status=$?
+    DOWNLOAD=""
+    [ "$status" -eq 0 ] || fail "下載 Che VPN $1 失敗。請確認網路，以及這個版本已經發布。"
+    mkdir "$WORK/package" && unpack "$archive" "$WORK/package" || fail "下載的檔案內容不符，已刪除。"
+    accept "$WORK/package/$APPLICATION" "$1" || fail "下載的檔案不能使用，已刪除。"
+    "$WORK/package/$APPLICATION/$COMMAND" install 3>&- 5<&-
+    status=$?
+    [ "$status" -eq 0 ] || [ "$status" -eq 75 ] || fail "沒有安裝 Che VPN $1，原因在上一行。"
+    return "$status"
 }
 
 main() {
-    local wanted installed system person mask
+    local wanted installed system person mask status=0
     # Standard output is kept for the server: anything a tool below should print goes to standard error.
     # And so is standard input: a tool that reads would take the messages of Claude Code away from the server.
     exec 3>&1 1>&2 5<&0 </dev/null
@@ -450,17 +375,26 @@ main() {
     system="$(system_version 2>/dev/null)" && [[ "$system" =~ ^([0-9]+)(\.|$) ]] && ((BASH_REMATCH[1] >= 15)) ||
         fail "需要 macOS 15 以上。"
     wanted="$(wanted_version)" && [[ "$wanted" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "讀不到 plugin 的版本。"
-    links_are_ours
+    link_is_ours
     installation_is_private
     installed="$(program_version "$CLI")"
     if [ -z "$installed" ] || older "$installed" "$wanted"; then
+        destination_is_private
         mask="$(umask)"
-        install_release "$wanted"
+        install_release "$wanted" || status=$?
         umask "$mask"
         cleanup
         trap - EXIT HUP INT TERM PIPE
-        installed="$(program_version "$CLI")"
-        [ -n "$installed" ] && ! older "$installed" "$wanted" || fail "安裝後的程式無法執行。"
+        if [ "$status" -eq 75 ]; then
+            [ -n "$installed" ] || fail "Che VPN 正在使用中，沒有安裝。"
+            say "這次先用 $installed 版。中斷連線後，下次啟動時再更新到 $wanted 版。"
+        else
+            # What was installed is asked the same questions as anything that was there before.
+            link_is_ours
+            installation_is_private
+            installed="$(program_version "$CLI")"
+            [ -n "$installed" ] && ! older "$installed" "$wanted" || fail "安裝後的程式無法執行。"
+        fi
     fi
     exec "$CLI" serve 0<&5 1>&3 3>&- 5<&-
 }

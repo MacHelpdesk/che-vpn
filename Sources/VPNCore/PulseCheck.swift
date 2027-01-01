@@ -9,12 +9,7 @@ struct PulseCheck: Sendable {
 
     static func installed(_ entry: Endpoint, cancelled: @escaping @Sendable () -> Bool) async throws {
         guard let location = Bundle.main.executableURL else { throw Failure.helperUnavailable }
-        let directory = location.resolvingSymlinksInPath().deletingLastPathComponent()
-        let app = directory.appendingPathComponent("Che VPN.app")
-        let base =
-            FileManager.default.fileExists(atPath: app.path)
-            ? app.appendingPathComponent("Contents/MacOS") : directory
-        let check = Self(executable: base.appendingPathComponent("che-vpn-tunnel"))
+        let check = Self(executable: Command.Programs(beside: location).tunnel)
         try await check.run(entry, cancelled: cancelled)
     }
 

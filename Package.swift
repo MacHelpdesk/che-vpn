@@ -14,18 +14,21 @@ let package = Package(
         .package(url: "https://github.com/PsychQuant/che-mcp-kit-swift.git", .upToNextMinor(from: "0.3.0"))
     ],
     targets: [
-        .target(name: "VPNCore", dependencies: [.product(name: "CheMCPKit", package: "che-mcp-kit-swift")]),
+        .target(name: "Version"),
+        // Puts the application into its place. Used by the program itself and by the packaging.
+        .target(name: "Installing"),
+        .target(name: "VPNCore", dependencies: ["Installing", "Version", .product(name: "CheMCPKit", package: "che-mcp-kit-swift")]),
         .executableTarget(name: "CheVPN", dependencies: ["VPNCore"]),
         .target(name: "LocalChannel"),
         .target(name: "NativePulse", dependencies: ["LocalChannel"]),
-        .executableTarget(name: "CheVPNTunnel", dependencies: ["NativePulse", "LocalChannel"]),
+        .executableTarget(name: "CheVPNTunnel", dependencies: ["NativePulse", "LocalChannel", "Version"]),
         .testTarget(name: "NativePulseTests", dependencies: ["NativePulse", "LocalChannel"]),
-        .executableTarget(name: "CheVPNLogin", dependencies: ["VPNCore", "LocalChannel", "NativePulse"]),
+        .executableTarget(name: "CheVPNLogin", dependencies: ["VPNCore", "LocalChannel", "NativePulse", "Version"]),
         .testTarget(name: "LoginTests", dependencies: ["CheVPNLogin", "VPNCore", "NativePulse", "LocalChannel", "Packaging"]),
         .testTarget(name: "VPNCoreTests", dependencies: ["VPNCore"]),
-        // Builds, checks and installs the layout, and makes the archive of a release. Not a part of what is installed.
-        .target(name: "Packaging"),
-        .executableTarget(name: "CheVPNPackage", dependencies: ["Packaging"]),
-        .testTarget(name: "PackagingTests", dependencies: ["Packaging"])
+        // Builds and checks the layout, and makes the archive of a release. Not a part of what is installed.
+        .target(name: "Packaging", dependencies: ["Installing"]),
+        .executableTarget(name: "CheVPNPackage", dependencies: ["Packaging", "Installing"]),
+        .testTarget(name: "PackagingTests", dependencies: ["Packaging", "Installing"])
     ]
 )

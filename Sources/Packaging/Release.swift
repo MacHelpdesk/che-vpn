@@ -1,8 +1,9 @@
 import CryptoKit
 import Foundation
+import Installing
 
-/// The archive of a release, as the launcher of the plugin (plugin/scripts/serve.sh) accepts it: `che-vpn` and
-/// `Che VPN.app` at the top, each program signed under its own name with the Developer ID of the publisher, and
+/// The archive of a release, as the launcher of the plugin (plugin/scripts/serve.sh) accepts it: `Che VPN.app` at the
+/// top, each program in it signed under its own name with the Developer ID of the publisher, and the application
 /// notarized.
 package enum Release {
     package static let team = "6W377FS7BS"
@@ -24,9 +25,9 @@ package enum Release {
         try Tool.run("/usr/bin/ditto", ["-c", "-k", "--norsrc", "--noextattr", "--noqtn", root.path, archive.path])
     }
 
-    /// The names the launcher accepts: only the two items, and no way out of the directory.
+    /// The names the launcher accepts: only the application, and no way out of the directory.
     package static func accepted(names: [String]) -> Bool {
-        let allowed = /che-vpn|Che VPN\.app(\/[A-Za-z0-9._+-][A-Za-z0-9 ._+-]*)*\/?/
+        let allowed = /Che VPN\.app(\/[A-Za-z0-9._+-][A-Za-z0-9 ._+-]*)*\/?/
         let folded = names.map { ($0.hasSuffix("/") ? String($0.dropLast()) : $0).lowercased() }
         return !names.isEmpty && Set(folded).count == folded.count
             && names.allSatisfy { name in
@@ -74,7 +75,7 @@ package enum Release {
     package static func verifySigned(_ root: URL, team: String = team) throws {
         let app = Layout.application(root)
         let items = [
-            (root.appendingPathComponent("che-vpn"), Identity.cli), (app, Identity.login),
+            (Layout.command(root), Identity.cli), (app, Identity.login),
             (app.appendingPathComponent("Contents/MacOS/che-vpn-tunnel"), Identity.tunnel),
         ]
         for (item, identifier) in items {
@@ -84,13 +85,16 @@ package enum Release {
     }
 
     package static func verifyNotarized(_ root: URL) throws {
-        for item in [root.appendingPathComponent("che-vpn"), Layout.application(root)] {
+        // The programs one by one as well: the application says of them only who made them.
+        let app = Layout.application(root)
+        let programs = ["Contents/MacOS/che-vpn-tunnel", Installer.command].map { app.appendingPathComponent($0) }
+        for item in [app] + programs {
             try Tool.run("/usr/bin/codesign", ["--verify", "--strict", "--check-notarization", "-R", "=notarized", item.path])
         }
     }
 
-    /// The same check for an archive that Apple has just accepted. The ticket of `che-vpn`, a program on its own, cannot
-    /// be attached and is looked up at Apple, where it can be missing for some minutes after the answer.
+    /// The same check for an archive that Apple has just accepted. It asks Apple also when the ticket is attached, and
+    /// there the ticket can be missing for some minutes after the answer.
     package static func awaitNotarized(
         _ root: URL, every interval: TimeInterval = 30, patience: TimeInterval = 900,
         check: (URL) throws -> Void = verifyNotarized, clock: Clock = Clock()
@@ -106,7 +110,7 @@ package enum Release {
                 if !told {
                     clock.say(
                         "還不能確認公證：\(refusal.description.trimmingCharacters(in: .whitespacesAndNewlines))\n"
-                            + "公證剛通過時，獨立的執行檔要過幾分鐘才查得到。每 \(each) 秒再查一次，最多等 \(most) 分鐘。")
+                            + "公證剛通過時，要過幾分鐘才查得到。每 \(each) 秒再查一次，最多等 \(most) 分鐘。")
                     told = true
                 }
                 clock.sleep(interval)

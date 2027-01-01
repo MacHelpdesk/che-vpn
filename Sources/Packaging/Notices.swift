@@ -1,4 +1,5 @@
 import Foundation
+import Installing
 
 /// The licences of the packages the programs are built with. They ask that their text comes with every copy.
 ///

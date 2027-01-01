@@ -21,7 +21,9 @@ codex mcp get che-vpn
 4. 第一次連線時，Che VPN 會請你在「系統設定 → 一般 → 登入項目與延伸功能」允許它的背景服務，並輸入一次管理者密碼。以後連線與更新版本都不再詢問。見[允許一次](#允許一次)。
 5. 連線後，登入視窗會收起。可從選單列中斷連線，也可以請 AI 操作。關閉 AI 對話不會中斷 VPN。
 
-升級時再執行一次同樣的安裝指令。原有識別碼、登入偏好和 MCP 註冊路徑會保留。已經連線的程序會繼續使用啟動時的版本，下次連線才使用新版。升級後請重新啟動 AI 用戶端，讓 MCP 伺服器換成新版。要替連線取名稱時，請先中斷所有連線再升級，並重新啟動每一個 AI 用戶端：還在執行的舊版程序寫回設定時會把名稱丟掉（見 [MCP 指令](#mcp-指令)裡關於名稱的說明）。不同版本共用同一份狀態檔：升級後還在執行的舊版程序，或降版後的舊版，讀到自己認不得的失敗代碼時，會把那一筆失敗顯示成 `unrecognized`，其他設定照常讀得出來。下一次連線會換掉整筆紀錄；在那之前，狀態檔裡原本的代碼不會被改掉，換成認得它的版本就讀得出來。加入這項處理之前建置的程序沒有這個行為（版本號同樣是 0.3.2），會回報設定檔格式不符，重新啟動後就正常，設定本身沒有壞。
+App 裝在 `/Applications/Che VPN.app`，指令 `~/.local/bin/che-vpn` 是指向 App 裡面程式的連結。位置的細節見[安裝的位置](#安裝的位置)。
+
+升級時再執行一次同樣的安裝指令。原有識別碼、登入偏好和 MCP 註冊路徑會保留。登入視窗開著或 VPN 連著時不會更新，指令會請你中斷連線後再試，連線不受影響。升級後請重新啟動 AI 用戶端，讓 MCP 伺服器換成新版。要替連線取名稱時，請先中斷所有連線再升級，並重新啟動每一個 AI 用戶端：還在執行的舊版程序寫回設定時會把名稱丟掉（見 [MCP 指令](#mcp-指令)裡關於名稱的說明）。不同版本共用同一份狀態檔：升級後還在執行的舊版程序，或降版後的舊版，讀到自己認不得的失敗代碼時，會把那一筆失敗顯示成 `unrecognized`，其他設定照常讀得出來。下一次連線會換掉整筆紀錄；在那之前，狀態檔裡原本的代碼不會被改掉，換成認得它的版本就讀得出來。加入這項處理之前建置的程序沒有這個行為（版本號同樣是 0.3.2），會回報設定檔格式不符，重新啟動後就正常，設定本身沒有壞。
 
 ### 在 Claude Code 使用
 
@@ -45,7 +47,7 @@ claude plugin marketplace update mac-helpdesk
 claude plugin update che-vpn@mac-helpdesk
 ```
 
-再重新啟動 Claude Code，plugin 會在啟動時安裝新版的程式。已經連線的程序會繼續使用啟動時的版本。
+再重新啟動 Claude Code，plugin 會在啟動時安裝新版的程式。登入視窗開著或 VPN 連著時，plugin 這次先用已安裝的版本，不動它；中斷連線後，下次啟動 Claude Code 時再更新。
 
 0.4.0 是從 `psychquant-claude-plugins` 安裝的。換到新的來源時，先移除舊的再安裝。程式、連線設定與已存的帳密都不受影響：
 
@@ -64,13 +66,26 @@ claude --plugin-dir ./plugin
 plugin 啟動時會看 `~/.local/bin/che-vpn` 的版本：
 
 - 與 plugin 相同或更新：直接使用，不下載任何東西。
-- 沒有安裝，或比 plugin 舊：從 GitHub 下載同一版的發布檔，確認 Developer ID 簽章、三個程式的身分與 Apple 公證，通過才安裝到 `~/.local/libexec` 並啟動。
+- 沒有安裝，或比 plugin 舊：從 GitHub 下載同一版的發布檔，確認 Developer ID 簽章、三個程式的身分與 Apple 公證，通過才安裝到 `/Applications` 並啟動。
+- 正在使用中而不能更新時，這次先用已安裝的舊版。這是唯一會用舊版的情況。
 - 任何一步失敗就停下並寫出原因，不會改用舊版，也不會覆寫不是 Che VPN 建立的檔案。原因可以在 Claude Code 的 `/mcp` 看到。
-- 家目錄、`~/.local` 裡相關的目錄或程式若有其他帳號能改寫，也會停下，連已安裝的版本都不啟動。若你的終端機把 `umask` 設成 `002`，`make install` 裝出來的檔案群組可以改寫，就會遇到；用 `chmod go-w ~/.local ~/.local/bin ~/.local/libexec` 與 `chmod -R go-w ~/.local/libexec/che-vpn-build-*` 修正。家目錄在外接磁碟上時，若那個磁碟設成忽略擁有者，也會停下；用 `sudo diskutil enableOwnership` 加上磁碟的位置修正。家目錄在 SMB、WebDAV、AFP、FAT、exFAT 或 FUSE 的磁碟上時不能使用（FUSE-T 這類由本機程式以 NFS 提供的也算）：那類磁碟的擁有者與權限是這台電腦或某個程式編出來的，看不出實際上誰能改寫。家目錄在別台伺服器的 NFS 上時可以使用，擁有者與權限以伺服器說的為準。
+- 家目錄、`~/.local` 裡相關的目錄或安裝的 App 若有其他帳號能改寫，也會停下，連已安裝的版本都不啟動；用 `chmod go-w ~/.local ~/.local/bin` 與 `chmod -R go-w "/Applications/Che VPN.app"` 修正。`/Applications` 本身可以由管理者帳號改寫，這是 macOS 的預設，不算。家目錄在外接磁碟上時，若那個磁碟設成忽略擁有者，也會停下；用 `sudo diskutil enableOwnership` 加上磁碟的位置修正。家目錄在 SMB、WebDAV、AFP、FAT、exFAT 或 FUSE 的磁碟上時不能使用（FUSE-T 這類由本機程式以 NFS 提供的也算）：那類磁碟的擁有者與權限是這台電腦或某個程式編出來的，看不出實際上誰能改寫。家目錄在別台伺服器的 NFS 上時可以使用，擁有者與權限以伺服器說的為準。
 
 第一次下載可能比 Claude Code 等待 MCP 伺服器啟動的時間久。被中斷的下載不會接續，所以遇到時請用 `MCP_TIMEOUT` 放寬時間再啟動一次，例如 `MCP_TIMEOUT=120000 claude`。
 
 Codex 的註冊不受影響，兩邊可以同時使用同一份安裝。停用與移除的方式見[測試與移除](#測試與移除)。
+
+### 安裝的位置
+
+| 項目 | 位置 |
+| --- | --- |
+| App | `/Applications/Che VPN.app` |
+| 指令 | `~/.local/bin/che-vpn`，連到 App 裡的 `Contents/Helpers/che-vpn` |
+
+- `/Applications` 是所有帳號共用的，要管理者帳號才能寫入。其他帳號可以請管理者安裝，或自己用一份：把 App 放到自己家目錄的 `Applications`，再執行裡面的 `Contents/Helpers/che-vpn install`。之後都在那裡更新。
+- 兩個位置都有時不會替你選，訊息會列出兩份各是哪一版，移除其中一份再試。
+- 同一台 Mac 的另一個帳號已經把它裝在 `/Applications` 時，你的帳號不會去更新那一份。
+- 0.8.0 與更早的版本裝在 `~/.local/libexec`。更新時會換到新的位置；舊的目錄沒有程式在執行時就會移除。連線設定與已存的帳密都不必重做。更新前就開著的 AI 用戶端（Codex、Claude Code）要重新啟動，在那之前它不能連線，會說找不到 Che VPN；0.8.0 的 plugin 也不認得新的位置，請一起更新。
 
 ### 允許一次
 
@@ -297,20 +312,20 @@ che-vpn scope ID 192.0.2.10 198.51.100.0/24
 make test
 make build
 .build/release/che-vpn-package check .build/package
-CHE_VPN_PRODUCTS=.build/package swift test --filter ServeTests
+CHE_VPN_PRODUCTS=".build/package/Che VPN.app/Contents/Helpers" swift test --filter ServeTests
 ```
 
 最後一行對 `.build/package` 裡打包好的 `che-vpn` 再跑一次 MCP 與終端機指令的測試。測試使用合成資料、暫時的家目錄與本機通訊，不讀你的連線設定，不會登入 VPN 或取用真實密碼。詳見 [安全與儲存設計](docs/security.md)。
 
-先中斷現有連線。若要保留程式但停用 AI 操作，Codex 執行 `codex mcp remove che-vpn`；Claude Code 執行 `claude plugin disable che-vpn@mac-helpdesk` 停用，或 `claude plugin uninstall che-vpn@mac-helpdesk` 移除，再重新啟動（用 `--plugin-dir` 載入的，啟動時不加它）。兩者都會留下程式與設定。移除前先執行 `che-vpn service off` 取消登記背景服務，可再用 `che-vpn remove ID` 清除各組設定，並在「鑰匙圈存取」處理不再需要的項目。程式位於 `~/.local/libexec/che-vpn-build-*`，由 `~/.local/libexec/che-vpn` 及 `~/.local/bin/che-vpn` 連結。Claude Code 的 plugin 另外留下空的鎖檔 `~/.local/libexec/.che-vpn-install.lock`；下載被強制中斷時，還可能留下 `~/.local/libexec/.che-vpn-download.*`；`make install` 被強制中斷時，可能留下 `~/.local/libexec/.che-vpn-` 加一串識別碼的資料夾，一小時後再安裝時會清掉。只刪除這些專屬項目。
+先中斷現有連線。若要保留程式但停用 AI 操作，Codex 執行 `codex mcp remove che-vpn`；Claude Code 執行 `claude plugin disable che-vpn@mac-helpdesk` 停用，或 `claude plugin uninstall che-vpn@mac-helpdesk` 移除，再重新啟動（用 `--plugin-dir` 載入的，啟動時不加它）。兩者都會留下程式與設定。移除前先執行 `che-vpn service off` 取消登記背景服務，可再用 `che-vpn remove ID` 清除各組設定，並在「鑰匙圈存取」處理不再需要的項目。程式是 `/Applications/Che VPN.app`（或你家目錄的 `Applications` 裡那一份），另外有連結 `~/.local/bin/che-vpn` 與空的鎖檔 `~/.local/bin/.che-vpn-install.lock`。安裝被強制中斷時，App 旁邊可能留下隱藏的 `.che-vpn-` 加一串識別碼的資料夾，一小時後再安裝時會清掉；下載被強制中斷時，留下的檔案在系統的暫存目錄，由 macOS 清掉。只刪除這些專屬項目。
 
 ## 發版（維護者）
 
-發布檔是一個壓縮檔 `che-vpn-<版本>-macos.zip`，最上層只有 `che-vpn` 與 `Che VPN.app`。三個程式都是 arm64 加 x86_64 的通用執行檔，各自以自己的識別名稱用 Developer ID 簽章並開啟強化執行環境，整包送 Apple 公證，公證票證附在 `Che VPN.app` 上，授權條款在 `Che VPN.app/Contents/Resources/LICENSE`，用到的套件的授權條款與聲明在旁邊的 `THIRD-PARTY-NOTICES.txt`。
+發布檔是一個壓縮檔 `che-vpn-<版本>-macos.zip`，最上層只有 `Che VPN.app`，指令 `che-vpn` 在它裡面。三個程式都是 arm64 加 x86_64 的通用執行檔，各自以自己的識別名稱用 Developer ID 簽章並開啟強化執行環境，整包送 Apple 公證，公證票證附在 `Che VPN.app` 上，授權條款在 `Che VPN.app/Contents/Resources/LICENSE`，用到的套件的授權條款與聲明在旁邊的 `THIRD-PARTY-NOTICES.txt`。
 
 第三方聲明每次打包時重新產生，內容取自 `Package.resolved` 鎖定的每一個套件；套件的原始碼不是鎖定的那一版、或最上層找不到授權條款時，打包會停下。打包不會檢查程式是不是用這些套件建置的，所以換過套件之後要先建置；上面的 `make` 指令都會先做。連進程式的套件裡若收了別人的程式卻沒有附授權（目前只有 Yams 裡的 libyaml），把那一份放在 `Resources/notices/<套件>/`；新增或升級套件時要自己看有沒有這種情況，程式看不出來。
 
-plugin 的啟動程式檢查壓縮檔裡的檔名、版本、簽章與公證，有一項不符就不安裝。它不另外檢查的有：程式是不是兩種架構都有、有沒有開啟強化執行環境、有沒有附授權條款與第三方聲明，以及票證有沒有附在 App 上（它只問有沒有公證；附了票證的 App 不必連線就查得到，`che-vpn` 是獨立的執行檔，附不了票證，一定要連線查）。這些由下面的步驟負責：不是通用執行檔時第一步就停下；強化執行環境在第一步簽章時開啟，授權條款與第三方聲明也在第一步放入；票證附不上時第三步就停下。
+plugin 的啟動程式檢查壓縮檔裡的檔名、版本、簽章與公證，有一項不符就不安裝。它不另外檢查的有：程式是不是兩種架構都有、有沒有開啟強化執行環境、有沒有附授權條款與第三方聲明，以及票證有沒有附在 App 上（它只問有沒有公證，而且一定會連到 Apple 查）。這些由下面的步驟負責：不是通用執行檔時第一步就停下；強化執行環境在第一步簽章時開啟，授權條款與第三方聲明也在第一步放入；票證附不上時第三步就停下。
 
 需要鑰匙圈裡的 Developer ID Application 憑證，以及用 `xcrun notarytool store-credentials` 存好的公證設定。分三步，依序執行，不要在同一個目錄同時跑兩步。三步都會連到 Apple（時間戳、公證、票證），只有第二步會把程式上傳：
 
@@ -320,13 +335,13 @@ make release-notarize NOTARY_PROFILE="<公證設定的名稱>"   # 確認是發�
 make release-finish                                        # 附上票證、重新壓縮、解開後檢查內容、版本、簽章與公證
 ```
 
-`make release-signed` 依序做完三步。公證剛通過時，Apple 那邊可能還查不到 `che-vpn` 的公證；第三步會說明原因，每 30 秒再查一次，最多等 15 分鐘。還是查不到才停下，那時確認網路，再執行一次 `make release-finish`，不必重做前兩步。
+`make release-signed` 依序做完三步。公證剛通過時，Apple 那邊可能還查不到；第三步會說明原因，每 30 秒再查一次，最多等 15 分鐘。還是查不到才停下，那時確認網路，再執行一次 `make release-finish`，不必重做前兩步。
 
 結果在 `.build/dist/`，旁邊有 SHA-256；沒有通過檢查的檔案不會放進去。那裡已經有同一版的壓縮檔或它的 `.sha256` 時，第三步會停下，不會覆寫；要重做同一版，先把這兩個檔移走。啟動程式不比對這個 `.sha256`。發布到 GitHub 時，tag 是 `v<版本>`，檔名照上面的格式，plugin 才找得到。
 
 想先試做第一步而手邊沒有憑證時，用 `make release-sign DEVELOPER_ID=-`。這樣做出來的只有本機簽章，後兩步會拒絕它，不會上傳。
 
-打包、檢查與安裝都由 `che-vpn-package` 執行（`Sources/Packaging`），它不在安裝的內容裡。已經發布的檔案，任何人都可以用它做一次與第三步相同的檢查；要連上網路，不需要憑證。它比啟動程式嚴格：啟動程式會重設檔案的權限，這裡則照壓縮檔裡的權限檢查：
+打包與檢查由 `che-vpn-package` 執行（`Sources/Packaging`），它不在安裝的內容裡。安裝由 App 裡的 `che-vpn install` 自己做（`Sources/Installing`），`make install` 與 plugin 都用它。已經發布的檔案，任何人都可以用它做一次與第三步相同的檢查；要連上網路，不需要憑證。它比啟動程式嚴格：啟動程式會重設檔案的權限，這裡則照壓縮檔裡的權限檢查：
 
 ```sh
 swift build -c release
