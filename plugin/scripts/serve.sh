@@ -132,9 +132,11 @@ unpack() { # file directory
     # -N: no access rules either, which a new file can take over from the directory above it.
     unzip -q "$1" -d "$2" >&2 && chmod -R u+rwX "$2" && chmod -R -N "$2" || return 1
     others="$(find "$2" ! -type f ! -type d)" && [ -z "$others" ] || return 1
-    [ -f "$2/$APPLICATION/$COMMAND" ] && [ -f "$programs/che-vpn-login" ] && [ -f "$programs/che-vpn-tunnel" ] || return 1
+    [ -f "$2/$APPLICATION/$COMMAND" ] && [ -f "$programs/che-vpn-login" ] && [ -f "$programs/che-vpn-tunnel" ] &&
+        [ -f "$programs/che-vpn-wireguard" ] || return 1
     find "$2" -type d -exec chmod 755 {} + && find "$2" -type f -exec chmod 644 {} + &&
-        chmod 755 "$2/$APPLICATION/$COMMAND" "$programs/che-vpn-login" "$programs/che-vpn-tunnel"
+        chmod 755 "$2/$APPLICATION/$COMMAND" "$programs/che-vpn-login" "$programs/che-vpn-tunnel" \
+            "$programs/che-vpn-wireguard"
 }
 
 requirement() { # identifier
@@ -148,11 +150,13 @@ signed_as() { # path identifier
 }
 notarized() { codesign --verify --strict --check-notarization -R '=notarized' "$1" >&2; }
 
-# The three programs carry the Developer ID signature of the publisher, each under its own name, and are notarized.
+# The four programs carry the Developer ID signature of the publisher, each under its own name, and are notarized.
 verify() { # application
     signed_as "$1/$COMMAND" org.psychquant.che-vpn.cli && signed_as "$1" org.psychquant.che-vpn.login &&
-        signed_as "$1/Contents/MacOS/che-vpn-tunnel" org.psychquant.che-vpn.tunnel && notarized "$1" &&
-        notarized "$1/$COMMAND" && notarized "$1/Contents/MacOS/che-vpn-tunnel"
+        signed_as "$1/Contents/MacOS/che-vpn-tunnel" org.psychquant.che-vpn.tunnel &&
+        signed_as "$1/Contents/MacOS/che-vpn-wireguard" org.psychquant.che-vpn.wireguard && notarized "$1" &&
+        notarized "$1/$COMMAND" && notarized "$1/Contents/MacOS/che-vpn-tunnel" &&
+        notarized "$1/Contents/MacOS/che-vpn-wireguard"
 }
 
 application_version() { # application
@@ -256,12 +260,13 @@ accept() { # application version
     [ -d "$1" ] && [ ! -L "$1" ] || { say "應用程式是連結，或不是目錄。"; return 1; }
     walk "$1" && private_to_person "$REAL" || { say "裡面有連結，或其他帳號可以改寫。"; return 1; }
     verify "$1" || { say "沒有通過簽章或公證檢查。"; return 1; }
-    # All three programs are asked: the signature of the application says who made them, not which version they are, and
+    # All four programs are asked: the signature of the application says who made them, not which version they are, and
     # one of them later runs with administrator rights. An older one does not know the question and ends.
     [ "$(program_version "$1/$COMMAND")" = "$2" ] && application="$(application_version "$1")" &&
         [ "$application" = "$2" ] &&
         [ "$(program_version "$1/Contents/MacOS/che-vpn-login" che-vpn-login)" = "$2" ] &&
-        [ "$(program_version "$1/Contents/MacOS/che-vpn-tunnel" che-vpn-tunnel)" = "$2" ] || {
+        [ "$(program_version "$1/Contents/MacOS/che-vpn-tunnel" che-vpn-tunnel)" = "$2" ] &&
+        [ "$(program_version "$1/Contents/MacOS/che-vpn-wireguard" che-vpn-wireguard)" = "$2" ] || {
         say "內容不是 $2 版。"
         return 1
     }

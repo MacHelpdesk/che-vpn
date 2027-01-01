@@ -92,11 +92,11 @@ private final class Home: Sendable {
     }
 
     static let cli = "Che VPN.app/Contents/Helpers/che-vpn"
-    /// A release archive with stand-ins for the three programs. `change` edits the directory before it is packed.
+    /// A release archive with stand-ins for the four programs. `change` edits the directory before it is packed.
     func archive(_ version: String, app: String? = nil, change: (URL) throws -> Void = { _ in }) throws -> URL {
         let package = url.appendingPathComponent("package")
         try write(Self.program(version), to: package.appendingPathComponent(Self.cli))
-        for name in ["che-vpn-login", "che-vpn-tunnel"] {
+        for name in ["che-vpn-login", "che-vpn-tunnel", "che-vpn-wireguard"] {
             try write(
                 "#!/bin/sh\necho \(name) \(version)\n", to: package.appendingPathComponent("Che VPN.app/Contents/MacOS/\(name)"))
         }
@@ -328,6 +328,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
         "a name with a letter outside ASCII", "extra file", "link inside", "path out of the directory", "program missing", "command missing",
         "another version inside", "application of another version", "che-vpn-tunnel of another version",
         "che-vpn-login of another version", "che-vpn-tunnel does not know its version",
+        "che-vpn-wireguard of another version", "the engine is missing",
         "version of the application is read, and then the check fails", "not signed", "signed by someone else", "signed, not notarized",
     ])
     func aReleaseThatFailsACheckIsNotInstalled(_ flaw: String) throws {
@@ -357,7 +358,10 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             case "path out of the directory":
                 try home.write("x", to: package.appendingPathComponent("Che VPN.app/xx/xx/outside"))
             case "program missing": try files.removeItem(at: package.appendingPathComponent(login))
-            case "che-vpn-tunnel of another version", "che-vpn-login of another version", "che-vpn-tunnel does not know its version":
+            case "the engine is missing":
+                try files.removeItem(at: package.appendingPathComponent("Che VPN.app/Contents/MacOS/che-vpn-wireguard"))
+            case "che-vpn-tunnel of another version", "che-vpn-login of another version", "che-vpn-wireguard of another version",
+                "che-vpn-tunnel does not know its version":
                 let name = String(flaw.prefix { $0 != " " })
                 let answer = flaw.hasSuffix("another version") ? "echo \(name) 0.3.9" : "exit 64"
                 try home.write("#!/bin/sh\n\(answer)\n", to: package.appendingPathComponent("Che VPN.app/Contents/MacOS/\(name)"))
@@ -365,7 +369,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             case "signed by someone else", "signed, not notarized":
                 // Real programs with a valid signature that is only not the publisher's.
                 let contents = package.appendingPathComponent("Che VPN.app/Contents")
-                for file in [Home.cli, login, "Che VPN.app/Contents/MacOS/che-vpn-tunnel"] {
+                for file in [Home.cli, login, "Che VPN.app/Contents/MacOS/che-vpn-tunnel", "Che VPN.app/Contents/MacOS/che-vpn-wireguard"] {
                     try files.removeItem(at: package.appendingPathComponent(file))
                     try files.copyItem(atPath: "/usr/bin/true", toPath: package.appendingPathComponent(file).path)
                 }
@@ -376,6 +380,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
                     <key>CFBundleExecutable</key><string>che-vpn-login</string></dict></plist>
                     """, to: contents.appendingPathComponent("Info.plist"))
                 #expect(try sign(contents.appendingPathComponent("MacOS/che-vpn-tunnel"), as: "org.psychquant.che-vpn.tunnel") == 0)
+                #expect(try sign(contents.appendingPathComponent("MacOS/che-vpn-wireguard"), as: "org.psychquant.che-vpn.wireguard") == 0)
                 #expect(try sign(package.appendingPathComponent(Home.cli), as: "org.psychquant.che-vpn.cli") == 0)
                 #expect(try sign(package.appendingPathComponent("Che VPN.app"), as: "org.psychquant.che-vpn.login") == 0)
             default: break
@@ -451,6 +456,7 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             try FileManager.default.attributesOfItem(atPath: root.appendingPathComponent(item).path)[.posixPermissions] as? Int
         }
         #expect(try mode(tunnel) == 0o755)
+        #expect(try mode("Che VPN.app/Contents/MacOS/che-vpn-wireguard") == 0o755)
         #expect(try mode(note) == 0o644)
         #expect(try mode(Home.cli) == 0o755)
         for directory in ["Che VPN.app", "Che VPN.app/Contents/MacOS", "Che VPN.app/Contents/Helpers"] { #expect(try mode(directory) == 0o755) }
@@ -469,13 +475,13 @@ private let realDownload = "eval \"$(sed -n '/^download()/,/^}/p' \"$1\")\"; "
             .split(separator: "\n").map(String.init)
         for (name, identifier) in [
             ("che-vpn", "org.psychquant.che-vpn.cli"), ("Che VPN.app", "org.psychquant.che-vpn.login"),
-            ("che-vpn-tunnel", "org.psychquant.che-vpn.tunnel"),
+            ("che-vpn-tunnel", "org.psychquant.che-vpn.tunnel"), ("che-vpn-wireguard", "org.psychquant.che-vpn.wireguard"),
         ] {
             let check = checks.first { $0.hasPrefix(name + "|") && $0.contains("identifier \"\(identifier)\"") }
             #expect(check?.contains("certificate leaf[subject.OU] = \"6W377FS7BS\"") == true, "\(name)")
             #expect(check?.contains("anchor apple generic") == true, "\(name)")
         }
-        for name in ["Che VPN.app", "che-vpn", "che-vpn-tunnel"] {
+        for name in ["Che VPN.app", "che-vpn", "che-vpn-tunnel", "che-vpn-wireguard"] {
             #expect(checks.contains { $0.hasPrefix(name + "|") && $0.contains("--check-notarization") }, "\(name)")
         }
     }

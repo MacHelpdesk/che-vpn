@@ -77,6 +77,7 @@ package enum Release {
         let items = [
             (Layout.command(root), Identity.cli), (app, Identity.login),
             (app.appendingPathComponent("Contents/MacOS/che-vpn-tunnel"), Identity.tunnel),
+            (app.appendingPathComponent("Contents/MacOS").appendingPathComponent(Layout.engine), Identity.engine),
         ]
         for (item, identifier) in items {
             try Tool.run(
@@ -87,7 +88,7 @@ package enum Release {
     package static func verifyNotarized(_ root: URL) throws {
         // The programs one by one as well: the application says of them only who made them.
         let app = Layout.application(root)
-        let programs = ["Contents/MacOS/che-vpn-tunnel", Installer.command].map { app.appendingPathComponent($0) }
+        let programs = ["Contents/MacOS/che-vpn-tunnel", "Contents/MacOS/" + Layout.engine, Installer.command].map { app.appendingPathComponent($0) }
         for item in [app] + programs {
             try Tool.run("/usr/bin/codesign", ["--verify", "--strict", "--check-notarization", "-R", "=notarized", item.path])
         }
@@ -178,7 +179,7 @@ package enum Release {
     ) throws -> URL {
         let files = FileManager.default
         // Before anything is signed: a time stamp is not asked for programs that cannot be released.
-        for program in ["che-vpn", "che-vpn-login", "che-vpn-tunnel"] {
+        for program in ["che-vpn", "che-vpn-login", "che-vpn-tunnel", Layout.engine] {
             guard try architectures(products.appendingPathComponent(program)) == ["arm64", "x86_64"] else {
                 throw Refusal("\(program) 不是 arm64 加 x86_64 的通用執行檔。請用 make release-sign 建置。")
             }

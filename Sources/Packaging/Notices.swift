@@ -30,7 +30,7 @@ package enum Notices {
         // What a package holds of others without their licence is kept in this repository.
         let own = project.appendingPathComponent("Resources/notices")
         let named = (try? FileManager.default.contentsOfDirectory(atPath: own.path)) ?? []
-        if let left = named.sorted().first(where: { name in !name.hasPrefix(".") && !pins.contains { $0.identity == name } }) {
+        if let left = named.sorted().first(where: { name in !name.hasPrefix(".") && name != "go" && !pins.contains { $0.identity == name } }) {
             throw Refusal("Resources/notices/\(left) 不屬於任何一個用到的套件。套件換了的話，請一起更新這個資料夾。")
         }
         var parts = [
@@ -58,7 +58,38 @@ package enum Notices {
                 parts.append("--- \(name)\n\n" + text.trimmingCharacters(in: .newlines))
             }
         }
+        parts += try modules(project: project, own: own)
         return parts.joined(separator: "\n\n") + "\n"
+    }
+
+    /// The same for what `che-vpn-wireguard` is built with: the modules of Go, and Go itself, whose runtime is in it.
+    private static func modules(project: URL, own: URL) throws -> [String] {
+        guard let list = try? String(contentsOf: project.appendingPathComponent("wireguard/go.mod"), encoding: .utf8) else {
+            throw Refusal("無法讀取 wireguard/go.mod，不能產生第三方聲明。")
+        }
+        let required = list.split(whereSeparator: \.isNewline).compactMap {
+            $0.wholeMatch(of: /\s*(?:require\s+)?([^\s()]+\.[^\s()]+\/[^\s()]+)\s+(v[^\s]+)(?:\s*\/\/.*)?/)
+        }.map { (path: String($0.1), version: String($0.2)) }
+        guard !required.isEmpty else { throw Refusal("wireguard/go.mod 沒有列出任何模組，不能產生第三方聲明。") }
+        func part(
+            _ title: String, _ address: String, _ found: [(name: String, text: String)], more: [(name: String, text: String)] = []
+        ) throws -> [String] {
+            guard found.contains(where: { isLicence($0.name) }) else {
+                throw Refusal("找不到 \(title) 的授權條款，不能產生第三方聲明。請先用 make build 建置。")
+            }
+            return [String(repeating: "=", count: 78) + "\n\(title)\n\(address)"]
+                + (found + more).map { "--- \($0.name)\n\n" + $0.text.trimmingCharacters(in: .newlines) }
+        }
+        // Beside the licence of Go: what the licence of a module leaves out, such as who holds the copyright.
+        let go = own.appendingPathComponent("go")
+        var parts = [String]()
+        for (path, version) in required.sorted(by: { $0.path < $1.path }) {
+            // Go writes a capital letter as "!" and the small one: some disks do not tell them apart.
+            let folder = path.map { $0.isUppercase ? "!" + $0.lowercased() : String($0) }.joined() + "@" + version
+            let sources = project.appendingPathComponent(".build/go/pkg/mod").appendingPathComponent(folder)
+            parts += try part("\(path) \(version)", "https://\(path)", texts(sources), more: texts(go.appendingPathComponent(path), all: true))
+        }
+        return try parts + part("Go", "https://go.dev", texts(go))
     }
 
     /// The directory of a package: the last part of its address, as SwiftPM names it.

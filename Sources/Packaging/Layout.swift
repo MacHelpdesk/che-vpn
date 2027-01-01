@@ -2,11 +2,12 @@ import CryptoKit
 import Foundation
 import Installing
 
-/// The names under which the three programs are signed. The launcher of the plugin asks for the same ones.
+/// The names under which the four programs are signed. The launcher of the plugin asks for the same ones.
 package enum Identity {
     package static let cli = "org.psychquant.che-vpn.cli"
     package static let login = "org.psychquant.che-vpn.login"
     package static let tunnel = "org.psychquant.che-vpn.tunnel"
+    package static let engine = "org.psychquant.che-vpn.wireguard"
     package static let service = "org.psychquant.che-vpn.service"
 }
 
@@ -27,10 +28,14 @@ package enum Signing: Equatable {
 
 /// The layout that is installed and released: the application `Che VPN.app`, with the program `che-vpn` in it.
 package enum Layout {
+    /// Carries the traffic of an outward connection.
+    package static let engine = "che-vpn-wireguard"
+    /// The directories of the sources of each program.
     static let programs = [
-        "che-vpn": ["VPNCore", "CheVPN", "Installing", "Version"],
-        "che-vpn-login": ["VPNCore", "CheVPNLogin", "NativePulse", "LocalChannel", "Installing", "Version"],
-        "che-vpn-tunnel": ["CheVPNTunnel", "NativePulse", "LocalChannel", "Version"],
+        "che-vpn": ["Sources/VPNCore", "Sources/CheVPN", "Sources/Installing", "Sources/Version"],
+        "che-vpn-login": ["Sources/VPNCore", "Sources/CheVPNLogin", "Sources/NativePulse", "Sources/LocalChannel", "Sources/Installing", "Sources/Version"],
+        "che-vpn-tunnel": ["Sources/CheVPNTunnel", "Sources/NativePulse", "Sources/LocalChannel", "Sources/Version"],
+        engine: ["wireguard", "Sources/Version"],
     ]
 
     /// What the system is told about the background service: it is started when it is asked for.
@@ -51,14 +56,14 @@ package enum Layout {
         for (program, modules) in programs.sorted(by: { $0.key < $1.key }) {
             var newest = Date.distantPast
             for module in modules {
-                let directory = project.appendingPathComponent("Sources").appendingPathComponent(module)
+                let directory = project.appendingPathComponent(module)
                 var sources = 0
                 let keys: Set<URLResourceKey> = [.contentModificationDateKey, .isRegularFileKey]
                 var unread: Error?
                 let found = files.enumerator(
                     at: directory, includingPropertiesForKeys: Array(keys), errorHandler: { unread = $1; return false })
                 while let file = found?.nextObject() as? URL {
-                    guard ["swift", "c", "h"].contains(file.pathExtension) else { continue }
+                    guard ["swift", "c", "h", "go", "mod", "sum"].contains(file.pathExtension) else { continue }
                     let values = try file.resourceValues(forKeys: keys)
                     guard values.isRegularFile == true else { continue }
                     // One without a date counts as new.
@@ -66,17 +71,17 @@ package enum Layout {
                     sources += 1
                 }
                 // Without a source there is nothing to compare with, and any old program would pass.
-                guard sources > 0, unread == nil else { throw Refusal("找不到 Sources/\(module) 的原始碼。") }
+                guard sources > 0, unread == nil else { throw Refusal("找不到 \(module) 的原始碼。") }
             }
             let built = products.appendingPathComponent(program)
             let values = try? built.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
             guard values?.isRegularFile == true, let date = values?.contentModificationDate, date >= newest else {
-                throw Refusal("請先完成 swift build -c release。")
+                throw Refusal("請先用 make build 建置：\(program) 不在，或比原始碼舊。")
             }
         }
     }
 
-    /// Puts the three programs, the icon, the licences and the description of the application into `root`, and signs them.
+    /// Puts the four programs, the icon, the licences and the description of the application into `root`, and signs them.
     package static func assemble(project: URL, products: URL, into root: URL, signing: Signing) throws {
         let files = FileManager.default
         try fresh(project: project, products: products)
@@ -93,7 +98,7 @@ package enum Layout {
                 .write(to: resources.appendingPathComponent(Links.name(item)))
         }
         try Data(try Notices.text(project: project).utf8).write(to: resources.appendingPathComponent(Notices.name))
-        for target in [command, mac.appendingPathComponent("che-vpn-login"), mac.appendingPathComponent("che-vpn-tunnel")] {
+        for target in [command] + ["che-vpn-login", "che-vpn-tunnel", engine].map(mac.appendingPathComponent) {
             // The bytes only: no attribute of the built file comes along.
             try Data(contentsOf: products.appendingPathComponent(target.lastPathComponent)).write(to: target)
             try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: target.path)
@@ -114,8 +119,9 @@ package enum Layout {
         try files.createDirectory(at: services, withIntermediateDirectories: true)
         try PropertyListSerialization.data(fromPropertyList: service, format: .xml, options: 0)
             .write(to: services.appendingPathComponent(Identity.service + ".plist"))
-        // From the inside out: the signature of the application covers the other two as they are then.
+        // From the inside out: the signature of the application covers the others as they are then.
         try sign(mac.appendingPathComponent("che-vpn-tunnel"), Identity.tunnel, signing)
+        try sign(mac.appendingPathComponent(engine), Identity.engine, signing)
         try sign(command, Identity.cli, signing)
         try sign(app, Identity.login, signing)
     }
