@@ -31,4 +31,4 @@
 
 ## 7. Words
 
-- [ ] 7.1 [after: 4.2, 5.2, 6.1] The skill `vpn-borrow`, `README.md`, `docs/security.md`, `docs/compatibility.md` and `CHANGELOG.md` say how to add an outward connection, what is held when it breaks, what is not covered, and that building needs Go. Verification: `make test` and `scripts/check-privacy.sh` end with exit status 0, and the test of the skill finds only tools the server lists.
+- [x] 7.1 [after: 4.2, 5.2, 6.1] The skill `vpn-borrow`, `README.md`, `docs/security.md`, `docs/compatibility.md` and `CHANGELOG.md` say how to add an outward connection, what is held when it breaks, what is not covered, and that building needs Go. Verification: `make test` and `scripts/check-privacy.sh` end with exit status 0, and the test of the skill finds only tools the server lists.

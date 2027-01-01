@@ -8,9 +8,9 @@ How the programs of Che VPN are put together, checked and installed on this Mac,
 
 ### Requirement: The layout is built and installed by a program of this repository
 
-`che-vpn-package stage` SHALL put together the application `Che VPN.app`, which holds `che-vpn-login` and `che-vpn-tunnel` in `Contents/MacOS`, `che-vpn` in `Contents/Helpers`, the text of the licence, the notices of the packages and the description of the background service, sign each program under its own name for this Mac, or with the identity of a developer when one is given, check the layout, and keep it as `.build/che-vpn-build-` followed by sixteen hexadecimal digits of a digest over the names and contents, to which `.build/package` leads. It SHALL refuse programs that are older than one of their sources, and SHALL refuse when a module of a program has no source file to compare with. Each of the three programs SHALL answer `--version` with its name and the version of the application, and the check SHALL refuse one that does not. It SHALL print the path of `che-vpn` in the layout, and `make install` SHALL run that program with `install`. `check` SHALL look at the directory it is given and work in every directory, and a link SHALL NOT count as one of the three programs; `stage` and the steps of a release that use the sources or `.build` SHALL refuse when the current directory is not that of the sources.
+`che-vpn-package stage` SHALL put together the application `Che VPN.app`, which holds `che-vpn-login`, `che-vpn-tunnel` and `che-vpn-wireguard` in `Contents/MacOS`, `che-vpn` in `Contents/Helpers`, the text of the licence, the notices of the packages and the description of the background service, sign each program under its own name for this Mac, or with the identity of a developer when one is given, check the layout, and keep it as `.build/che-vpn-build-` followed by sixteen hexadecimal digits of a digest over the names and contents, to which `.build/package` leads. It SHALL refuse programs that are older than one of their sources, and SHALL refuse when a module of a program has no source file to compare with. Each of the four programs SHALL answer `--version` with its name and the version of the application, and the check SHALL refuse one that does not. It SHALL print the path of `che-vpn` in the layout, and `make install` SHALL run that program with `install`. `check` SHALL look at the directory it is given and work in every directory, and a link SHALL NOT count as one of the four programs; `stage` and the steps of a release that use the sources or `.build` SHALL refuse when the current directory is not that of the sources.
 
-`che-vpn` SHALL find the two other programs from where it is itself, through the link with which it was started: in the application, or, in a build that is not in an application, beside it. It SHALL look for them when it needs them, so that a server that was started before an update starts the programs of the version that is there now. A server of a version before 0.9.0 looks for the others beside the command, does not find them in the application, and cannot connect until its AI client is started again; the installation SHALL say so when one runs.
+`che-vpn` SHALL find the sign-in program and the tunnel program from where it is itself, through the link with which it was started: in the application, or, in a build that is not in an application, beside it. It SHALL look for them when it needs them, so that a server that was started before an update starts the programs of the version that is there now. A server of a version before 0.9.0 looks for the others beside the command, does not find them in the application, and cannot connect until its AI client is started again; the installation SHALL say so when one runs.
 
 #### Scenario: The programs are staged
 
@@ -21,8 +21,8 @@ How the programs of Che VPN are put together, checked and installed on this Mac,
 
 | Place | Holds |
 | ----- | ----- |
-| `.build/che-vpn-build-` and the digest | `Che VPN.app`, and in it the three programs, the icon, the licence, the notices of the packages, the description, the description of the background service and the signature; nothing else |
-| each of the three programs there | a signature for this Mac only, under its own name |
+| `.build/che-vpn-build-` and the digest | `Che VPN.app`, and in it the four programs, the icon, the licence, the notices of the packages, the description, the description of the background service and the signature; nothing else |
+| each of the four programs there | a signature for this Mac only, under its own name |
 | the description of the application | macOS 15.0 as the oldest system |
 | the description of the background service | the tunnel program of the application with `--service`, under the name that the sign-in program asks for, started only when it is asked for |
 | `.build/package` | a link to that directory; no unfinished directory is left beside it |
@@ -39,7 +39,7 @@ How the programs of Che VPN are put together, checked and installed on this Mac,
 
 | Programs | Outcome |
 | -------- | ------- |
-| all three print only a version | refused, no directory of a version and no `.build/package` |
+| all four print only a version | refused, no directory of a version and no `.build/package` |
 
 #### Scenario: A source is newer than its program
 
@@ -57,7 +57,7 @@ How the programs of Che VPN are put together, checked and installed on this Mac,
 
 #### Scenario: The layout is checked
 
-- **WHEN** a directory without the three programs is checked
+- **WHEN** a directory without the four programs is checked
 - **THEN** the check refuses it and names the missing program
 
 ##### Example: a layout that is not complete
@@ -97,58 +97,21 @@ How the programs of Che VPN are put together, checked and installed on this Mac,
 
 
 <!-- @trace
-source: idd-108-applications
-updated: 2027-01-01
+source: idd-113-outward-connection
+updated: 2027-01-02
 code:
-  - Sources/Installing/Tool.swift
-  - Sources/VPNCore/Command.swift
-  - docs/security.md
-  - Sources/CheVPNPackage/main.swift
-  - Sources/Packaging/Release.swift
-  - README.md
-  - Tests/VPNCoreTests/PluginTests.swift
-  - Sources/Installing/Links.swift
-  - Sources/Packaging/Notices.swift
-  - Sources/VPNCore/PulseCheck.swift
-  - Sources/Packaging/BundleCheck.swift
-  - CHANGELOG.md
-  - Tests/PackagingTests/PackagingTests.swift
-  - Sources/Packaging/Layout.swift
-  - Package.swift
-  - plugin/scripts/serve.sh
-  - Makefile
--->
-
-
-<!-- @trace
-source: idd-108-fix1
-updated: 2027-01-01
-code:
-  - Sources/CheVPNTunnel/main.swift
-  - Sources/Packaging/Release.swift
-  - scripts/check-version.sh
-  - Sources/VPNCore/Command.swift
-  - Package.swift
-  - CHANGELOG.md
-  - Sources/CheVPNLogin/Entry.swift
-  - Sources/Packaging/Layout.swift
-  - Tests/PackagingTests/InstallerTests.swift
-  - Sources/Version/Version.swift
-  - docs/security.md
-  - Tests/VPNCoreTests/ProgramsTests.swift
-  - Tests/PackagingTests/PackagingTests.swift
-  - plugin/scripts/serve.sh
-  - Tests/NativePulseTests/ChannelTests.swift
-  - Tests/VPNCoreTests/PluginTests.swift
-  - README.md
-  - Sources/Installing/Installer.swift
-  - Sources/Packaging/BundleCheck.swift
+  - wireguard/engine.go
+  - wireguard/go.mod
+  - wireguard/go.sum
+  - wireguard/main.go
+tests:
+  - wireguard/engine_test.go
 -->
 
 ---
 ### Requirement: Only the login program reads the keychain
 
-Of the sources of Che VPN, only those of `che-vpn-login` SHALL use the keychain. The check of a layout SHALL refuse a `che-vpn-tunnel` that can read the keychain and a `che-vpn-login` that cannot. It SHALL NOT judge `che-vpn` by what is linked into it: since version 1.0 the MCP library holds code that stores OAuth tokens in the keychain, which `che-vpn` never calls.
+Of the sources of Che VPN, only those of `che-vpn-login` SHALL use the keychain. The check of a layout SHALL refuse a `che-vpn-tunnel` or a `che-vpn-wireguard` that can read the keychain and a `che-vpn-login` that cannot. It SHALL NOT judge `che-vpn` by what is linked into it: since version 1.0 the MCP library holds code that stores OAuth tokens in the keychain, which `che-vpn` never calls.
 
 #### Scenario: The sources are searched for the keychain
 
@@ -162,10 +125,23 @@ Of the sources of Che VPN, only those of `che-vpn-login` SHALL use the keychain.
 | `SecItem`, `SecKeychain`, `KeychainOAuthTokenStorage` | `Sources/CheVPNLogin` |
 | `_SecItemCopyMatching`, the word that the check of a layout looks for | also `Sources/Packaging/BundleCheck.swift` |
 
+
+<!-- @trace
+source: idd-113-outward-connection
+updated: 2027-01-02
+code:
+  - wireguard/engine.go
+  - wireguard/go.mod
+  - wireguard/go.sum
+  - wireguard/main.go
+tests:
+  - wireguard/engine_test.go
+-->
+
 ---
 ### Requirement: A release is an archive the launcher accepts
 
-`che-vpn-package release-sign` SHALL refuse programs that are not built for both arm64 and x86_64 before it signs anything, SHALL sign the three programs with the Developer ID of the publisher, each under the name the launcher asks for, with the hardened runtime and a time stamp, and SHALL send nothing away apart from the request for the time stamp. With the identity `-` it signs for this Mac only, so that the step can be tried without the certificate; the steps that follow SHALL refuse such a layout. `release-notarize` SHALL take a copy of the archive that no other step can reach, unpack it and check that the publisher signed each program in it, and only then send this same copy to the notary service; it SHALL stop unless the answer is that it was accepted. `release-finish` SHALL attach the ticket to the application, pack the layout again as `che-vpn-<version>-macos.zip` with `Che VPN.app` at its top, and SHALL check that archive as it will be downloaded: its names, that it holds only files and directories, its version, the requirement of the launcher for each program and the notarization of the application and of `che-vpn` and `che-vpn-tunnel` in it, and only then the layout, for which the programs are run. The check asks Apple, although the ticket is attached, and the answer can be missing there for some minutes: when the notarization cannot be found, `release-finish` SHALL say so once, with what codesign said, and look again after every 30 seconds, until 15 minutes have passed since the first lookup, before it refuses. The time of the lookups counts. `release-verify` SHALL NOT wait. Only an archive that passed SHALL come into `.build/dist`, together with a file `.sha256` that holds its SHA-256 and its name; when the check fails, or the archive cannot take its place there, that directory SHALL hold what it held before; when the sum cannot follow, the archive SHALL be taken away again, and the message SHALL say so when that is not possible either. Nothing that is there SHALL be exchanged: when something has the name of the archive or of its sum already, `release-finish` SHALL refuse before it does anything and name it. So at no moment does a sum lie beside an archive it does not belong to. `release-verify` SHALL do the same check on an archive and a version that it is given; it needs the network, but no certificate. Only one of the three commands SHALL work at a time in a project, because they share a directory; a second one SHALL refuse. `release-sign` and `release-finish` SHALL sign, attach the ticket and pack in a directory with a name of its own, so that a tool that a killed step left running does not reach what the next one works on. The value of an option SHALL be taken as a value also when it looks like an option. The values the maintainer gives to make SHALL reach these commands as they are: neither make nor the shell SHALL read a quote, a `$` or a backquote in them. Blanks at the start of a value given as `NAME=value` are taken away by make itself, before this Makefile sees them; in the environment they are kept.
+`che-vpn-package release-sign` SHALL refuse programs that are not built for both arm64 and x86_64 before it signs anything, SHALL sign the four programs with the Developer ID of the publisher, each under the name the launcher asks for, with the hardened runtime and a time stamp, and SHALL send nothing away apart from the request for the time stamp. With the identity `-` it signs for this Mac only, so that the step can be tried without the certificate; the steps that follow SHALL refuse such a layout. `release-notarize` SHALL take a copy of the archive that no other step can reach, unpack it and check that the publisher signed each program in it, and only then send this same copy to the notary service; it SHALL stop unless the answer is that it was accepted. `release-finish` SHALL attach the ticket to the application, pack the layout again as `che-vpn-<version>-macos.zip` with `Che VPN.app` at its top, and SHALL check that archive as it will be downloaded: its names, that it holds only files and directories, its version, the requirement of the launcher for each program and the notarization of the application and of `che-vpn`, `che-vpn-tunnel` and `che-vpn-wireguard` in it, and only then the layout, for which the programs are run. The check asks Apple, although the ticket is attached, and the answer can be missing there for some minutes: when the notarization cannot be found, `release-finish` SHALL say so once, with what codesign said, and look again after every 30 seconds, until 15 minutes have passed since the first lookup, before it refuses. The time of the lookups counts. `release-verify` SHALL NOT wait. Only an archive that passed SHALL come into `.build/dist`, together with a file `.sha256` that holds its SHA-256 and its name; when the check fails, or the archive cannot take its place there, that directory SHALL hold what it held before; when the sum cannot follow, the archive SHALL be taken away again, and the message SHALL say so when that is not possible either. Nothing that is there SHALL be exchanged: when something has the name of the archive or of its sum already, `release-finish` SHALL refuse before it does anything and name it. So at no moment does a sum lie beside an archive it does not belong to. `release-verify` SHALL do the same check on an archive and a version that it is given; it needs the network, but no certificate. Only one of the three commands SHALL work at a time in a project, because they share a directory; a second one SHALL refuse. `release-sign` and `release-finish` SHALL sign, attach the ticket and pack in a directory with a name of its own, so that a tool that a killed step left running does not reach what the next one works on. The value of an option SHALL be taken as a value also when it looks like an option. The values the maintainer gives to make SHALL reach these commands as they are: neither make nor the shell SHALL read a quote, a `$` or a backquote in them. Blanks at the start of a value given as `NAME=value` are taken away by make itself, before this Makefile sees them; in the environment they are kept.
 
 No executable check: making an archive that passes needs the certificate and the account of the publisher; the maintainer does it once for each release, and `release-finish` checks the result. Checking one that is published needs neither, but the network, so it is not a test either: `release-verify` passed for the archive of version 0.4.0 on 2026-12-21, in the layout of that time; archives from before 0.9.0 are refused now. The tests stand in for the publisher and for Apple where the Examples below need an archive or an answer that is accepted.
 
@@ -207,7 +183,7 @@ No executable check: making an archive that passes needs the certificate and the
 
 #### Scenario: The check uses the words of the launcher
 
-- **WHEN** the requirement, the team, the three names and the name of the archive are compared with plugin/scripts/serve.sh
+- **WHEN** the requirement, the team, the four names and the name of the archive are compared with plugin/scripts/serve.sh
 - **THEN** they are the same
 
 ##### Example: what the launcher asks of a release
@@ -215,7 +191,7 @@ No executable check: making an archive that passes needs the certificate and the
 | Value | In the launcher | In the packaging |
 | ----- | --------------- | ---------------- |
 | team | `TEAM` | the same |
-| requirement for each of the three names | `requirement <name>` | the same text |
+| requirement for each of the four names | `requirement <name>` | the same text |
 | archive of version 0.4.0 | `che-vpn-0.4.0-macos.zip`, as `download` asks for it | the same |
 
 #### Scenario: A release cannot be made or published
@@ -329,58 +305,23 @@ No executable check: making an archive that passes needs the certificate and the
 
 
 <!-- @trace
-source: idd-108-applications
-updated: 2027-01-01
+source: idd-113-outward-connection
+updated: 2027-01-02
 code:
-  - Sources/Installing/Tool.swift
-  - Sources/VPNCore/Command.swift
-  - docs/security.md
-  - Sources/CheVPNPackage/main.swift
-  - Sources/Packaging/Release.swift
-  - README.md
-  - Tests/VPNCoreTests/PluginTests.swift
-  - Sources/Installing/Links.swift
-  - Sources/Packaging/Notices.swift
-  - Sources/VPNCore/PulseCheck.swift
-  - Sources/Packaging/BundleCheck.swift
-  - CHANGELOG.md
-  - Tests/PackagingTests/PackagingTests.swift
-  - Sources/Packaging/Layout.swift
-  - Package.swift
-  - plugin/scripts/serve.sh
-  - Makefile
--->
-
-
-<!-- @trace
-source: idd-108-fix1
-updated: 2027-01-01
-code:
-  - Sources/CheVPNTunnel/main.swift
-  - Sources/Packaging/Release.swift
-  - scripts/check-version.sh
-  - Sources/VPNCore/Command.swift
-  - Package.swift
-  - CHANGELOG.md
-  - Sources/CheVPNLogin/Entry.swift
-  - Sources/Packaging/Layout.swift
-  - Tests/PackagingTests/InstallerTests.swift
-  - Sources/Version/Version.swift
-  - docs/security.md
-  - Tests/VPNCoreTests/ProgramsTests.swift
-  - Tests/PackagingTests/PackagingTests.swift
-  - plugin/scripts/serve.sh
-  - Tests/NativePulseTests/ChannelTests.swift
-  - Tests/VPNCoreTests/PluginTests.swift
-  - README.md
-  - Sources/Installing/Installer.swift
-  - Sources/Packaging/BundleCheck.swift
+  - wireguard/engine.go
+  - wireguard/go.mod
+  - wireguard/go.sum
+  - wireguard/main.go
+tests:
+  - wireguard/engine_test.go
 -->
 
 ---
 ### Requirement: The layout holds the licences of the packages it is built with
 
 The application SHALL hold a file `THIRD-PARTY-NOTICES.txt` with the licences and notices of every package that `Package.resolved` pins: for each its name, its version, its address, and the unchanged text of each file in its sources that is named `LICENSE`, `LICENCE`, `NOTICE` or `COPYING`, in any case, alone or followed by `-`, `_` or `.` and more, or `LICENSES` or `LICENCES`, alone or with `.txt` or `.md`, and of each file below a directory with one of these four names for licences, the ones at the top first. Hidden files do not count. After them come the files in `Resources/notices/` and the name of the package, for code of others that a package holds without its licence. The file SHALL be written anew for every layout, from the sources in `.build/checkouts`; that the programs were built from them is not checked. Packaging SHALL stop when `Package.resolved` cannot be read, when the sources of a package are not of the pinned revision, when they hold no licence of the package itself, which is one of these files at their top or below a directory for licences there and is neither a notice nor a readme, when one of these files is not a regular file, and when `Resources/notices` names a package that is not pinned. A package that no program links is named as well.
+
+After the packages the file SHALL name, in the same way, the Go modules that `wireguard/go.mod` requires, from their sources in `.build/go/pkg/mod`, with what `Resources/notices/go/` keeps under the path of a module because its licence leaves it out, and the licence of Go itself from `Resources/notices/go`, because its runtime is a part of `che-vpn-wireguard`. Packaging SHALL stop when `wireguard/go.mod` cannot be read or names no module, and when the sources of a module are missing or hold no licence.
 
 #### Scenario: The notices are written
 
@@ -394,6 +335,20 @@ The application SHALL hold a file `THIRD-PARTY-NOTICES.txt` with the licences an
 | alpha | `Licence-MIT` | `Sources/licenses.swift`, `.hidden/LICENSE` |
 | beta | `LICENSE.txt`, `NOTICE.txt`, `Sources/C/LICENSE`, and `part.txt` of `Resources/notices/beta` | `README` |
 | gamma | `LICENSES/MIT.txt`, `LICENSES/deps/z.txt` | |
+
+#### Scenario: The notices name the Go modules
+
+- **WHEN** `wireguard/go.mod` requires the modules of the Example
+- **THEN** the notices name them after the packages, each with its version and its licence, and then Go
+
+##### Example: what the notices say of Go modules
+
+| `wireguard/go.mod` | Outcome |
+| ------------------ | ------- |
+| one module in a line of its own, and two in a block, one of them indirect | all three are named with their licence, then Go |
+| a module whose sources are missing | the packaging refuses |
+| a module without a licence | the packaging refuses |
+| no module | the packaging refuses |
 
 #### Scenario: The notices cannot be written
 
@@ -413,6 +368,19 @@ The application SHALL hold a file `THIRD-PARTY-NOTICES.txt` with the licences an
 | only a notice among the licences |
 | a link in place of the licence |
 | a text of a package that is gone |
+
+
+<!-- @trace
+source: idd-113-outward-connection
+updated: 2027-01-02
+code:
+  - wireguard/engine.go
+  - wireguard/go.mod
+  - wireguard/go.sum
+  - wireguard/main.go
+tests:
+  - wireguard/engine_test.go
+-->
 
 ---
 ### Requirement: The application installs itself into one standard place

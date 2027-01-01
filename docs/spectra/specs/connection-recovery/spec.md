@@ -8,7 +8,7 @@ Connection recovery covers what Che VPN does with the routes and the DNS of the 
 
 ### Requirement: The network settings do not point to a tunnel that is gone
 
-When the transport of an established session is lost, Che VPN SHALL withdraw the routes and the DNS it added before it makes the first attempt to resume the session, and SHALL apply the routes and the DNS of the same settings again only after the session was resumed. Every prefix of those settings SHALL be tried then: one that another interface held at the set-up and holds no longer is applied, and one that another interface took meanwhile is left to it. The tunnel interface SHALL keep its address meanwhile, and the person SHALL NOT be asked for the authorization again. The privileged program SHALL have the same time for each of these requests as for the first set-up, which is 60 seconds. A transport is lost when it reports a transport error, a disconnection or a time-out. The end of the session by the gateway is not a lost transport.
+When the transport of an established session is lost, Che VPN SHALL withdraw the routes and the DNS it added before it makes the first attempt to resume the session, and SHALL apply the routes and the DNS of the same settings again only after the session was resumed. Every prefix of those settings SHALL be tried then: one that another interface held at the set-up and holds no longer is applied, and one that another interface took meanwhile is left to it. The tunnel interface SHALL keep its address meanwhile, and the person SHALL NOT be asked for the authorization again. The privileged program SHALL have the same time for each of these requests as for the first set-up, which is 60 seconds. A transport is lost when it reports a transport error, a disconnection or a time-out. The end of the session by the gateway is not a lost transport. None of this applies to an outward connection: it has no session to resume, and its routes and DNS stay (see the capability outward-connection).
 
 #### Scenario: The tunnel is lost and comes back
 
@@ -56,6 +56,19 @@ When the transport of an established session is lost, Che VPN SHALL withdraw the
 
 - **WHEN** the session was resumed and the routes or the DNS cannot be applied
 - **THEN** what was applied of them is removed and the connection ends with the failure `configurationFailed`
+
+
+<!-- @trace
+source: idd-113-outward-connection
+updated: 2027-01-02
+code:
+  - wireguard/engine.go
+  - wireguard/go.mod
+  - wireguard/go.sum
+  - wireguard/main.go
+tests:
+  - wireguard/engine_test.go
+-->
 
 ---
 ### Requirement: Each loss of the transport gets three attempts
