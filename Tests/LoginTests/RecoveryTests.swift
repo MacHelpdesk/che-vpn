@@ -237,6 +237,8 @@ private final class Script: @unchecked Sendable {
             == .failed(.settingsChanged, gatewayErrorType: nil, established: true))
 }
 
+// spectra-scenario: connection-recovery / The network settings cannot be withdrawn
+// spectra-scenario: connection-recovery / The network settings cannot be applied again
 @Test func aNetworkThatCannotBeGivenBackOrTakenAgainEndsTheTransfer() async {
     let stuck = Script(relays: [.transport])
     stuck.withdraws = false
